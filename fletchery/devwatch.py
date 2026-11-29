@@ -39,6 +39,7 @@ import http.client
 import json
 import os
 import re
+import ssl
 import statistics
 import subprocess
 import threading
@@ -54,6 +55,7 @@ import alerts as alertsmod
 import flow as flowmod
 import pipeline  # beside this file, like every Fletchery module
 import presence
+import restart as restartmod
 import rules
 import store as storemod
 
@@ -79,7 +81,9 @@ SCHEMA = 2            # the snapshot's shape (docs/API.md); a field is only ever
 AGENT_HOURS = 24      # a branch quiet this long drops off the Agents card (workers.portal.live.agentHours)
 AGENT_ACTIVE_MINUTES = 15   # working now: a heartbeat this recent (or, for an agent that sends none, a push or PR update)
 CODING_FRESH = 30 * 60   # a push this recent counts as "coding"
+SESSION_FRESH = 120      # a machine's list of open Claude Code sessions counts for this long after its report
 GENERIC_LABELS = {"self-hosted", "windows", "linux", "macos", "x64", "arm64"}
+FLOW_FRESH_DAYS = 3         # an open PR untouched for longer does not count as waiting to merge
 REPORT_STALE = 60          # a machine that has not reported for this long is shown as silent
 BACKFILL_RUNS = 30         # past runs read once at start when a repository has no step times yet
 RUNNER_REFUSED_RETRY = 3600   # a runner list GitHub refused (no admin rights) is asked again after an hour
@@ -249,6 +253,25 @@ def _holder_name(path) -> str:
     return _text("\\".join(parts[-2:]) or "?", 80)
 
 
+def _stuck(x) -> dict | None:
+    """A reporter's count of files in a PR checkout's Saved\\StuckFiles that a process still holds (reporter.py)."""
+    if not isinstance(x, dict):
+        return None
+    n = lambda k: int(x[k]) if isinstance(x.get(k), (int, float)) and x[k] >= 0 else 0   # noqa: E731
+    return {"locked": n("locked"), "files": n("files"), "unknown": n("unknown"), "sample": _text(x.get("sample"), 200),
+            "folders": [_text(f, 200) for f in (x.get("folders") or [])[:8] if isinstance(f, str)]}
+
+
+def _presence(x) -> dict | None:
+    """Whether someone is using the machine (reporter.py presence()); None from a reporter that does not say."""
+    if not isinstance(x, dict):
+        return None
+    idle = x.get("input_idle")
+    return {"attended": x.get("attended") is True,
+            "input_idle": int(idle) if isinstance(idle, (int, float)) and not isinstance(idle, bool) and idle >= 0 else None,
+            "games": [_text(g, 40) for g in (x.get("games") or [])[:10] if isinstance(g, str)]}
+
+
 def _disk_guard(g) -> dict | None:
     """LifeShare's disk guard report (disk.json, sent by reporter.py 2+), cleaned for the page; None without one."""
     if not isinstance(g, dict) or _num(g.get("freeGB")) is None:
@@ -280,6 +303,48 @@ def kind_of(purpose: str) -> str:
 
 
 # ---- GitHub ----
+def tls_context() -> ssl.SSLContext:
+    """The TLS context for direct GitHub calls.
+
+    Python's default context only reads the roots that are already in the Windows store; it cannot make Windows fetch
+    a missing root the way Windows' own TLS does. GitHub's certificate since 2026-10-28 chains to Sectigo Public Server
+    Authentication Root E46, which Windows downloads on first use, so on a PC where nothing had fetched it yet every
+    direct call failed with CERTIFICATE_VERIFY_FAILED ("unable to get issuer certificate"; Gaming PC, 2026-11-20..22).
+    truststore verifies through the OS (Windows CertGetCertificateChain, which fetches the root); without it, certifi's
+    bundle; without either, the default context."""
+    try:
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:
+        pass
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+HTTPS_RETRY = 3600      # after falling back to gh, try direct HTTPS again this often (a fault can clear itself)
+TIMEOUT_BACKOFF = 2.0   # a timed-out direct request is tried once more after this many seconds
+TIMEOUTS_BEFORE_GH = 3  # this many requests in a row timing out twice each: treat it as blocked and use gh
+
+
+_TRANSIENT = (TimeoutError,                 # socket.timeout is TimeoutError since 3.10
+              http.client.IncompleteRead,   # the answer was cut short
+              ConnectionResetError)         # includes http.client.RemoteDisconnected: GitHub closed a kept-alive
+                                            # connection without answering (Gaming PC, 2026-11-22 22:46Z)
+
+
+def _timed_out(e: BaseException) -> bool:
+    """A timeout, a response cut short or a dropped connection: worth one more try, not a sign that this process
+    cannot reach GitHub at all."""
+    reason = getattr(e, "reason", None)
+    if isinstance(e, _TRANSIENT) or isinstance(reason, _TRANSIENT):
+        return True
+    text = str(reason or e).lower()
+    return "timed out" in text or "remote end closed connection" in text
+
+
 class GitHub:
     """GETs with ETags. A 304 is free and answers with the copy kept from last time."""
 
@@ -298,6 +363,10 @@ class GitHub:
         self._token_at = 0.0
         self._lock = threading.Lock()
         self.via = "https"          # or "gh" once direct HTTPS fails on this machine
+        self.via_since = 0.0        # when it fell back to gh; direct HTTPS is tried again HTTPS_RETRY later
+        self.ssl_context = None     # built on the first direct call (tls_context())
+        self.sleep = time.sleep     # the backoff before retrying a timed-out request (tests replace it)
+        self.timeouts = 0           # requests in a row whose direct tries both timed out
         self.gh_cmd = "gh"          # None: never fall back (tests)
 
     def token(self) -> str:
@@ -314,19 +383,33 @@ class GitHub:
         url = path if path.startswith("https://") else API + "/" + path.lstrip("/")
         with self._lock:
             etag, kept = self.cache.get(url, ("", None))
+        if self.via == "gh" and self.gh_cmd is not None and time.time() - self.via_since >= HTTPS_RETRY:
+            self.via = "https"
+            self.log("live: trying direct HTTPS to GitHub again")
         if self.via == "gh":
             code, headers, body = self._gh(url, etag)
         else:
             try:
-                code, headers, body = self._urllib(url, etag)
+                code, headers, body = self._urllib_retrying(url, etag)
+                self.timeouts = 0
             except GitHubError as e:
                 if e.code or self.gh_cmd is None:
                     raise
-                # Some processes on a PC can't open sockets of their own (a sandbox, a firewall rule for one program)
-                # while `gh` can: 2026-11-18 the Gaming PC backend got URLError on every call. Use gh from then on.
-                self.via = "gh"
-                self.log(f"live: direct HTTPS failed ({e}); reading GitHub through gh from now on")
-                code, headers, body = self._gh(url, etag)
+                if e.timeout:
+                    self.timeouts += 1
+                if e.timeout and self.timeouts < TIMEOUTS_BEFORE_GH:
+                    # Slow, not blocked: a busy backend or a slow GitHub answer (2026-11-22, Gaming PC: one 20 s
+                    # timeout sent every read through gh for an hour). This one request goes through gh; the feed
+                    # stays on direct HTTPS.
+                    code, headers, body = self._gh(url, etag)
+                else:
+                    # Some processes on a PC can't open sockets of their own (a sandbox, a firewall rule for one
+                    # program) or can't verify GitHub's certificate, while `gh` can: 2026-11-18 the Gaming PC backend
+                    # got URLError on every call. Use gh from then on (tried again HTTPS_RETRY later). Timeouts that
+                    # keep coming (TIMEOUTS_BEFORE_GH requests in a row) are read as blocked too.
+                    self.via, self.via_since, self.timeouts = "gh", time.time(), 0
+                    self.log(f"live: direct HTTPS failed ({e}); reading GitHub through gh from now on")
+                    code, headers, body = self._gh(url, etag)
         self._limits(headers)
         if code == 304 and kept is not None:
             with self._lock:
@@ -357,18 +440,31 @@ class GitHub:
             msg = ""
         raise GitHubError(code, msg or f"HTTP {code}")
 
+    def _urllib_retrying(self, url: str, etag: str):
+        """_urllib, with one more try after TIMEOUT_BACKOFF when the first one timed out."""
+        try:
+            return self._urllib(url, etag)
+        except GitHubError as e:
+            if e.code or not e.timeout:
+                raise
+        self.sleep(TIMEOUT_BACKOFF)
+        return self._urllib(url, etag)
+
     def _urllib(self, url: str, etag: str):
         req = urllib.request.Request(url, headers={
             "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "Fletchery-Live",
             **({"Authorization": "Bearer " + self.token()} if self.token() else {}),
             **({"If-None-Match": etag} if etag else {})})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            if self.ssl_context is None:
+                self.ssl_context = tls_context()
+            with urllib.request.urlopen(req, timeout=self.timeout, context=self.ssl_context) as r:
                 return r.status, _Headers(r.headers.items()), r.read()
         except urllib.error.HTTPError as e:
             return e.code, _Headers((e.headers or {}).items()), e.read()
         except (http.client.IncompleteRead, urllib.error.URLError, TimeoutError, OSError) as e:
-            raise GitHubError(0, f"GitHub could not be reached: {getattr(e, 'reason', None) or e}"[:300])
+            raise GitHubError(0, f"GitHub could not be reached: {getattr(e, 'reason', None) or e}"[:300],
+                              timeout=_timed_out(e))
 
     def _gh(self, url: str, etag: str):
         """The same GET through `gh api -i` (no window): status line, headers, then the body."""
@@ -424,9 +520,10 @@ def parse_gh_output(stdout: bytes, stderr: bytes = b""):
 
 
 class GitHubError(Exception):
-    def __init__(self, code: int, message: str):
+    def __init__(self, code: int, message: str, timeout: bool = False):
         super().__init__(f"{code} {message}" if code else message)
         self.code = code
+        self.timeout = timeout      # the request timed out (or was cut short): slow, not unreachable
 
 
 def gh_token() -> str:
@@ -450,6 +547,14 @@ def _iso_after(iso: str, seconds: float) -> str:
     """`iso` plus `seconds`, as an ISO string that compares with GitHub's."""
     t = _ts(iso)
     return now_iso_at(t + seconds) if t else "~"
+
+
+def _is_pr_build(run: dict) -> bool:
+    """A pull request's PR check run. Actions can put the PR title in name; the workflow path survives re-runs and
+    custom run-name expressions."""
+    path = str(run.get("path") or "").split("@")[0]
+    return run.get("event") == "pull_request" and (
+        path == ".github/workflows/pr-check.yml" or not path and run.get("name") == "PR check")
 
 
 def _workload(title: str) -> str:
@@ -517,6 +622,7 @@ class DevWatch:
         self.runner_note = ""
         self.runs: dict[str, list] = {}             # repo -> recent runs
         self.jobs: dict[int, list] = {}             # run id -> jobs
+        self.pr_build_queues = {}                   # repository -> queued PR compile jobs from a complete live read
         self.partial_jobs = {}                      # repo -> run attempts whose job pages still need a complete read
         self.prs: dict[str, list] = {}              # repo -> open PRs
         self.checks: dict[tuple, list] = {}         # (repo, sha) -> check runs
@@ -528,6 +634,9 @@ class DevWatch:
         self.cancels: dict[tuple, dict] = {}        # (repo, run id) -> {"how", "who"}: who or what cancelled a run
         self.issues: dict[str, list] = {}           # repo -> open issues
         self.reports: dict[str, dict] = {}          # machine -> its last report
+        self.restarts = restartmod.Restarts(Path(state_dir) / "restarts.json" if state_dir else None)   # the Restart button
+        self.extra_blockers = None                  # callable -> [block() keyword dicts] from helpers (unjam.py)
+        self.machine_notes = None                   # callable -> {machine name (lower): text for its card} (unjam.py)
         self.skip: dict[str, tuple[float, bool]] = {}  # path -> retry time, GitHub explicitly reported a missing ref
         self.last_ok = ""
         self.last_try = ""
@@ -616,7 +725,57 @@ class DevWatch:
                     self.log(f"live: disk history: {type(e).__name__}: {e}")
         if data.get("busy") and not was.get("busy"):
             self._wake.set()      # a machine just picked something up: read GitHub soon (once, not on every report)
-        return {"ok": True, "every": 10}
+        lease = data.get("lease") if isinstance(data.get("lease"), dict) else None
+        # Idle for a restart that waits: no runner job, no activity, no lease held by a live process. A lease whose
+        # process is gone runs nothing (a cancelled check can leave one behind; unjam.py restarts for exactly that).
+        procs = data.get("procs") if isinstance(data.get("procs"), dict) else {}
+        # The reporter's "busy" counts any lease, so with a dead one it says no more than the runner and activities do.
+        idle = (not (lease and lease.get("alive") is not False) and not procs.get("runner") and not data.get("activities")
+                and not (data.get("busy") and not lease))
+        cmd = self.restarts.poll(str(machine), data.get("boot"), _text(data.get("restart_ack"), 60), idle=idle)
+        return {"ok": True, "every": 10, **({"restart": cmd} if cmd else {})}
+
+    def restart_machine(self, name: str, by: str = "", reason: str = "", force: bool = False, when_idle: bool = False,
+                        cancel: bool = False) -> dict:
+        """Tell one machine to restart (restart.py). `name` is its registered name, host name or display name.
+        Refused with ValueError when the machine cannot take the request, or is working and neither `force` nor
+        `when_idle` is set. `when_idle` waits for the machine to finish what it runs and restarts it then.
+        `cancel` withdraws a request the machine has not collected yet."""
+        want = str(name or "").strip().lower()
+        with self._lock:
+            reports = dict(self.reports)
+        hit = next(((k, r) for k, r in reports.items() if want and want in (
+            k.lower(), _text((r["data"] or {}).get("host") or k, 60).lower(),
+            self.display(_text((r["data"] or {}).get("host") or k, 60)).lower())), None)
+        if hit is None:
+            raise ValueError(f"No reporting machine is called {name!r}.")
+        key, rep = hit
+        d = rep["data"] or {}
+        shown = self.display(_text(d.get("host") or key, 60))
+        if _age(rep["at"]) > REPORT_STALE and not (d.get("after_restart") or {}).get("guard"):
+            raise ValueError(f"{shown} is not reporting, so it cannot be told to restart from here.")
+        if not d.get("boot"):
+            raise ValueError(f"{shown} runs an older reporter that cannot restart it. Update Fletchery on that machine first.")
+        lease = d.get("lease") if isinstance(d.get("lease"), dict) else None
+        doing = _scrub(lease.get("purpose"), 120) if lease and lease.get("alive") is not False else ""
+        if cancel:
+            if not self.restarts.cancel(key):
+                raise ValueError(f"{shown} has no restart request that can still be withdrawn.")
+            self.log(f"live: restart of {shown} withdrawn by {by or 'someone'}")
+            return {"ok": True, "machine": shown, "message": f"The restart of {shown} was withdrawn."}
+        busy = bool(doing or d.get("busy"))
+        if busy and when_idle and not force:
+            rec = self.restarts.request(key, by, reason, wait=True)
+            self.log(f"live: restart of {shown} when idle requested by {by or 'someone'}")
+            return {"ok": True, "id": rec["id"], "machine": shown, "waiting": True,
+                    "message": f"{shown} restarts as soon as it has finished what it is running."}
+        if doing and not force:
+            raise ValueError(f"{shown} is running \"{doing}\". A restart ends it. Send when_idle to restart after it, or force to restart now.")
+        rec = self.restarts.request(key, by, reason)
+        self.log(f"live: restart of {shown} requested by {by or 'someone'}" + (f" (ends \"{doing}\")" if doing else ""))
+        return {"ok": True, "id": rec["id"], "machine": shown,
+                "message": f"{shown} restarts in under a minute." + ("" if (d.get("after_restart") or {}).get("signs_in") is not False
+                            else " It does not sign in by itself, so someone must sign in before Fletchery and Claude are back.")}
 
     def agent(self, machine: str, data: dict) -> dict:
         """An agent's heartbeat from a registered machine (machines.py /v1/agent). Raises ValueError (400) or
@@ -691,6 +850,7 @@ class DevWatch:
             if not errors or len(errors) < len(got):
                 self.last_ok = now_iso()
             self.runs, self.jobs, self.prs, self.checks, self.issues, self.pushes = runs, jobs, prs, checks, issues, pushes
+            self.pr_build_queues = {repo: g.get("pr_build_queue") for repo, g in got.items()}
             self.partial_jobs = {repo: g["partial_jobs"] for repo, g in got.items()}
             self.closed, self.merged, self.releases = closed, merged, releases
             self.bases = bases
@@ -908,6 +1068,7 @@ class DevWatch:
     def _read_actions(self, repo, out):
         previous = {r["id"]: r for r in out["runs"]}
         recent = self._try(f"repos/{repo}/actions/runs?per_page=20")
+        out["pr_build_queue"] = None  # set below only from a complete read of every active PR build
         if recent is None:
             if previous:
                 out["error"] = f"{repo}: GitHub did not return the recent Actions runs"
@@ -944,7 +1105,10 @@ class DevWatch:
             if rid not in observed:
                 continue
             key = (rid, attempt)
-            if (run.get("status") in ACTIVE or old.get("status") in ACTIVE or key in out["partial_jobs"]
+            # A PR build seen finished for the first time (or on a new attempt) is read once, so its wait is recorded.
+            newly_finished = _is_pr_build(run) and run.get("conclusion") in ("success", "failure") and (
+                before is None or old.get("status") != "completed")
+            if (newly_finished or run.get("status") in ACTIVE or old.get("status") in ACTIVE or key in out["partial_jobs"]
                     or any(j.get("status") in ACTIVE for j in before or [])):
                 path = f"repos/{repo}/actions/runs/{rid}/jobs?per_page=30"
                 batch, finished = self._action_pages(repo, path, "jobs", 30, out)
@@ -963,6 +1127,24 @@ class DevWatch:
                         received = {j.get("id") for j in batch}
                         jobs[rid] = batch + [j for j in before or [] if j.get("id") not in received]
         out["jobs"] = jobs
+        # Queued PR compile jobs, only when every active run and every active PR build's jobs were read in full:
+        # a partial read must not report a shorter line than the real one.
+        queued, queue_complete = {}, complete
+        for rid, run in runs.items():
+            if not _is_pr_build(run) or run.get("status") not in ACTIVE:
+                continue
+            attempt = run.get("run_attempt") or 1
+            if rid not in observed or (rid, attempt) in out["partial_jobs"] or rid not in jobs:
+                queue_complete = False
+                continue
+            for job in jobs[rid]:
+                if job.get("name") != storemod.PR_BUILD or job.get("status") != "queued" or job.get("runner_name"):
+                    continue
+                if not isinstance(job.get("id"), int):
+                    queue_complete = False
+                    continue
+                queued[job["id"]] = storemod.ts(job.get("created_at"))
+        out["pr_build_queue"] = {"times": list(queued.values()), "at": time.time()} if queue_complete else None
 
     def _read_repo(self, repo: str, prs: list, out: dict) -> None:
         self._read_actions(repo, out)
@@ -1185,7 +1367,7 @@ class DevWatch:
         feed_age = _age(last_ok, at) if last_ok else _age(self.started, at)
         if error:
             block("feed", "GitHub can't be read right now", error, since=last_ok, key="feed")
-        elif feed_age > max(180, self.interval * 4):
+        elif feed_age > self.feed_stale_after():
             block("feed", "The GitHub feed stopped updating", f"Last good read {int(feed_age // 60)} min ago.", since=last_ok, key="feed")
 
         # jobs per runner (from runs still going)
@@ -1281,6 +1463,13 @@ class DevWatch:
             # else every runner that could take it is busy: a queue, shown with the runs, not stuck
 
         machines_out = self._machines(at, runners_out, block)
+        try:
+            notes = self.machine_notes() if self.machine_notes else {}
+            for m in machines_out:
+                if notes.get(str(m.get("name") or "").lower()):
+                    m["unjam"] = _text(notes[str(m["name"]).lower()], 400)
+        except Exception as e:              # a helper must never take the page down
+            self.log(f"live: machine notes failed: {type(e).__name__}: {e}"[:300])
         self._reservations(at, machines_out, runs_out)
 
         prs_out = []
@@ -1372,6 +1561,11 @@ class DevWatch:
                 block("flow", f"Nothing has merged in {repo.split('/')[-1]} for {_ago_text(f.get('since_merge') or 0)}",
                       f"{repo} · {v.get('why') or ''}", since=now_iso_at(last["at"]) if last.get("at") else "", key=f"flow:{repo}", repo=repo)
         rank = {"feed": 0, "base": 1, "machine": 2, "disk": 3, "stuck": 3, "check": 4, "runner": 5, "flow": 6, "label": 7}
+        try:
+            for extra in (self.extra_blockers() if self.extra_blockers else []):
+                block(**extra)
+        except Exception as e:              # a helper must never take the page down
+            self.log(f"live: extra blockers failed: {type(e).__name__}: {e}"[:300])
         blockers.sort(key=lambda b: (rank.get(b["kind"], 9), -_ts(b["since"])))
         project_of = {r.lower(): p["name"] for p in projects if len(p["repos"]) > 1 for r in p["repos"]}
         for b in blockers:      # alerts group by project: one notification for a project's repositories
@@ -1593,6 +1787,10 @@ class DevWatch:
         out += [{"name": full.split("/")[-1], "repos": [full]} for low, full in sorted(watched.items()) if low not in used]
         return out
 
+    def feed_stale_after(self) -> float:
+        # A multi-repository poll can itself take longer than the delay between polls.
+        return max(180, self.interval * 4)
+
     def flow_now(self, prs_out: list, at: float) -> dict:
         """The Flow strip (flow.py), worked out at most every 15 s."""
         when, kept = self._flow_cache
@@ -1600,11 +1798,16 @@ class DevWatch:
             return kept
         waiting: dict = {}
         for p in prs_out:
-            if not p["draft"] and p["checks"]["state"] not in ("failed",):
+            # On its way: not a draft, not failed, and touched in the last FLOW_FRESH_DAYS. A PR left open for weeks in
+            # a quiet repository is not a stopped pipeline (2026-11-20: four of sixteen blockers were such repositories).
+            stale = _ts(p.get("updated")) and at - _ts(p.get("updated")) > FLOW_FRESH_DAYS * 86400
+            if not p["draft"] and p["checks"]["state"] not in ("failed",) and not stale:
                 waiting[p["repo"]] = waiting.get(p["repo"], 0) + 1
         try:
             kept = self.flow.compute([r["full_name"] for r in self.repos], waiting, at,
-                                     projects={p["name"]: p["repos"] for p in self.projects_now() if len(p["repos"]) > 1})
+                                     projects={p["name"]: p["repos"] for p in self.projects_now() if len(p["repos"]) > 1},
+                                     build_queues={r: q for r, q in self.pr_build_queues.items()
+                                                   if q and at - q["at"] <= self.feed_stale_after()})
         except Exception as e:
             self.log(f"live: flow: {type(e).__name__}: {e}")
             kept = {}
@@ -1724,6 +1927,8 @@ class DevWatch:
         2. What GitHub shows, for agents that send no heartbeat: an agent branch (claude/..., codex/... or a codex
            author) with a push, or its PR updated, recently. Marked `source: github`, a guess. A PR or branch a
            heartbeat covers is left to the heartbeat; after it only a newer push brings the guess back.
+        3. Claude Code sessions open on a machine, from its reporter (`claude agents --json`): `source: session`, busy
+           ("Working") or idle, so a session shows while it runs even before it pushes anything. Listed after heartbeats.
         Gone: done, quiet past the window, or its PR merged or closed after the last sign of work."""
         with self._lock:
             pushes = {repo: list(ps) for repo, ps in self.pushes.items()}
@@ -1757,7 +1962,8 @@ class DevWatch:
             pr = pr or (pr_by.get((key, r["branch"])) if r["branch"] else None)
             issue = issue_by.get((key, num)) if num and not pr else None
             linked = key in watched
-            title = (pr or issue or {}).get("title") or (f"{repo}{num}" if repo and num else r["work"] or r["branch"] or "No issue or PR named")
+            title = ((pr or issue or {}).get("title") or r.get("title")
+                     or (f"{repo}{num}" if repo and num else r["work"] or r["branch"] or "No issue or PR named"))
             url = ""      # linked only inside the repositories Live watches
             if linked:
                 url = (pr or issue or {}).get("url") or (f"https://github.com/{watched[key]}/issues/{num[1:]}" if num else "")
@@ -1769,6 +1975,28 @@ class DevWatch:
                         "where": self.display(r["machine"]) if r["machine"] else "cloud",
                         "checks": (pr or {}).get("checks", {}).get("state", ""), "last": now_iso_at(r["at"]),
                         "active": at - r["at"] < self.agent_active})
+
+        # 3. Claude Code sessions open on a machine (reporter.py, `claude agents --json`): what that machine runs now,
+        #    busy or idle, with or without any GitHub trace. Only from a report of the last two minutes.
+        with self._lock:
+            reports = dict(self.reports)
+        for name, rep in reports.items():
+            d = rep.get("data") or {}
+            sessions = d.get("sessions")
+            if not isinstance(sessions, list) or _age(rep.get("at"), at) > SESSION_FRESH:
+                continue
+            where = self.display(_text(d.get("host") or name, 60))
+            for x in sessions[:40]:
+                if not isinstance(x, dict) or not x.get("id"):
+                    continue
+                busy = str(x.get("status") or "").lower() == "busy"
+                kind = {"background": "Background session", "interactive": "Open session"}.get(str(x.get("kind") or "").lower(), "Session")
+                title = _scrub(x.get("name") or x.get("folder") or "Claude Code session", 120)
+                out.append({"agent": "Claude", "source": "session", "repo": "", "number": 0, "title": title, "url": "",
+                            "branch": "", "state": "Working" if busy else "Idle", "tone": "run" if busy else "",
+                            "step": _scrub(" ".join(p for p in (kind, f"in {x['folder']}" if x.get("folder") and x.get("name") and x.get("folder") != x.get("name") else "") if p), presence.STEP_MAX),
+                            "where": where, "checks": "", "last": rep.get("at") or "", "since": _text(x.get("since"), 40),
+                            "active": True})
 
         last_push = {}
         for repo, ps in pushes.items():
@@ -1828,7 +2056,8 @@ class DevWatch:
                         "url": _web(f"https://github.com/{repo}/tree/{branch}"), "branch": branch,
                         "state": "Coding, no PR yet" if fresh else "Pushed, no PR yet", "tone": "run" if fresh else "",
                         "step": "", "where": "", "checks": "", "last": pushed, "active": _age(pushed, at) < self.agent_active})
-        out.sort(key=lambda x: (not x["active"], x["source"] != "heartbeat", -_ts(x["last"])))
+        rank = {"heartbeat": 0, "session": 1}
+        out.sort(key=lambda x: (not x["active"], rank.get(x["source"], 2), x["state"] == "Idle", -_ts(x["last"])))
         return out
 
     def _full_in(self, host: str, drive: str, at: float):
@@ -1981,6 +2210,12 @@ class DevWatch:
                     block("disk", f"{self.display(host)}: {drive} will be full in about {_ago_text(full_in)}",
                           f"{x['free_gb']:.0f} GB free and falling. Clear old build output or worktrees before it runs out.",
                           key=f"diskfc:{host}:{drive}")
+            restart = self.restarts.view(name)
+            if restart and restart["overdue"]:
+                block("machine", f"{self.display(host)} was told to restart {_ago_text(restart['age'])} ago and is not back",
+                      "It may be stuck shutting down or waiting at the sign-in screen. It needs someone at the machine.",
+                      since=restart["requested"], key=f"restart:{host}:{restart['id']}")
+            ready = d.get("after_restart") if isinstance(d.get("after_restart"), dict) else {}
             silent = age > REPORT_STALE
             if silent:   # stays listed (and flagged) until it reports again or a week has passed
                 block("machine", f"{self.display(host)} stopped reporting",
@@ -1996,7 +2231,10 @@ class DevWatch:
                                           if isinstance(x, dict) and isinstance(x.get("free_gb"), (int, float))],
                                 "disk_guard": guard,
                                 "procs": {k: int(v) for k, v in procs.items() if isinstance(v, (int, float)) and v}, "activities": acts,
-                                "runners": [], "version": _text(d.get("version"), 20)}
+                                "runners": [], "version": _text(d.get("version"), 20),
+                                "key": _text(name, 63), "boot": _text(d.get("boot"), 30), "can_restart": bool(d.get("boot")),
+                                "after_restart": {k: ready.get(k) for k in ("signs_in", "guard") if isinstance(ready.get(k), bool)},
+                                "restart": restart, "stuck": _stuck(d.get("stuck")), "presence": _presence(d.get("presence"))}
         for r in runners:
             key = r["machine"].lower()
             # A runner belongs to the reporting machine whose name it starts with (<COMPUTERNAME>-<label>), even when

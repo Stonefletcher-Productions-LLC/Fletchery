@@ -1,6 +1,6 @@
-"""Fletchery reporter: tells the Live tab what this machine is doing, every few seconds. Read-only on the machine.
+"""Fletchery reporter: tells the Live tab what this machine is doing, every few seconds.
 
-What it reads (nothing here starts, stops or changes anything):
+What it reads (reading starts, stops and changes nothing):
   - LaneGuard's lease (heavy.json): who holds the machine, named by the run itself ("PR check #2290", "Hand merge batch
     7"), since when, and whether that process is still alive;
   - LaneGuard's queue (heavy.queue beside the lease): who waits for the machine;
@@ -8,10 +8,18 @@ What it reads (nothing here starts, stops or changes anything):
     runs: {"title": "Proof run for #2263", "kind": "proof", "detail": "NavCheck", "since": "<UTC ISO>"}. A file not
     rewritten for 3 minutes is ignored (its script died);
   - which tools run (GitHub job, Unreal editor, compiler, shader workers, Claude, Blender), counted by process name;
+  - which Claude Code sessions are open on this machine, from `claude agents --json` (interactive, background and
+    Remote Control sessions, each busy or idle), asked at most every 30 seconds; the Live tab's Agents card lists them;
   - CPU, memory and free disk;
+  - <PR checkout>\\Saved\\StuckFiles: how many files there cannot be opened for writing, so a process that cannot be
+    ended is still alive (LifeShare #2530; unjam.py restarts the machine for it);
+  - whether someone is using this machine: seconds since the last keyboard or mouse input and which games run (for
+    unjam.py's guard on a personal PC: never restart it under someone);
   - <lease folder>/disk.json, written by LifeShare's disk guard (Tools/CI/DiskGuard.ps1) every 10 minutes: the build
     drive's free and total space, its state (ok, low, full), the thresholds, the runner services it stopped and the
     biggest folders. Sent as it is, bounded; the Live tab warns from it.
+
+The one thing it does to the machine: restart it when the backend's answer says to (restart.py; the Restart button).
 
 It posts that to Fletchery's machines worker API (/v1/report), signed with this machine's existing node key, so no new
 secret and no new open port. The Live tab marks the machine silent after a minute without a report.
@@ -37,6 +45,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import stat
 import sys
 import time
@@ -46,11 +55,18 @@ from datetime import datetime, timezone
 from itertools import islice
 from pathlib import Path
 
-VERSION = "5"  # reports measured progress of the reserved job's generated-asset uploads
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import restart as restartmod  # noqa: E402
+
+VERSION = "8"  # 6: boot time and restart requests (restart.py); 7: stuck files and presence (unjam.py);
+#              8: open Claude Code sessions
 WINDOWS = os.name == "nt"
 DEFAULT_LEASE = r"E:\GitHubRunner\ResourceLeases\heavy.json"
 FRESH = 180                     # seconds a queue ticket or activity file stays valid without a rewrite
 LOCK_PORT = 8779                # one reporter per machine: the second one cannot bind and exits
+SESSIONS_EVERY = 30             # seconds between `claude agents --json` calls (it starts a program)
+MAX_SESSIONS = 40               # sessions sent in one report
+NO_WINDOW = 0x08000000 if WINDOWS else 0      # never flash a console window on the PC
 TOOLS = {                       # process names (lower case) -> what the Live tab calls them
     "runner.worker.exe": "runner", "runner.worker": "runner",
     "unrealeditor-cmd.exe": "unreal", "unrealeditor.exe": "unreal",
@@ -110,6 +126,9 @@ if WINDOWS:
     _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     _k32.OpenProcess.restype = wintypes.HANDLE
+    _k32.CreateFileW.restype = wintypes.HANDLE
+    _k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                                 wintypes.DWORD, wintypes.HANDLE]
 
 
 def process_names() -> list[str]:
@@ -210,6 +229,120 @@ def memory() -> dict:
 GUARD_FRESH = 3600   # a disk.json older than this is left out (its guard stopped); the drive figures above stay
 
 
+STUCK_MAX = 400                 # files looked at under one checkout's Saved\StuckFiles per scan
+STUCK_EVERY = 60                # seconds between scans (each one opens files)
+LOCKED = (32, 33, 1224)         # sharing violation, lock violation, user-mapped section: a process still holds it
+GAMES = ["Wow", "WowClassic", "WowT", "WowB", "eu5"]   # LifeShare Tools/CI/GameThrottle.ps1's defaults
+
+
+def pr_checkouts(cfg: dict, runner_roots) -> list[Path]:
+    """The PR checks' standing checkouts on this machine: "prCheckouts" in reporter.json, else every folder under the
+    PR_CHECKOUT_ROOT that each PR runner's .env names (LifeShare Tools/CI/InstallPrRunner.ps1 writes it). Only that one
+    key of the .env is read."""
+    if isinstance(cfg.get("prCheckouts"), list):
+        return [Path(str(p)) for p in cfg["prCheckouts"][:8] if p]
+    out: list[Path] = []
+    for root in runner_roots or []:
+        try:
+            lines = (Path(root) / ".env").read_text(encoding="utf-8-sig").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            key, _, value = line.partition("=")
+            if key.strip().upper() == "PR_CHECKOUT_ROOT" and value.strip():
+                base = Path(value.strip().strip('"'))
+                try:
+                    out += sorted(p for p in base.iterdir() if p.is_dir())[:8]
+                except OSError:
+                    pass
+    return out
+
+
+def _locked(path: Path) -> bool | None:
+    """True when the file cannot be opened for writing because a process holds it; None when that cannot be told
+    (no access, gone). Opening it changes nothing in it. On Windows the open is exclusive (share none), as LifeShare's
+    Tools/CI/Stop-JobProcesses.ps1 tests it: a DLL mapped as an image lets a shared open for writing through."""
+    if WINDOWS:
+        h = _k32.CreateFileW(str(path), 0xC0000000, 0, None, 3, 0x80, None)   # read+write, share none, open existing
+        if h and h != wintypes.HANDLE(-1).value:
+            _k32.CloseHandle(h)
+            return False
+        return True if ctypes.get_last_error() in LOCKED else None
+    try:
+        with open(path, "r+b"):
+            return False
+    except OSError as e:
+        if getattr(e, "winerror", None) in LOCKED:
+            return True
+        return None
+
+
+def stuck_files(checkouts) -> dict | None:
+    """What the PR check left in <checkout>\\Saved\\StuckFiles (LifeShare #2530: Tools/CI/Stop-JobProcesses.ps1 moves a
+    file there that a process which cannot be ended keeps locked, so the build can go on). A file there that still
+    cannot be opened for writing means that process still lives: only a restart ends it. None when no checkout has
+    the folder."""
+    found = None
+    for co in checkouts or []:
+        folder = Path(co) / "Saved" / "StuckFiles"
+        if not folder.is_dir():
+            continue
+        found = found or {"locked": 0, "files": 0, "unknown": 0, "folders": [], "sample": ""}
+        found["folders"].append(str(folder)[:200])
+        try:
+            files = [p for p in islice(folder.rglob("*"), STUCK_MAX * 2) if p.is_file()][:STUCK_MAX]
+        except OSError:
+            continue
+        for p in files:
+            found["files"] += 1
+            state = _locked(p)
+            if state:
+                found["locked"] += 1
+                found["sample"] = found["sample"] or str(p.relative_to(folder))[:200]
+            elif state is None:
+                found["unknown"] += 1
+    return found
+
+
+def presence(lease_dir: Path | None, names, cfg: dict) -> dict:
+    """Whether someone is using this machine, for the restart guard on a personal PC (unjam.py).
+    attended: this machine is someone's PC: "attended" in reporter.json, else LifeShare's game throttle runs here
+    (<lease folder>\\game-throttle.last, Tools/CI/GameThrottle.ps1 writes it every minute).
+    input_idle: seconds since the last keyboard or mouse input in the signed-in session; None when that cannot be read,
+    or when this reporter is not in the console session (it would read some other session's input).
+    games: the games from GameThrottle's list (<lease folder>\\machine.json "yieldTo", else its defaults) running now."""
+    attended = cfg.get("attended")
+    if not isinstance(attended, bool):
+        attended = bool(lease_dir and (lease_dir / "game-throttle.last").exists())
+    games = GAMES
+    machine = _read_json(lease_dir / "machine.json") if lease_dir else None
+    if isinstance(machine, dict) and isinstance(machine.get("yieldTo"), list) and machine["yieldTo"]:
+        games = [str(g) for g in machine["yieldTo"]][:20]
+    running = set(names)
+    playing = sorted({g for g in games if g.lower() + ".exe" in running or g.lower() in running})
+    return {"attended": attended, "input_idle": input_idle(), "games": playing}
+
+
+def input_idle() -> int | None:
+    if not WINDOWS:
+        return None
+    try:
+        class _LII(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+        sid = wintypes.DWORD()
+        if not _k32.ProcessIdToSessionId(os.getpid(), ctypes.byref(sid)):
+            return None
+        if sid.value != _k32.WTSGetActiveConsoleSessionId():
+            return None
+        info = _LII()
+        info.cbSize = ctypes.sizeof(_LII)
+        if not ctypes.WinDLL("user32").GetLastInputInfo(ctypes.byref(info)):
+            return None
+        return int(((_k32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) // 1000)
+    except (OSError, AttributeError):
+        return None
+
+
 def disk_guard(folder: Path) -> dict | None:
     """LifeShare's disk guard report (<lease folder>/disk.json), or None when there is none or it is stale."""
     f = folder / "disk.json"
@@ -247,6 +380,37 @@ def disks(roots) -> list:
     return out
 
 
+def claude_sessions(exe: str | None = None, run=subprocess.run) -> list | None:
+    """The Claude Code sessions open on this machine, from `claude agents --json`: [{"id", "name", "folder", "kind",
+    "status", "since"}]. Only the last folder name of each session's working folder is kept (no full paths leave the
+    machine). None when Claude Code is not installed or did not answer (the report then says nothing about sessions)."""
+    exe = exe or shutil.which("claude")
+    if not exe:
+        return None
+    try:
+        out = run([exe, "agents", "--json"], capture_output=True, timeout=20, stdin=subprocess.DEVNULL,
+                  creationflags=NO_WINDOW, cwd=str(Path.home()))
+        rows = json.loads(out.stdout or b"[]") if out.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(rows, list):
+        return None
+    found = []
+    for r in rows[:MAX_SESSIONS]:
+        if not isinstance(r, dict):
+            continue
+        sid = re.sub(r"[^A-Za-z0-9._:-]", "", str(r.get("sessionId") or r.get("id") or ""))[:80]
+        if not sid:
+            continue
+        cwd = str(r.get("cwd") or "").rstrip("\\/")
+        folder = re.split(r"[\\/]", cwd)[-1] if cwd else ""
+        try:
+            since = datetime.fromtimestamp(float(r.get("startedAt")) / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except (TypeError, ValueError, OverflowError, OSError):
+            since = ""
+        found.append({"id": sid, "name": str(r.get("name") or "")[:120], "folder": folder[:120],
+                      "kind": str(r.get("kind") or "")[:20], "status": str(r.get("status") or "")[:20], "since": since})
+    return found
 # Only send descriptions of known outputs. Raw logs, paths and filenames stay on the machine.
 CHECK_OUTPUTS = {
     "Logs/Build_LifeShareEditor.log": "Editor build",
@@ -512,8 +676,24 @@ class Reporter:
         if roots is None:
             roots = [str(self.lease.parent.parent / "UnrealPR")] if self.lease else []
         self.runner_logs = RunnerLogProgress(roots)
+        self.runner_roots = roots
+        self.stuck = (0.0, None)   # (scanned at, stuck_files())
         self.cpu = Cpu()
         self.idle_since = 0.0
+        self.restart_ack = ""
+        self.ready = (0.0, {})     # (read at, restart.readiness()): asked every 10 minutes, it starts a program
+        self.sessions: list | None = None
+        self.sessions_at = 0.0
+
+    def claude(self) -> list | None:
+        """Open Claude Code sessions, asked at most every SESSIONS_EVERY seconds; `"claudeSessions": false` in
+        reporter.json turns it off, `"claude": "<path>"` names the program."""
+        if self.cfg.get("claudeSessions") is False:
+            return None
+        if time.time() - self.sessions_at >= SESSIONS_EVERY:
+            self.sessions_at = time.time()
+            self.sessions = claude_sessions(self.cfg.get("claude") or None)
+        return self.sessions
 
     def collect(self) -> dict:
         lease = None
@@ -558,7 +738,11 @@ class Reporter:
                     acts.append({k: str(rec.get(k) or "")[:300] for k in ("title", "kind", "detail", "since")})
         guard = disk_guard(self.lease.parent) if self.lease else None
         procs: dict[str, int] = {}
-        for n in process_names():
+        names = process_names()
+        if time.time() - self.stuck[0] > STUCK_EVERY:
+            self.stuck = (time.time(), stuck_files(pr_checkouts(self.cfg, self.runner_roots)))
+        here = presence(self.lease.parent if self.lease else None, names, self.cfg)
+        for n in names:
             if n in TOOLS:
                 procs[TOOLS[n]] = procs.get(TOOLS[n], 0) + 1
         cpu = self.cpu.percent()
@@ -567,8 +751,12 @@ class Reporter:
             self.idle_since = self.idle_since or time.time()
         else:
             self.idle_since = 0.0
+        if time.time() - self.ready[0] > 600:
+            self.ready = (time.time(), restartmod.readiness())
         return {"version": VERSION, "host": socket.gethostname(), "at": now_iso(), "lease": lease, "queue": queue[:10],
-                "activities": acts[:10], "procs": procs, "stats": stats, "disk_guard": guard,
+                "boot": restartmod.boot_time(), "restart_ack": self.restart_ack, "after_restart": self.ready[1],
+                "activities": acts[:10], "procs": procs, "stats": stats, "disk_guard": guard, "sessions": self.claude(),
+                "stuck": self.stuck[1], "presence": here,
                 "idle_seconds": round(time.time() - self.idle_since) if self.idle_since else 0,
                 "busy": bool(lease or procs.get("runner") or acts)}
 
@@ -582,7 +770,19 @@ class Reporter:
             return json.loads(r.read() or b"{}")
 
 
-def run(cfg: dict) -> int:
+def code_stamp() -> tuple:
+    """Changes when the reporter's code on disk does (an update was installed)."""
+    out = []
+    for name in ("reporter.py", "restart.py"):
+        try:
+            st = (Path(__file__).resolve().parent / name).stat()
+            out.append((name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append((name, 0, 0))
+    return tuple(out)
+
+
+def run(cfg: dict, argv=None) -> int:
     lock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         lock.bind(("127.0.0.1", int(cfg.get("lockPort") or LOCK_PORT)))
@@ -591,11 +791,23 @@ def run(cfg: dict) -> int:
     log = Path(cfg.get("logFile") or Path(cfg["keyFile"]).parent.parent / "fletchery-reporter.log")
     rep = Reporter(cfg)
     said = ""
+
+    def note(text: str) -> None:
+        try:
+            with log.open("a", encoding="utf-8") as f:
+                f.write(f"{now_iso()} {text}\n")
+        except OSError:
+            pass
+
+    actor = restartmod.Actor(log=note)
+    stamp = code_stamp()
     while True:
         started = time.monotonic()
         try:
-            rep.send(rep.collect())
+            answer = rep.send(rep.collect())
             msg = ""
+            if isinstance(answer, dict) and answer.get("restart"):
+                rep.restart_ack = actor.handle(answer["restart"]) or rep.restart_ack
         except urllib.error.HTTPError as e:
             msg = f"Fletchery refused the report: HTTP {e.code}"
         except Exception as e:  # keep reporting through any hiccup
@@ -607,6 +819,18 @@ def run(cfg: dict) -> int:
             except OSError:
                 pass
             said = msg
+        if argv is not None and code_stamp() != stamp:
+            # New code was installed: hand over to it, so an update never needs anyone to stop this process by hand.
+            time.sleep(5)          # the installer may still be copying
+            note("new code installed; starting it")
+            lock.close()
+            try:
+                import subprocess
+                subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *argv], close_fds=True,
+                                 creationflags=0x08000008 if WINDOWS else 0)   # no window, detached
+            except OSError as e:
+                note(f"could not start the new code ({e}); the scheduled task will")
+            return 0
         time.sleep(max(1.0, cfg["every"] - (time.monotonic() - started)))
 
 
@@ -637,7 +861,7 @@ def main(argv=None) -> int:
     if a.command == "once":
         print(json.dumps(Reporter(cfg).collect(), indent=2))
         return 0
-    return run(cfg)
+    return run(cfg, list(argv) if argv is not None else sys.argv[1:])
 
 
 if __name__ == "__main__":

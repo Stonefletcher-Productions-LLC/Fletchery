@@ -111,6 +111,8 @@ phone and make a new key.
 | The bell says to add it to the Home Screen | Notifications on iPhone only work from the Home Screen app, not from a Safari tab |
 | "Connecting… Showing what it said …" | Normal for a few seconds after opening: the page opens from the copy saved on the phone, with the last status it had, while Tailscale connects |
 | Fletchery's log says `portal: not started` | The line says why: a bad `portal` block, or port 8772 is in use (choose another `port`) |
+| The log says `live: direct HTTPS failed ([SSL: CERTIFICATE_VERIFY_FAILED] …)` | The Live tab reads GitHub through `gh` instead, and tries direct HTTPS again every hour. Direct calls check certificates through Windows when the Python package `truststore` is installed (`python -m pip install --user truststore`), and otherwise with `certifi`. Without `truststore`, a root that Windows has not downloaded yet (GitHub's Sectigo E46 root, for example) fails |
+| The log says `live: direct HTTPS failed (… timed out)` or `(… Remote end closed connection …)` | Three requests in a row timed out or lost their connection twice each, so the Live tab treats direct HTTPS as blocked and uses `gh` until the hourly retry. A single slow answer or dropped connection doesn't do this: it is tried again after 2 s, and if that fails the same way, only that one request goes through `gh` |
 
 ## The Live tab
 
@@ -181,6 +183,14 @@ The GitHub step clock starts when that outer step begins. Several imports, build
 step. When the reporter supplies only a recent output, the card shows the observation's age and marks the activity
 start time unknown. Whole-job estimates compare the same job, revision, runner and event, including the PR number
 for pull requests. The dashboard leaves the finish time unknown when there are no matching attempts.
+
+On **Live → Flow**, the **PR Compile and test** row gives each repository's build queue separately. Median and
+90th percentile use observed PR check job attempts that started within the last 24 hours, received a runner and
+finished with success or failure. Each wait runs from the compile job's creation to its start. A retry has its own
+job ID and wait. The sample count shows how many attempts supplied both timestamps. **Waiting now** counts queued
+compile jobs on current PR run attempts. **Oldest wait** uses the earliest of their creation times. An unavailable
+or stale GitHub queue read shows **Unavailable**. This row also appears in **All projects**.
+
 For Git LFS uploads that report completed batches, the card shows the uploaded and total file counts.
 Its upload estimate uses the rate of recent completed batches. During a quiet period the last count stays visible
 with its observation time, and the estimate expires.

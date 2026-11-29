@@ -130,6 +130,31 @@ class Feed(unittest.TestCase):
         self.assertEqual(s["building"][0]["steps_done"], 1)
         self.assertEqual(s["building"][0]["step"], "Build editor")
 
+    def test_build_queue_uses_current_attempt_and_complete_job_pages(self):
+        path = f"repos/{REPO}/actions/runs/7/jobs?per_page=30"
+        run = {**world()[f"repos/{REPO}/actions/runs"]["workflow_runs"][0], "run_attempt": 2,
+               "name": "#12 Bus lines", "path": ".github/workflows/pr-check.yml"}
+        job = {"name": devwatch.storemod.PR_BUILD, "status": "queued", "created_at": ago(45), "run_attempt": 2}
+        responses = {path + "&page=2": {"jobs": [{**job, "id": 99}]},
+                     path: {"total_count": 31, "jobs": [{**job, "id": i, "run_attempt": 1} for i in range(30)]},
+                     f"repos/{REPO}/actions/runs?per_page=20": {"workflow_runs": [run]}}
+        w = self.watch_first(responses)
+        row = w.snapshot()["flow"]["all"]["build_queues"][0]
+        self.assertEqual(row["waiting"], 1)
+        self.assertAlmostEqual(row["oldest"], 45 * 60, delta=3)
+        observed = w.pr_build_queues[REPO]["at"]
+        self.assertEqual(w.flow_now([], observed + 90)["all"]["build_queues"][0]["waiting"], 1)
+        self.assertFalse(w.flow_now([], observed + 181)["all"]["build_queues"])
+        w.gh.answers = {f"repos/{REPO}/commits/": devwatch.GitHubError(503, "detail timeout"), **w.gh.answers}
+        with self.assertRaises(devwatch.GitHubError):
+            w.poll()
+        self.assertEqual(len(w.pr_build_queues[REPO]["times"]), 1)
+        del w.gh.answers[f"repos/{REPO}/commits/"]
+        w.gh.answers[path + "&page=2"] = devwatch.GitHubError(403, "forbidden")
+        with self.assertRaises(devwatch.GitHubError):  # an incomplete job list is reported as a feed error
+            w.poll()
+        self.assertIsNone(w.pr_build_queues[REPO])
+
     def test_inner_phase_is_for_the_current_run_attempt_and_machine(self):
         run = world()[f"repos/{REPO}/actions/runs"]["workflow_runs"][0]
         job = {"id": 80, "name": "Compile and test", "runner_name": "ALEX-PC-unreal-pr", "status": "in_progress",
@@ -589,6 +614,40 @@ class Feed(unittest.TestCase):
         self.assertTrue(since.endswith(":00:00Z"), since)              # rounded to the hour: the same URL all hour
         rows = [a for a in w.snapshot()["agents"] if a["source"] == "heartbeat"]
         self.assertEqual([(a["number"], a["where"], a["step"]) for a in rows], [(12, "cloud", "Planning")])
+
+    def test_open_claude_sessions_on_a_machine_are_listed(self):
+        """Running Claude Code sessions show while they run, with no GitHub trace (reporter.py `sessions`)."""
+        w = self.watch_first({})
+        w.report("ALEX-PC", {"host": "ALEX-PC", "sessions": [
+            {"id": "a1", "name": "LifeShare cross-town travel", "folder": "wt-travel", "kind": "interactive", "status": "busy",
+             "since": ago(30)},
+            {"id": "a2", "name": "", "folder": "wt-marina", "kind": "background", "status": "idle", "since": ago(90)},
+            "junk", {"name": "no id"}]})
+        w.report("OLD-NODE", {"host": "OLD-NODE", "sessions": [{"id": "z", "name": "stale", "status": "busy"}]})
+        w.reports["OLD-NODE"]["at"] = ago(10)                         # its list is old: not shown
+        w.presence.beat("ALEX-PC", {"agent": "claude", "session": "t", "title": "Cloud thread", "step": "Planning"})
+        rows = [a for a in w.snapshot()["agents"] if a["source"] in ("session", "heartbeat")]
+        self.assertEqual([(a["source"], a["title"], a["state"]) for a in rows],
+                         [("heartbeat", "Cloud thread", "Working"), ("session", "LifeShare cross-town travel", "Working"),
+                          ("session", "wt-marina", "Idle")])
+        self.assertEqual((rows[1]["where"], rows[1]["step"], rows[1]["active"]), ("Gaming PC", "Open session in wt-travel", True))
+        self.assertEqual(rows[2]["step"], "Background session")
+
+    def test_reporter_reads_claude_sessions(self):
+        class Out:
+            returncode = 0
+            stdout = json.dumps([{"pid": 9, "cwd": "E:\\lifeshare-scratch\\wt-bus", "kind": "interactive", "startedAt": 1795064263245,
+                                  "sessionId": "41a99d28-f571", "name": "bus lines", "status": "busy"},
+                                 {"sessionId": "bad id!/..", "cwd": "/home/me/repo/", "status": "idle"}, 7]).encode()
+        got = reporter.claude_sessions("claude", run=lambda *a, **k: Out())
+        self.assertEqual(got[0], {"id": "41a99d28-f571", "name": "bus lines", "folder": "wt-bus", "kind": "interactive",
+                                  "status": "busy", "since": "2026-11-19T04:57:43Z"})
+        self.assertEqual((got[1]["id"], got[1]["folder"]), ("badid..", "repo"))   # no path ever leaves the machine
+        Out.returncode = 1
+        self.assertIsNone(reporter.claude_sessions("claude", run=lambda *a, **k: Out()))
+        def boom(*a, **k):
+            raise OSError("not installed")
+        self.assertIsNone(reporter.claude_sessions("claude", run=boom))
 
     def test_agent_presence_is_kept_in_the_state_folder(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:     # Windows: the history file stays open
@@ -1227,6 +1286,118 @@ class GhFallback(unittest.TestCase):
         self.assertEqual(gh.via, "gh")
         self.assertEqual(gh.get("user/repos"), [{"a": 1}])
         self.assertEqual((asked, gh.calls, gh.free, gh.remaining), (["", '"e1"'], 1, 1, 4990))
+
+    def test_tries_direct_https_again_after_an_hour(self):
+        gh = devwatch.GitHub(lambda: "t")
+        direct = []
+        def flaky(url, etag):
+            direct.append(url)
+            if len(direct) == 1:
+                raise devwatch.GitHubError(0, "GitHub could not be reached: [SSL: CERTIFICATE_VERIFY_FAILED]")
+            return devwatch.parse_gh_output(b'HTTP/2.0 200 OK\r\n\r\n{"via": "https"}')
+        def via_gh(url, etag):
+            return devwatch.parse_gh_output(b'HTTP/2.0 200 OK\r\n\r\n{"via": "gh"}')
+        gh._urllib, gh._gh = flaky, via_gh
+        self.assertEqual(gh.get("a"), {"via": "gh"})          # the first direct call fails: gh from now on
+        self.assertEqual(gh.get("b"), {"via": "gh"})          # within the hour: no direct try
+        self.assertEqual(len(direct), 1)
+        gh.via_since -= devwatch.HTTPS_RETRY                    # an hour later
+        self.assertEqual(gh.get("c"), {"via": "https"})
+        self.assertEqual((gh.via, len(direct)), ("https", 2))
+
+    def _timing_out(self, gh, fail_first: int):
+        """Direct tries: the first `fail_first` time out, the rest answer. Returns the list of tried URLs."""
+        tried = []
+        def direct(url, etag):
+            tried.append(url)
+            if len(tried) <= fail_first:
+                raise devwatch.GitHubError(0, "GitHub could not be reached: timed out", timeout=True)
+            return devwatch.parse_gh_output(b'HTTP/2.0 200 OK\r\n\r\n{"via": "https"}')
+        gh._urllib = direct
+        gh._gh = lambda url, etag: devwatch.parse_gh_output(b'HTTP/2.0 200 OK\r\n\r\n{"via": "gh"}')
+        return tried
+
+    def test_a_timeout_is_retried_once_and_does_not_switch_to_gh(self):
+        gh = devwatch.GitHub(lambda: "t")
+        slept = []
+        gh.sleep = slept.append
+        tried = self._timing_out(gh, fail_first=1)
+        self.assertEqual(gh.get("a"), {"via": "https"})          # the retry answered
+        self.assertEqual((len(tried), slept, gh.via), (2, [devwatch.TIMEOUT_BACKOFF], "https"))
+
+    def test_a_request_that_times_out_twice_goes_through_gh_once(self):
+        gh = devwatch.GitHub(lambda: "t")
+        gh.sleep = lambda s: None
+        tried = self._timing_out(gh, fail_first=2)
+        self.assertEqual(gh.get("a"), {"via": "gh"})             # both direct tries timed out: gh for this one
+        self.assertEqual((gh.via, gh.timeouts), ("https", 1))   # the feed stays on direct HTTPS
+        self.assertEqual(gh.get("b"), {"via": "https"})
+        self.assertEqual((len(tried), gh.timeouts), (3, 0))
+
+    def test_timeouts_that_keep_coming_switch_to_gh(self):
+        gh = devwatch.GitHub(lambda: "t")
+        gh.sleep = lambda s: None
+        tried = self._timing_out(gh, fail_first=10 ** 6)
+        for i in range(devwatch.TIMEOUTS_BEFORE_GH):
+            self.assertEqual(gh.get(f"p{i}"), {"via": "gh"})
+        self.assertEqual(gh.via, "gh")
+        self.assertEqual(len(tried), 2 * devwatch.TIMEOUTS_BEFORE_GH)
+        gh.get("later")
+        self.assertEqual(len(tried), 2 * devwatch.TIMEOUTS_BEFORE_GH)   # no more direct tries until HTTPS_RETRY
+
+    def test_timeouts_are_told_apart_from_blocked_sockets(self):
+        import http.client
+        import socket
+        import urllib.error
+        self.assertTrue(devwatch._timed_out(TimeoutError("timed out")))
+        self.assertTrue(devwatch._timed_out(socket.timeout("timed out")))
+        self.assertTrue(devwatch._timed_out(urllib.error.URLError(TimeoutError("timed out"))))
+        self.assertTrue(devwatch._timed_out(http.client.IncompleteRead(b"")))
+        self.assertFalse(devwatch._timed_out(urllib.error.URLError(PermissionError(10013, "forbidden"))))
+        self.assertFalse(devwatch._timed_out(urllib.error.URLError("[SSL: CERTIFICATE_VERIFY_FAILED] unable to get issuer")))
+
+    def test_a_dropped_connection_is_retried_and_does_not_switch_to_gh(self):
+        # 2026-11-22 22:46Z, Gaming PC: "Remote end closed connection without response" flipped the feed to gh.
+        import http.client
+        import unittest.mock
+        self.assertTrue(devwatch._timed_out(http.client.RemoteDisconnected("Remote end closed connection without response")))
+        self.assertTrue(devwatch._timed_out(ConnectionResetError(10054, "An existing connection was forcibly closed")))
+
+        class Answer:
+            status = 200
+            headers = {}
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self):
+                return b'{"via": "https"}'
+        calls = []
+        def urlopen(req, timeout=None, context=None):
+            calls.append(req.full_url)
+            if len(calls) == 1:
+                raise http.client.RemoteDisconnected("Remote end closed connection without response")
+            return Answer()
+        gh = devwatch.GitHub(lambda: "t")
+        gh.ssl_context = object()
+        slept = []
+        gh.sleep = slept.append
+        gh._gh = lambda url, etag: self.fail("went through gh")
+        with unittest.mock.patch.object(devwatch.urllib.request, "urlopen", urlopen):
+            self.assertEqual(gh.get("a"), {"via": "https"})
+        self.assertEqual((len(calls), slept, gh.via, gh.timeouts), (2, [devwatch.TIMEOUT_BACKOFF], "https", 0))
+
+    def test_tls_context_verifies_through_the_os_store_or_certifi(self):
+        import ssl
+        ctx = devwatch.tls_context()
+        self.assertIsInstance(ctx, ssl.SSLContext)
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
+        try:
+            import truststore
+        except ImportError:
+            return
+        self.assertIsInstance(ctx, truststore.SSLContext)
 
     def test_gh_errors(self):
         self.assertEqual(devwatch.parse_gh_output(b"", b"gh: Not Found (HTTP 404)")[0], 404)

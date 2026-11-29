@@ -41,6 +41,36 @@ def _age(ts: str) -> float:
         return 0.0
 
 
+JOB_KIND = {"package": "builds", "checkout-only": "builds"}   # machines.KIND, without importing the worker API here
+
+
+def job_waits_for(job: dict, machines: list) -> list[tuple[str, str]]:
+    """Each registered machine that could run a queued node job (it has every label and the RAM), with why it has not
+    taken it yet, in plain words. Empty when no machine has the labels."""
+    out = []
+    want = set(job.get("labels") or [])
+    for m in machines:
+        if m.get("revoked") or not want <= set(m.get("labels") or []):
+            continue
+        st = m.get("stats") or {}
+        if not m.get("online"):
+            why = "its build worker is not calling in"
+        elif JOB_KIND.get(job.get("recipe"), "") in (m.get("paused_work") or []):
+            why = "builds are paused on this machine (Machines card)"
+        elif m.get("job"):
+            why = f"running job #{m['job'].get('id')} first"
+        elif st.get("yield"):
+            why = f"someone is playing ({st['yield']})"
+        elif st.get("pause_file"):
+            why = "paused by its pause file"
+        elif st.get("lease"):
+            why = f"next, once {st['lease']} ends"
+        else:
+            why = "next (the machine takes it at its next call)"
+        out.append((m["name"], why))
+    return out
+
+
 def code_fingerprint() -> str:
     """The backend's own Python, by content (tests excluded: changing a test needs no restart)."""
     digest = hashlib.sha256()
@@ -156,6 +186,28 @@ class App:
         self._stop = threading.Event()
         from builds import Builds
         self.builds = Builds(self)
+        from recheck import Recheck
+        live_conf = (cfg.portal or {}).get("live") if isinstance(getattr(cfg, "portal", None), dict) else None
+        live = lambda: self.portal.live if self.portal and self.portal.live is not None else None   # noqa: E731
+        # Every repository Live watches: the merge helper, unjam and requeue all take the same list.
+        watched = lambda: [str(r.get("repo") or r.get("full_name") or "") for r in (live().repos if live() else [])   # noqa: E731
+                           if isinstance(r, dict) and "/" in str(r.get("repo") or r.get("full_name") or "")]
+        from mergehelp import MergeHelper
+        self.merge = MergeHelper(cfg, self.gh, self.log, repos=watched)
+        self.recheck = Recheck(self.gh, self.log, self.state_dir,
+                               snapshot=lambda: self.portal.live.snapshot() if self.portal and self.portal.live is not None else None,
+                               enabled=not (isinstance(live_conf, dict) and live_conf.get("autoRerun") is False))
+        from unjam import Unjam
+        self.unjam = Unjam(self.gh, self.log, self.state_dir,
+                           snapshot=lambda: live().snapshot() if live() else None,
+                           # When idle, never forced: an automatic restart must not end a running build (LifeShare #2530).
+                           restart=lambda name, reason: live().restart_machine(name, by="Fletchery", reason=reason, when_idle=True)["message"],
+                           repos=watched,
+                           enabled=not (isinstance(live_conf, dict) and live_conf.get("autoUnjam") is False))
+        from requeue import Requeue
+        self.requeue = Requeue(self.gh, self.log, self.state_dir,
+                               repos=watched,
+                               enabled=not (isinstance(live_conf, dict) and live_conf.get("autoRequeue") is False))
 
     # ---- activity ----
     def _load_activity(self) -> None:
@@ -241,6 +293,25 @@ class App:
                 self.errors.pop("builds", None)
             except Exception as e:
                 self.errors["builds"] = f"Builds: {type(e).__name__}: {e}"[:300]
+            try:
+                self.merge.tick()
+            except Exception as e:
+                self.merge.error = f"{type(e).__name__}: {e}"[:300]
+            try:
+                self.recheck.tick()
+            except Exception as e:
+                self.recheck.error = f"{type(e).__name__}: {e}"[:300]
+            try:
+                if self.portal and self.portal.live is not None and self.portal.live.extra_blockers is None:
+                    self.portal.live.extra_blockers = self.unjam.blockers
+                    self.portal.live.machine_notes = self.unjam.notes
+                self.unjam.tick()
+            except Exception as e:
+                self.unjam.error = f"{type(e).__name__}: {e}"[:300]
+            try:
+                self.requeue.tick()
+            except Exception as e:
+                self.requeue.error = f"{type(e).__name__}: {e}"[:300]
             if self.cfg.scratch_roots and self.cfg.scratch_mode != "off" and time.monotonic() - last_scratch > SCRATCH_EVERY:
                 last_scratch = time.monotonic()
                 threading.Thread(target=self._scratch, name="fletchery-scratch", daemon=True).start()
@@ -291,18 +362,34 @@ class App:
                             "detail": "Builds cannot run there until it is back (the 'Fletchery node worker' task)."})
         for j in waiting:
             if _age(j.get("created") or "") > NO_MACHINE_MINUTES * 60:
+                where = job_waits_for(j, view["machines"])
                 out.append({"kind": "stuck", "key": f"job:{j.get('id')}", "since": j.get("created") or "",
                             "title": f"{j.get('requested_by') or 'Job ' + str(j.get('id'))} has waited "
                                      f"{int(_age(j.get('created') or '') // 60)} min for a build machine",
-                            "detail": "No online machine with the labels it needs has taken it."})
+                            "detail": "; ".join(f"{name}: {why}" for name, why in where) if where
+                                      else "No registered machine has the labels it needs."})
         return out
 
     def machine_jobs(self) -> list:
-        """For Live: the builds this backend runs on its machines, as machine activities ("Building now")."""
+        """For Live: the builds this backend runs on its machines, as machine activities ("Building now"), and each
+        queued one as a "queued" activity on the machine(s) that could take it, so it shows on the Queue tab
+        ("What waits for a machine's hold") with why it waits. 2026-11-20: build 0.4.6 (job 756) waited unseen for
+        half an hour because the Queue tab listed only GitHub runs."""
         if self.machines is None:
             return []
         out = []
-        for m in self.machines.machines.view(jobs=1)["machines"]:
+        view = self.machines.machines.view(jobs=60)
+        for j in sorted((j for j in view["jobs"] if j.get("state") == "queued"), key=lambda j: j.get("id") or 0):
+            params = j.get("params") or {}
+            what = f"Fletchery build {params.get('version')}" if j.get("recipe") == "package" else f"Fletchery job: {j.get('recipe')}"
+            where = job_waits_for(j, view["machines"])
+            online = {m["name"] for m in view["machines"] if m.get("online")}
+            where = [w for w in where if w[0] in online] or where   # an offline machine only when no online one fits
+            for name, why in where or [("no build machine", "no registered machine has the labels it needs")]:
+                out.append({"machine": name, "kind": "queued", "since": j.get("created") or "",
+                            "title": f"{what} (job #{j.get('id')})",
+                            "detail": " · ".join(x for x in (why, f"from {j.get('ref')}" if j.get("ref") else "") if x)})
+        for m in view["machines"]:
             j = m.get("job")
             if m.get("revoked") or not j or j.get("state") != "running" or not j.get("machine"):
                 continue
@@ -325,7 +412,8 @@ class App:
         return {"project": self.cfg.name, "repo": self.cfg.repo, "github_login": self.accounts.login, "pid": os.getpid(), "started": self.started,
                 "version": self.version,
                 "at": now_iso(), "errors": dict(self.errors), "builds": builds, "machines": machines,
-                "scratch": self.scratch_last, "log": list(self.lines)[-120:], "restarting": self.restart_reason}
+                "scratch": self.scratch_last, "log": list(self.lines)[-120:], "restarting": self.restart_reason,
+                "merge": self.merge.view(), "recheck": self.recheck.view(), "unjam": self.unjam.view(), "requeue": self.requeue.view()}
 
     # ---- the controls (portal.py decides who may use them: the window always, the phone unless controls are off) ----
     def actions(self) -> dict:
@@ -353,6 +441,13 @@ class App:
             job = need_machines().retry(int(d.get("id") or 0), f"run again from {src(d)}")
             self.log(f"machines: job {int(d.get('id') or 0)} queued again as job {job} (from {src(d)})")
             return {"id": job}
+
+        def machine_restart(d):
+            live = self.portal.live if self.portal else None
+            if live is None or not hasattr(live, "restart_machine"):
+                raise ValueError("The Live feed is off, so machines cannot be restarted from here.")
+            return live.restart_machine(str(d.get("name") or ""), src(d), str(d.get("reason") or ""), d.get("force") is True,
+                                        when_idle=d.get("when_idle") is True, cancel=d.get("cancel") is True)
 
         def hold(d):
             on = need_machines().set_held(bool(d.get("on")))
@@ -425,14 +520,53 @@ class App:
         def add(d):
             return self.builds.add({k: v for k, v in d.items() if k != "_from"})
 
+        def merge_set(d):
+            out = self.merge.set({k: v for k, v in d.items() if k != "_from"})
+            if out["changed"]:
+                self.log(f"merge helper: {', '.join(out['changed'])} (from {src(d)})")
+            self.wake()
+            return out
+
+        def merge_key(d):
+            """The API key goes into Windows Credential Manager, from the window on this PC only. It is never logged,
+            stored in a file or sent back."""
+            if src(d) != "the window":
+                raise ValueError("Set the API key in the Fletchery window on the PC.")
+            import credstore
+            import mergehelp
+            key = str(d.get("key") or "").strip()
+            if not key:
+                credstore.delete(mergehelp.KEY_TARGET)
+                self.log(f"merge helper: API key removed (from {src(d)})")
+                return {"key_set": False}
+            if not key.startswith("sk-ant-") or len(key) < 40 or any(c.isspace() for c in key):
+                raise ValueError("That does not look like an Anthropic API key (sk-ant-...).")
+            credstore.write(mergehelp.KEY_TARGET, key)
+            self.log(f"merge helper: API key saved in Credential Manager (from {src(d)})")
+            return {"key_set": True}
+
+        def merge_test(d):
+            out = self.merge.test()
+            self.log(f"merge helper: test call on {out['backend']} answered (${out['cost_usd']:.3f}, from {src(d)})")
+            return {**out, "message": f"The {out['backend']} backend answered (${out['cost_usd']:.3f})."}
+
+        def merge_now(d):
+            self.merge.run_now()
+            self.wake()
+            self.log(f"merge helper: check now (from {src(d)})")
+            return {"ok": True}
+
         return {"/api/builds/add": add, "/api/builds/cancel": build(self.builds.cancel, "stop or cancel"),
                 "/api/builds/now": build(self.builds.run_now, "start now"),
                 "/api/builds/retry": build(self.builds.retry, "build again"),
                 "/api/jobs/cancel": job_cancel, "/api/jobs/retry": job_retry,
                 "/api/machines/pause": machine_pause, "/api/machines/hold": hold,
+                "/api/machines/restart": machine_restart,
                 "/api/actions/cancel": lambda d: run_action(d, "cancel"),
                 "/api/actions/rerun": lambda d: run_action(d, "rerun-failed" if d.get("failed") else "rerun"),
                 "/api/actions/rerun-job": lambda d: run_action(d, "rerun-job"),
+                "/api/merge/settings": merge_set, "/api/merge/key": merge_key, "/api/merge/test": merge_test,
+                "/api/merge/now": merge_now,
                 "/api/github/account": switch_account, "/api/live/refresh": live_refresh, "/api/alerts/snooze": alert_snooze, "/api/restart": restart}
 
     def job_log(self, job_id: int) -> str:

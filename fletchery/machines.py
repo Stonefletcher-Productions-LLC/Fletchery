@@ -28,6 +28,7 @@ The worker API (all POST, JSON, `Authorization: Bearer <key>` and `X-Fletchery-M
                    sha256]]}], missing}: the PC folders nodes mirror before imports (workers.machines.assetRoots)
     /v1/assets/read {root, path, offset}                            -> {data (base64), size}: one chunk of one file
     /v1/report     {lease, queue, activities, procs, stats, ...}    -> {ok, every}: what the machine does (reporter.py)
+    /v1/restart    {boot, ack}                                      -> {restart}: restart this machine? (restart.py guard)
     /v1/agent      {agent, session, work, branch, step, state}      -> {ok, state}: a coding agent on the machine says
                    what it is doing (agent_status.py; docs/AGENT-PRESENCE.md). 400 on a bad field, 429 past the limits
 
@@ -161,6 +162,14 @@ def claim_rank(requested_by: str) -> int:
     """Node queue priority: 0 for a merge round's jobs, 1 for builds, 2 for everything else."""
     who = (requested_by or "").lower()
     return 0 if who.startswith("round ") else 1 if who.startswith("build ") else 2
+
+
+def goes_first(requested_by: str) -> bool:
+    """A job that takes a node ahead of its local runs: a merge round's, or a build Alex scheduled. 2026-11-20: rounds
+    are retired, so only round jobs had this; build 0.4.6 (job 756) then sat queued for good while GitHub PR checks
+    held SF-NODE-01's heavy lease back to back. Now a build also gets the round marker (LaneGuard holds new local runs)
+    and holds the lease for its whole length once the current run ends."""
+    return claim_rank(requested_by) <= 1
 
 class Machines:
     """The registry and the job queue, in <state_dir>/machines.db. Safe to use from several threads and from the
@@ -442,7 +451,11 @@ class Machines:
                     if KIND.get(row["recipe"]) in off:
                         continue
                     if rounds_only and claim_rank(row["requested_by"]) != 0:
-                        continue   # the node is busy with a local run: only a merge round's job waits for it (#208)
+                        # The node is busy with a local run: only a merge round's job waits for it (#208). A build is
+                        # not handed out yet: its worker would stop waiting after 30 min and run beside the local run
+                        # (job 756, 2026-11-20: Package ran next to PR check #2417 on SF-NODE-01). round_waiting keeps
+                        # LaneGuard's marker up instead, so the build is claimed the moment the lease frees.
+                        continue
                     if set(json.loads(row["labels"])) <= have and float(row["min_ram_gb"] or 0) <= float(m["ram_gb"] or 0):
                         t = now()
                         db.execute("UPDATE jobs SET state='running', machine=?, started=?, heartbeat=?, attempts=attempts+1 "
@@ -451,7 +464,7 @@ class Machines:
                         return {"id": row["id"], "recipe": row["recipe"], "repo": row["repo"], "sha": row["sha"],
                                 "ref": row["ref"], "params": json.loads(row["params"]),
                                 "timeout_minutes": row["timeout_minutes"],
-                                "round": claim_rank(row["requested_by"]) == 0}
+                                "round": goes_first(row["requested_by"])}
                 db.execute("COMMIT")
                 return None
             except Exception:
@@ -469,7 +482,7 @@ class Machines:
                 return False
             have, off = set(json.loads(m["labels"] or "[]")), set(self._paused(db, machine))
             for row in db.execute("SELECT * FROM jobs WHERE state='queued'").fetchall():
-                if claim_rank(row["requested_by"]) != 0 or KIND.get(row["recipe"]) in off:
+                if not goes_first(row["requested_by"]) or KIND.get(row["recipe"]) in off:
                     continue
                 if set(json.loads(row["labels"])) <= have and float(row["min_ram_gb"] or 0) <= float(m["ram_gb"] or 0):
                     return True
@@ -770,7 +783,7 @@ def _job(r) -> dict:
             "state": r["state"], "machine": r["machine"], "created": r["created"], "started": r["started"] or "",
             "finished": r["finished"] or "", "exit_code": r["exit_code"], "summary": r["summary"], "context": r["context"],
             "attempts": r["attempts"], "requested_by": r["requested_by"], "cancel": bool(r["cancel"]),
-            "log_bytes": r["log_bytes"], "pr": r["pr"]}
+            "log_bytes": r["log_bytes"], "pr": r["pr"], "labels": json.loads(r["labels"] or "[]")}
 
 
 def _desc(text: str) -> str:
@@ -843,6 +856,10 @@ class WorkerApi:
                 if self.reports is None:
                     return 503, {"error": "the Live tab is off (workers.portal)"}
                 return 200, self.reports.report(machine, data, ip)
+            if path == "/v1/restart":  # the restart guard asks whether to restart this machine (restart.py)
+                if self.reports is None:
+                    return 503, {"error": "the Live tab is off (workers.portal)"}
+                return 200, {"restart": self.reports.restarts.poll(machine, data.get("boot"), str(data.get("ack") or ""), "guard")}
             if path == "/v1/agent":    # a coding agent on this machine says what it is doing (agent_status.py)
                 if self.reports is None:
                     return 503, {"error": "the Live tab is off (workers.portal)"}

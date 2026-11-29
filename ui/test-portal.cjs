@@ -27,6 +27,11 @@ const data = {
   jobs: [job(7, 'running'), job(6, 'failed', {recipe: 'checkout-only', finished: ago(40), summary: 'git fetch failed', steps: []})],
   scratch: {checked_at: ago(20), mode: 'trim', freed_gb: 3.2},
   log: [{at: ago(5), line: 'builds: 0.4.6: job 7 queued'}, {at: ago(1), line: '<script>window.hacked = 1</script>'}],
+  merge: {enabled: true, backend: 'api', chosen: 'api', model: 'claude-opus-5-5', models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'],
+    fix_checks: true, base: 'Test-Staging', key_set: true, busy: '', waiting: '', note: '#41 conflict: pushed', error: '', last_pass: ago(3),
+    spend: {api_total_usd: 12.4, api_today_usd: 3.1, budget_usd: 230, budget_left_usd: 217.6, budget_until: '2026-12-01', days_left: 11,
+      per_day_to_use_it: 19.78, daily_cap_usd: 40, per_run_cap_usd: 6, subscription_runs: 0, subscription_equiv_usd: 0, runs_today: 4},
+    runs: [{at: ago(3), pr: 41, kind: 'conflict', result: 'pushed', backend: 'api', model: 'claude-opus-5-5', cost_usd: 1.37, detail: 'resolved 2 file(s).'}]},
 };
 let mode = 'phone';   // phone | readonly | desktop: what the backend tells this screen it may do
 let push = {available: true, key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U', events: [], phones: 0};
@@ -126,6 +131,7 @@ const server = http.createServer((req, res) => {
     assert.match(agents, /Codex[\s\S]*#13[\s\S]*Weather[\s\S]*NODE-01[\s\S]*checks failing/);
     assert.match(agents, /#40[\s\S]*Hair import[\s\S]*Waiting[\s\S]*Waiting on PR checks[\s\S]*cloud/);
     assert.match(agents, /claude\/town-benches[\s\S]*Coding, no PR yet[\s\S]*seen on GitHub[\s\S]*active/);
+    assert.match(agents, /Cross-town travel[\s\S]*Working[\s\S]*Open session in wt-travel[\s\S]*Gaming PC[\s\S]*open since/);   // a running Claude Code session
     assert.equal(await page.$$eval('#liveAgents .guess', list => list.length), 1);
     assert.doesNotMatch(await page.textContent('#liveMachines'), /Claude: \d+ session/);
     assert.match(await page.textContent('#liveAgentsCard'), /12 more agents were active earlier today, but not in the last 15 minutes/);
@@ -157,7 +163,8 @@ const server = http.createServer((req, res) => {
     await page.click('#tab-live');
     await page.waitForSelector('#liveFlow:not([hidden])');
     // Flow: is work moving? A verdict with its reason, the numbers, 24 hourly bars.
-    assert.match(await page.textContent('#liveFlow'), /Moving\s*Last merge 21 min ago[\s\S]*Merges2\s*last hour · 9 today[\s\S]*Since last merge21 min[\s\S]*PR to merge4.4 h\s*median, 7 days[\s\S]*Wait for a machine7 min\s*p90 55 min[\s\S]*Base went red18%\s*of 22 runs/);
+    assert.match(await page.textContent('#liveFlow'), /Moving\s*Last merge 21 min ago[\s\S]*Merges2\s*last hour · 9 today[\s\S]*Since last merge21 min[\s\S]*PR to merge4.4 h\s*median, 7 days[\s\S]*All jobs · machine wait7 min\s*p90 55 min[\s\S]*Base went red18%\s*of 22 runs/);
+    assert.match(await page.textContent('[aria-label="Acme/Game PR build queue"]'), /Median build wait1.5 h\s*17 observed · last 24 h[\s\S]*90th percentile5 h[\s\S]*Waiting now4[\s\S]*Oldest wait2 h/);
     assert.equal(await page.$$eval('#liveFlow .hours i', l => l.length), 24);
     assert.match(await page.getAttribute('#liveFlow .hours', 'aria-label'), /^Merges per hour, last 24 hours: 0, 0, 1/);
     assert.ok(await fits(), 'Live fits the phone');
@@ -198,6 +205,21 @@ const server = http.createServer((req, res) => {
     await page.waitForSelector('#toast:not([hidden])');
     assert.deepEqual(lastPost(), ['/api/actions/cancel', {repo: 'Acme/Game', id: 7}]);
     assert.match(await page.textContent('#toast'), /Sent to GitHub/);
+    // Restart a machine from its card: the question says what it ends and that this one does not sign in by itself.
+    let asked = '';
+    const hear = d => { asked = d.message(); };
+    page.on('dialog', hear);
+    await page.click('#liveMachines button:text-matches("^Restart( now)?$")');
+    for (let i = 0; i < 80 && lastPost()[0] !== '/api/machines/restart'; i++) await page.waitForTimeout(50);
+    page.off('dialog', hear);
+    assert.deepEqual(lastPost(), ['/api/machines/restart', {name: 'NODE-01', force: true}]);
+    assert.match(asked, /Restart SF-NODE-01 now\?[\s\S]*This ends what it is doing: [\s\S]*does not sign in by itself[\s\S]*restart guard is not installed/);
+    // A busy machine also offers a restart that waits for its build to end, and stops nothing.
+    if (await page.locator('#liveMachines button:has-text("Restart when idle")').count()) {
+      await page.click('#liveMachines button:has-text("Restart when idle") >> nth=0');
+      for (let i = 0; i < 80 && !lastPost()[1].when_idle; i++) await page.waitForTimeout(50);
+      assert.deepEqual(lastPost(), ['/api/machines/restart', {name: 'NODE-01', when_idle: true}]);
+    }
     // A check that gave no verdict (cancelled, or "No result") is re-run from its PR, one job.
     await page.click('#livePrs button:has-text("Re-run Cheap checks")');
     await page.waitForFunction(() => document.querySelector('#toast') && !document.querySelector('#toast').hidden);
@@ -313,6 +335,15 @@ const server = http.createServer((req, res) => {
     assert.equal(await page.locator('#liveBuilding .task-title').textContent(), 'Waiting for Gaming PC');
     assert.doesNotMatch(await page.innerText('#liveBuilding'), /Building the town|GitHub steps/);
     live.building[0] = activeJob;
+
+    // The Claude merge helper: who pays, what it spent, what it did; the key box only in the window on the PC.
+    assert.match(await page.textContent('#mergeStatus'), /\$12\.40 spent of \$230\.00, \$217\.60 left[\s\S]*Key saved[\s\S]*credit ends 2026-12-01/);
+    assert.match(await page.textContent('#mergeRuns'), /#41 conflicts[\s\S]*pushed[\s\S]*\$1\.37/);
+    assert.equal(await page.isVisible('#mKeyBox'), false, 'no key box on the phone');
+    await page.selectOption('#mBackend', 'subscription');
+    await page.waitForFunction(() => document.querySelector('#toast') && !document.querySelector('#toast').hidden);
+    assert.deepEqual(posts[posts.length - 1], ['/api/merge/settings', {enabled: true, backend: 'subscription', model: 'claude-opus-5-5', fixChecks: true}]);
+    if (shots) await page.locator('#mergeCard').screenshot({path: path.join(shots, 'portal-merge.png')});
 
     // Builds on the phone: running and coming up first (with the running one's steps), start a build, finished ones.
     await page.click('#tab-builds');

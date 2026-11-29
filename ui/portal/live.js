@@ -132,8 +132,15 @@
         num('Merges', String(f.merges_hour || 0), 'last hour · ' + (f.merges_day || 0) + ' today'),
         num('Since last merge', dur(f.since_merge)),
         num('PR to merge', dur(f.lead_p50), 'median, 7 days'),
-        num('Wait for a machine', dur(f.wait_p50), f.wait_p90 != null ? 'p90 ' + dur(f.wait_p90) : 'today'),
+        num('All jobs · machine wait', dur(f.wait_p50), f.wait_p90 != null ? 'p90 ' + dur(f.wait_p90) : 'last 24 h'),
         num('Base went red', f.red_share == null ? '–' : Math.round(100 * f.red_share) + '%', f.red_n ? 'of ' + f.red_n + ' runs, 7 days' : '')),
+      ...(f.build_queues || []).map(q => el('section', {'aria-label': q.repo + ' PR build queue'},
+        el('b', {text: q.repo.split('/').pop() + ' · PR Compile and test'}),
+        el('dl', {class: 'nums'},
+          num('Median build wait', dur(q.median), q.samples + ' observed · last 24 h'),
+          num('90th percentile', dur(q.p90)),
+          num('Waiting now', q.waiting == null ? 'Unavailable' : String(q.waiting)),
+          num('Oldest wait', q.oldest != null ? dur(q.oldest) : q.waiting === 0 ? 'None' : 'Unavailable')))),
       el('div', {class: 'hours', role: 'img', 'aria-label': 'Merges per hour, last 24 hours: ' + (f.hours || []).join(', ')}, ...bars),
       el('div', {class: 'axis', 'aria-hidden': 'true'}, el('span', {text: '24 h ago'}), el('span', {text: 'now'})),
       lastBits.length ? el('p', {class: 'bases', text: 'Last merge into ' + lastBits.join(' · ')}) : null);
@@ -372,8 +379,9 @@
   // One coding agent working now. From its own heartbeat: what it is on, its step, where it runs, when it checked in.
   // From GitHub only (an agent that sends no heartbeat): its PR or branch and what that waits on, marked as a guess.
   const CHECKS = {failed: 'checks failing', rerun: 'checks need a re-run', running: 'checks running', queued: 'checks queued', passed: 'checks pass'};
+  // A Claude Code session open on a machine (its reporter): busy or idle, where it runs and since when.
   function agentRow(x) {
-    const said = x.source === 'heartbeat';
+    const said = x.source === 'heartbeat' || x.source === 'session';
     const head = a(x.url, 't', x.number ? el('span', {class: 'num', text: '#' + x.number}) : null, x.title);
     const repo = (x.repo || '').split('/')[1] || x.repo || '';
     return el('li', null, el('span', {class: 'chip k-' + (x.agent === 'Codex' ? 'codex' : 'coding'), text: x.agent}),
@@ -381,6 +389,7 @@
         el('p', {class: 'sub'}, el('span', {class: 'chip ' + (x.tone || ''), text: x.state}), ' ',
           said ? (x.step || '') : el('span', {class: 'guess', title: 'This agent sends no heartbeat: Fletchery guessed from its pushes and PR', text: 'seen on GitHub'})),
         el('p', {class: 'sub'}, ...sep(join(said ? x.where : '', repo, said && CHECKS[x.checks] ? CHECKS[x.checks] : '',
+          x.source === 'session' ? (x.since ? ['open since ', ago(x.since)] : '') :
           x.last ? [said ? 'checked in ' : 'active ', ago(x.last)] : '')))));
   }
   // ---- where a change is in the whole process (pipeline.py) ----
@@ -472,6 +481,39 @@
       badges(c), ...bars(c), basis(c, true),
       c.why ? el('p', {class: 'why', text: 'Why: ' + c.why}) : null);
   }
+  // The Restart button and what became of the last restart. The question says what a restart ends and whether the
+  // machine comes back by itself, because the answer is the whole risk.
+  function restartAsk(m) {
+    const doing = (m.activities || []).filter(x => x.kind !== 'queued').map(x => x.title);
+    const ar = m.after_restart || {};
+    return 'Restart ' + m.name + ' now?' +
+      (doing.length ? '\n\nThis ends what it is doing: ' + doing.slice(0, 3).join('; ') + '.' : '\n\nNothing is running on it.') +
+      (ar.signs_in === false ? '\n\nIt does not sign in by itself after a restart: Fletchery and Claude stay away from it until someone signs in at the machine.' :
+        ar.signs_in === true ? '\n\nIt signs in by itself and reports again in a few minutes.' : '') +
+      (ar.guard === false ? '\n\nThe restart guard is not installed there, so a restart that hangs needs the power button.' : '');
+  }
+  function restartRow(m) {
+    const r = m.restart, kids = [];
+    if (r && r.state === 'waiting') {
+      kids.push(el('span', {class: 'chip wait', text: 'Restarts when idle'}),
+        el('span', {class: 'sub'}, ' asked ', ago(r.asked || r.requested), r.by ? ' from ' + r.by : ''));
+      if (desk() && m.key) kids.push(control('Cancel restart', '/api/machines/restart', {name: m.key, cancel: true}, '', 'The restart of ' + m.name + ' was withdrawn.'));
+    } else if (r && (r.state === 'requested' || r.state === 'sent'))
+      kids.push(el('span', {class: 'chip ' + (r.overdue ? 'needs' : 'wait'), text: r.overdue ? 'Restart: not back yet' : r.state === 'sent' ? 'Restarting' : 'Restart requested'}),
+        el('span', {class: 'sub'}, ' asked ', ago(r.requested), r.by ? ' from ' + r.by : ''));
+    else if (r && r.state === 'back' && Date.now() - Date.parse(r.back) < 6 * 3600 * 1000)
+      kids.push(el('span', {class: 'sub'}, 'Restarted ', ago(r.back), ', back after ' + Math.max(1, Math.round((r.took || 0) / 60)) + ' min'));
+    else if (r && r.state === 'expired' && r.age < 6 * 3600)
+      kids.push(el('span', {class: 'chip needs', text: 'Restart was not picked up'}));
+    if (desk() && m.key && m.can_restart && !(r && (r.state === 'waiting' || (r.state === 'requested' || r.state === 'sent') && !r.overdue))) {
+      if (m.busy) kids.push(control('Restart when idle', '/api/machines/restart', {name: m.key, when_idle: true},
+        'Restart ' + m.name + ' as soon as it has finished what it is running?\n\nNothing is stopped. It may pick up one more queued job first.', m.name + ' restarts when it is idle.'));
+      kids.push(control(m.busy ? 'Restart now' : 'Restart', '/api/machines/restart', {name: m.key, force: true}, restartAsk(m), m.name + ' was told to restart.'));
+    }
+    else if (desk() && m.key && !m.can_restart && m.online)
+      kids.push(el('span', {class: 'sub', text: 'Restart from here needs the newer reporter on this machine.'}));
+    return kids.length ? el('div', {class: 'ctl m-restart'}, ...kids) : null;
+  }
   let changeByKey = {};
   function machineRow(m) {
     const st = m.stats || {}, g = m.disk_guard;
@@ -490,7 +532,9 @@
       m.activities && m.activities.length ? el('ul', {class: 'acts'}, (seen => m.activities.map(x => { const c = changeByKey[x.change]; if (c && seen.has(c.key)) return null; if (c) seen.add(c.key); return actRow(x, c); }))(new Set())) :
         el('p', {class: 'sub', text: m.online ? 'Idle' : ''}),
       tools.length ? el('p', {class: 'sub', text: 'Running: ' + tools.join(', ')}) : null,
-      m.runners && m.runners.length ? el('p', {class: 'sub', text: 'Runners: ' + m.runners.join(', ')}) : null);
+      m.runners && m.runners.length ? el('p', {class: 'sub', text: 'Runners: ' + m.runners.join(', ')}) : null,
+      m.unjam ? el('p', {class: 'why', text: m.unjam}) : null,
+      restartRow(m));
   }
   function runnerRow(r) {
     const j = r.job, stepFor = j && j.step_started ? (Date.now() - Date.parse(j.step_started)) / 60000 : 0;
@@ -514,11 +558,11 @@
     fillEl.style.width = Math.round(100 * Math.min(1, Math.max(0, part))) + '%';
     return el('div', {class: 'bar', 'aria-hidden': 'true'}, fillEl);
   }
-  function control(text, path, body, ask) {
+  function control(text, path, body, ask, done) {
     const b = el('button', {type: 'button', class: 'small', text});
     b.addEventListener('click', async () => {
       b.disabled = true;
-      if (await window.fletcheryAct(path, body, 'Sent to GitHub.', ask)) setTimeout(refresh, 1500);
+      if (await window.fletcheryAct(path, body, done || 'Sent to GitHub.', ask)) setTimeout(refresh, 1500);
       b.disabled = false;
     });
     return b;

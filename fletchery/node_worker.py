@@ -1246,18 +1246,66 @@ def run(cfg: dict, once: bool = False) -> int:
             time.sleep(30)
 
 
+TASK_RECHECK_MINUTES = 5   # the task tries again this often; a worker that already runs is left alone (IgnoreNew)
+
+
+def task_xml(runner: str, script: str, config: str, user: str, start: str) -> str:
+    """The worker's scheduled task, for the signed-in user only. `schtasks /SC ONLOGON` makes an any-user logon trigger,
+    which needs administrator rights: on 2026-11-29 the Gaming PC's task was gone, `install` failed with "Access is
+    denied", and its worker had not called in for 10 days (a package build waited 14 hours for it). A logon trigger for
+    the user's own account needs no administrator. A repeating trigger starts the worker again if it stops, and
+    IgnoreNew keeps it to one copy. No time limit: the worker runs for good. Priority 7 is below normal."""
+    from xml.sax.saxutils import escape
+    q = lambda s: escape(s, {'"': "&quot;"})
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Fletchery node worker: asks Fletchery for build jobs (fletchery/node_worker.py).</Description></RegistrationInfo>
+  <Triggers>
+    <LogonTrigger><Enabled>true</Enabled><UserId>{q(user)}</UserId><Delay>PT30S</Delay></LogonTrigger>
+    <TimeTrigger><Enabled>true</Enabled><StartBoundary>{q(start)}</StartBoundary>
+      <Repetition><Interval>PT{TASK_RECHECK_MINUTES}M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+    </TimeTrigger>
+  </Triggers>
+  <Principals><Principal id="Author"><UserId>{q(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec><Command>{q(runner)}</Command><Arguments>{q(f'"{script}" run --config "{config}"')}</Arguments></Exec>
+  </Actions>
+</Task>
+"""
+
+
 def install(config: str) -> int:
     if not WINDOWS:
         raise SystemExit("install is for Windows (a logon task)")
     exe = Path(sys.executable)
     pyw = exe.with_name("pythonw.exe")
     runner = pyw if pyw.exists() else exe
-    tr = f'"{runner}" "{Path(__file__).resolve()}" run --config "{Path(config).resolve()}"'
-    p = subprocess.run(["schtasks", "/Create", "/F", "/TN", TASK_NAME, "/SC", "ONLOGON", "/RL", "LIMITED",
-                        "/DELAY", "0000:30", "/TR", tr], capture_output=True, text=True)
+    user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".lstrip("\\")
+    start = time.strftime("%Y-%m-%dT%H:%M:%S")
+    xml = task_xml(str(runner), str(Path(__file__).resolve()), str(Path(config).resolve()), user, start)
+    fd, tmp = tempfile.mkstemp(suffix=".xml")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-16") as f:
+            f.write(xml)
+        p = subprocess.run(["schtasks", "/Create", "/F", "/TN", TASK_NAME, "/XML", tmp], capture_output=True, text=True)
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
     print(p.stdout or p.stderr)
     if p.returncode == 0:
-        print(f"Installed. It starts at your next sign-in; start it now with: schtasks /Run /TN \"{TASK_NAME}\"")
+        print(f"Installed. It starts at sign-in and is started again within {TASK_RECHECK_MINUTES} minutes if it stops;"
+              f" start it now with: schtasks /Run /TN \"{TASK_NAME}\"")
     return p.returncode
 
 

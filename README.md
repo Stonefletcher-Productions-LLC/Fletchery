@@ -15,6 +15,7 @@ The header shows your GitHub sign-in and selected project. Click the sign-in to 
 The open PR total follows the project selection. If GitHub times out, Live marks the total as partial and keeps
 the last confirmed count for each affected repository. Building now shows each running check's current GitHub step,
 elapsed time and completed steps, including checks that started before the most recent workflow runs.
+Flow shows how long PR compile jobs waited for a runner, including the oldest still queued, alongside the all-jobs figure.
 If a later GitHub request times out, the dashboard keeps the runs and job steps it already received.
 A job that could not be refreshed keeps its last known step for the same attempt. A rerun starts with its own steps.
 During Build and test, the GitHub step has its own clock. A phase start appears when the machine reports it.
@@ -105,6 +106,37 @@ The window and the phone have the same controls. Anything that stops work asks f
 | Close the window but keep it running | Close it. Fletchery stays in the tray; right-click the tray icon to quit |
 
 `workers.portal.controls: false` in the profile makes the phone read-only; the window always has the controls.
+
+## Claude merge helper
+
+The **Claude merge helper** card (Live tab) keeps pull requests landable. Every 10 minutes it looks at the open PRs into
+the base branch. A PR that conflicts with the base gets the base merged in, and Claude resolves the conflicted files.
+With "Also fix failed checks" on, a PR whose newest commit failed any check (Compile and test as well as Cheap checks) gets the
+smallest fix. A failure reported as a legacy commit status counts too: the PR check uses those for the generated-content
+commits it pushes with its own token, which start no workflow run. Fletchery checks the result, commits it and pushes
+the PR's branch with a normal push (never forced), and
+comments on the PR once. It never approves, re-runs or skips a check. It does merge: every open, non-draft PR into
+the base gets auto-merge turned on (or is merged at once when its checks are already green), so the required checks
+decide when it lands. Label a PR `do-not-merge` to keep it out.
+One PR at a time, one try per commit, Claude running at below-normal priority with file tools and read-only git.
+A try that breaks on the PC itself (git, disk or network) does not count: it is tried again after 30 minutes, and
+only after the third break does the PR get a comment saying it needs a person.
+It takes every repository Live watches, not only the profile's: the profile's repository into its `baseBranch`,
+any other into its GitHub default branch (`workers.mergeHelper.projects` can name another, or turn auto-merge or fixes
+off for one repository; `exclude` leaves a repository out). Each repository's own required checks decide. Where a
+repository's *Allow auto-merge* setting is off, its PRs are merged directly once GitHub calls them clean.
+
+**Who pays** (switch any time on the card):
+- **API key (credit)**: the Anthropic API. Paste the key once into the card's *API key* box in the Fletchery window on
+  the PC (never on the phone). It is saved in Windows Credential Manager as `Fletchery:anthropic-api-key` and given only
+  to the `claude` process of each run. Or from a console: `cmdkey /generic:Fletchery:anthropic-api-key /user:anthropic
+  /pass:<key>`. Limits: `perRunUsd` per run, `dailyUsd` a day, `budgetUsd` in all; after `budgetUntil` it moves to the
+  subscription by itself.
+- **Claude subscription**: the Claude Code sign-in on this PC. Any `ANTHROPIC_*` key is removed from the run.
+
+The card shows what the API credit has spent, today and in all, what is left, and every run with its cost. **Test the
+backend** makes a one-line call to prove the key or sign-in works. Settings: `workers.mergeHelper` (see
+`fletchery/mergehelp.py`); add the `no-claude` label to a PR to keep the helper off it.
 
 ## Read API
 
