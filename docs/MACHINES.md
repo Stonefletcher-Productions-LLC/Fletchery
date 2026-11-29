@@ -148,8 +148,11 @@ priority. Other `.keep` files, LFS storage and worktrees are never touched.
 
    The checkout is `<workRoot>\fletchery\LifeShare` (its own, so it never fights a GitHub runner's checkout).
    `python node_worker.py check --config <file>` signs in once and prints what the coordinator answers.
-   `python node_worker.py install --config <file>` adds the logon task **Fletchery node worker** (current user,
-   limited rights, below-normal priority); `schtasks /Run /TN "Fletchery node worker"` starts it now.
+   `python node_worker.py install --config <file>` adds the task **Fletchery node worker** (current user,
+   limited rights, below-normal priority, no administrator needed). It starts at sign-in, has no run-time limit, and
+   is started again within 5 minutes if it stops; `schtasks /Run /TN "Fletchery node worker"` starts it now. Re-run
+   `install` after copying a new `node_worker.py`: tasks from before 2026-11-29 were stopped by Windows after 72 hours
+   and only came back at the next sign-in.
    The worker's own log is `<workRoot>\fletchery\worker.log`.
 4. **First job:** queue a `checkout-only` (or start a build on Builds) and watch the machine on the Builds tab and on
    Live. Then install `reporter.py` on it too ([PORTAL.md](PORTAL.md#the-live-tab)).

@@ -11,7 +11,7 @@ asked for it. The backend's own logs are in the state folder and in `%LOCALAPPDA
 | A runner or repository is missing | Its owner must be in `workers.portal.live.owners` and the repository pushed in the last `activeDays`. Organisation runners need `admin:org` on the PC's `gh` sign-in; repository runners do not |
 | A runner says **Not needed** | Its run's pull request is closed but the run is still going. **Cancel run** stops it |
 | A runner says **Step too long** | One step has run over 60 minutes. Open the run on GitHub; **Cancel run** if it is stuck |
-| A machine shows **Offline** | Its worker (`Fletchery node worker` task) or reporter stopped. Both restart themselves; on that machine, `python node_worker.py check --config <file>` signs in once and prints what the PC answers |
+| A machine shows **Offline** | Its worker (`Fletchery node worker` task) or reporter stopped. Both restart themselves (a worker task installed before 2026-11-29 does not: re-run `python node_worker.py install --config <file>` there); on that machine, `python node_worker.py check --config <file>` signs in once and prints what the PC answers |
 | A build waits and never starts | No online, unpaused machine has the labels it needs (`os:windows`, `role:cook`, plus `workers.builds.nodeLabels`). Check **Pause all machines** is off |
 | A build failed | Its **Log** link opens the machine's output; **Build again** queues it again |
 | Next build fails to link or write into the workspace | A cancelled run left a process holding the files. See [Cancelled builds and leftover processes](CANCELLATION.md) |
