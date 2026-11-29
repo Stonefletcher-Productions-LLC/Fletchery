@@ -35,15 +35,15 @@ import json
 import re
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import api  # beside this file, like every Fletchery module
+from http_request import JsonRequestHandler, MAX_BODY, RequestError
 
 HERE = Path(__file__).parent
 UI = HERE.parent / "ui" / "portal"
-MAX_BODY = 8 * 1024
 DEFAULT_PORT = 8772
 STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/index.html": ("index.html", "text/html; charset=utf-8"),
@@ -154,7 +154,7 @@ def summary(status: dict) -> dict:
                          "paused": [_text(k, 20) for k in (x.get("paused_work") or [])[:8]],
                          "job": _job(x["job"]) if x.get("job") else None})
     jobs = [_job(j) for j in (m.get("jobs") or [])[:40]]
-    return {"project": _text(s.get("project"), 80), "repo": _text(s.get("repo"), 140),
+    return {"github_login": _text(s.get("github_login"), 39), "project": _text(s.get("project"), 80), "repo": _text(s.get("repo"), 140),
             "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "started": _text(s.get("started"), 40),
             "version": _text(s.get("version"), 20),
             "base": _text(b.get("base"), 80), "build_machines": [_text(n, 60) for n in (b.get("nodes") or [])[:20]],
@@ -165,7 +165,34 @@ def summary(status: dict) -> dict:
             "scratch": {k: (_text(_scrub(v), 200) if isinstance(v, str) else v) for k, v in (s.get("scratch") or {}).items()
                         if k in ("checked_at", "mode", "error", "waiting", "freed_gb", "trimmed", "quarantined", "removed")},
             "log": [{"at": _text(r.get("at"), 40), "line": _text(_scrub(r.get("line")), 300)}
-                    for r in (s.get("log") or [])[-120:] if isinstance(r, dict)]}
+                    for r in (s.get("log") or [])[-120:] if isinstance(r, dict)],
+            "merge": _merge(s.get("merge"))}
+
+
+def _merge(m) -> dict | None:
+    """The merge helper (mergehelp.py), field by field: whether a key is set, never the key."""
+    if not isinstance(m, dict):
+        return None
+    sp = m.get("spend") or {}
+    num = lambda v: round(float(v or 0), 4) if isinstance(v, (int, float)) else 0.0
+    return {"enabled": bool(m.get("enabled")), "backend": _text(m.get("backend"), 20), "chosen": _text(m.get("chosen"), 20),
+            "model": _text(m.get("model"), 60), "models": [_text(x, 60) for x in (m.get("models") or [])[:8]],
+            "fix_checks": bool(m.get("fix_checks")), "base": _text(m.get("base"), 80), "key_set": bool(m.get("key_set")),
+            "repos": [{"repo": _text(r.get("repo"), 140), "base": _text(r.get("base"), 80),
+                       "auto_merge": bool(r.get("auto_merge")), "direct_only": bool(r.get("direct_only"))}
+                      for r in (m.get("repos") or [])[:100] if isinstance(r, dict)],
+            "busy": _text(m.get("busy"), 200), "waiting": _text(_scrub(m.get("waiting")), 200),
+            "note": _text(_scrub(m.get("note")), 200), "error": _text(_scrub(m.get("error")), 300),
+            "last_pass": _text(m.get("last_pass"), 40),
+            "spend": {k: (num(v) if k != "budget_until" else _text(v, 20)) for k, v in sp.items()
+                      if k in ("api_total_usd", "api_today_usd", "budget_usd", "budget_left_usd", "budget_until", "days_left",
+                               "per_day_to_use_it", "daily_cap_usd", "per_run_cap_usd", "subscription_runs",
+                               "subscription_equiv_usd", "runs_today")},
+            "runs": [{"at": _text(r.get("at"), 40), "repo": _text(r.get("repo"), 140), "pr": int(r.get("pr") or 0),
+                      "kind": _text(r.get("kind"), 20),
+                      "result": _text(r.get("result"), 20), "backend": _text(r.get("backend"), 20),
+                      "model": _text(r.get("model"), 60), "cost_usd": num(r.get("cost_usd")),
+                      "detail": _text(_scrub(r.get("detail")), 200)} for r in (m.get("runs") or [])[:12] if isinstance(r, dict)]}
 
 
 PATHS = re.compile(r"(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]|\\\\)[^\s\"'<>|]*")
@@ -183,7 +210,7 @@ class Portal:
     action gets `_from` in its data: "the window" or "the phone (<login>)", for the activity log."""
 
     def __init__(self, status_fn, conf: dict, state_dir=None, log=None, repo: str = "", host: str = "127.0.0.1",
-                 desktop_port: int = 0, actions: dict | None = None, job_log=None, layout=None):
+                 desktop_port: int = 0, actions: dict | None = None, job_log=None, layout=None, accounts=None):
         self.status_fn = status_fn
         self.conf = conf
         self.port = int(conf.get("port") or 0)
@@ -191,6 +218,7 @@ class Portal:
         self.desktop_port = int(desktop_port or 0)
         self.actions = dict(actions or {})
         self.job_log = job_log
+        self.accounts = accounts
         self.layout = layout       # layout.Layout: where the cards sit (GET/POST /api/layout)
         self.host = host
         self.log = log or (lambda line: None)
@@ -202,7 +230,10 @@ class Portal:
         self.live = None
         if conf.get("live") is not None:
             import devwatch
-            self.live = devwatch.DevWatch(conf["live"], self.log, state_dir=state_dir)
+            client = devwatch.GitHub(accounts.token, self.log, cli_env=accounts.cli_env) if accounts else None
+            self.live = devwatch.DevWatch(conf["live"], self.log, github=client,
+                                          state_dir=accounts.live_directory() if accounts else state_dir,
+                                          count_account=accounts.login if accounts else "")
         self.push = None
         if conf.get("push") is not None and state_dir is not None:
             import push
@@ -235,7 +266,10 @@ class Portal:
         with self._lock:
             at, body = self._live_cache
             if time.monotonic() - at > 2 or not body:
-                body = json.dumps(self.live.snapshot()).encode("utf-8")
+                snapshot = self.live.snapshot()
+                if self.accounts:
+                    snapshot["github_login"] = self.accounts.login
+                body = json.dumps(snapshot).encode("utf-8")
                 self._live_cache = (time.monotonic(), body)
             return body
 
@@ -297,10 +331,9 @@ class Portal:
     def _handler(self, port: int):
         portal = self
 
-        class Handler(BaseHTTPRequestHandler):
+        class Handler(JsonRequestHandler):
             server_version = "Fletchery"
             sys_version = ""
-            timeout = 30   # a client that opens a connection and sends nothing does not hold a thread forever
 
             def handle(self):
                 try:
@@ -394,6 +427,14 @@ class Portal:
                     if not desktop:
                         text = _scrub(text)   # folder paths stay on this PC
                     return self._send(200, text.encode("utf-8"), "text/plain; charset=utf-8")
+                if path == "/api/github/accounts":
+                    may, _ = portal.can_act(self.headers, port, path)
+                    if not may or portal.accounts is None:
+                        return self._json(403, {"error": "This screen cannot switch GitHub accounts."})
+                    try:
+                        return self._json(200, {"logins": portal.accounts.choices()})
+                    except (ValueError, OSError):
+                        return self._json(503, {"error": "GitHub sign-ins are unavailable."})
                 if path == "/api/layout":
                     may, _ = portal.can_act(self.headers, port, path)
                     saved = portal.layout.read() if portal.layout is not None else None
@@ -411,17 +452,10 @@ class Portal:
                 if not portal.same_origin(self.headers):
                     return self._json(403, {"error": "This request did not come from the app's own page."})
                 try:
-                    length = int(self.headers.get("Content-Length") or 0)
-                except ValueError:
-                    length = -1
-                if not 0 <= length <= MAX_BODY:
-                    return self._json(413, {"error": "request too large"})
-                try:
-                    data = json.loads(self.rfile.read(length) or b"{}") if length else {}
-                    if not isinstance(data, dict):
-                        raise ValueError
-                except ValueError:
-                    return self._json(400, {"error": "bad JSON"})
+                    data = self.read_json_body(MAX_BODY)
+                except RequestError as exc:
+                    self.close_connection = True
+                    return self._json(exc.status, {"error": str(exc)})
                 pushes = {"/api/push/subscribe": "subscribe", "/api/push/unsubscribe": "unsubscribe", "/api/push/test": "test"}
                 if self.path in pushes:
                     if not portal.push:

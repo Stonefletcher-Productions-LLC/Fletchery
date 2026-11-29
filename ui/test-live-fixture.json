@@ -218,7 +218,15 @@
     }
    ],
    "runners": [],
-   "version": "",
+   "version": "6",
+   "key": "NODE-01",
+   "boot": "2026-11-17T04:01:29Z",
+   "can_restart": true,
+   "after_restart": {
+    "signs_in": false,
+    "guard": false
+   },
+   "restart": null,
    "disk_guard": {
     "drive": "E:",
     "free_gb": 31.4,
@@ -859,6 +867,7 @@
    "wait_p50": 420,
    "wait_p90": 3300,
    "wait_n": 31,
+   "build_queues": [{"repo":"Acme/Game","samples":17,"median":5400,"p90":18000,"waiting":4,"oldest":7200}],
    "red_share": 0.18,
    "red_n": 22,
    "waiting": 5,
@@ -913,6 +922,7 @@
     "wait_p50": 420,
     "wait_p90": 3300,
     "wait_n": 31,
+    "build_queues": [{"repo":"Acme/Game","samples":17,"median":5400,"p90":18000,"waiting":4,"oldest":7200}],
     "red_share": 0.18,
     "red_n": 22,
     "waiting": 5,

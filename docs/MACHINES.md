@@ -148,8 +148,11 @@ priority. Other `.keep` files, LFS storage and worktrees are never touched.
 
    The checkout is `<workRoot>\fletchery\LifeShare` (its own, so it never fights a GitHub runner's checkout).
    `python node_worker.py check --config <file>` signs in once and prints what the coordinator answers.
-   `python node_worker.py install --config <file>` adds the logon task **Fletchery node worker** (current user,
-   limited rights, below-normal priority); `schtasks /Run /TN "Fletchery node worker"` starts it now.
+   `python node_worker.py install --config <file>` adds the task **Fletchery node worker** (current user,
+   limited rights, below-normal priority, no administrator needed). It starts at sign-in, has no run-time limit, and
+   is started again within 5 minutes if it stops; `schtasks /Run /TN "Fletchery node worker"` starts it now. Re-run
+   `install` after copying a new `node_worker.py`: tasks from before 2026-11-29 were stopped by Windows after 72 hours
+   and only came back at the next sign-in.
    The worker's own log is `<workRoot>\fletchery\worker.log`.
 4. **First job:** queue a `checkout-only` (or start a build on Builds) and watch the machine on the Builds tab and on
    Live. Then install `reporter.py` on it too ([PORTAL.md](PORTAL.md#the-live-tab)).
@@ -167,7 +170,10 @@ python machines.py --state-dir <state> cancel <id>
 
 ## The worker API
 
-`POST`, JSON, `Authorization: Bearer <key>`, `X-Fletchery-Machine: <name>`; 1 MB per request.
+Send a JSON object by POST with `Authorization: Bearer <key>` and `X-Fletchery-Machine: <name>`.
+The worker checks the machine key before reading the body. Machine reports and control requests share the portal's
+8 KiB body limit and 30-second socket inactivity timeout. Log batches and structured job results allow up to 1 MiB
+per request. Build upload requests allow 8 MiB for the encoded chunk. Limits apply to the request body in bytes.
 
 | Path | Body | Answer |
 |---|---|---|
@@ -179,3 +185,97 @@ python machines.py --state-dir <state> cancel <id>
 | `/v1/upload` | a finished build, in 4 MiB chunks (only for the machine's own `package` job) | `ok` |
 | `/v1/assets/list`, `/v1/assets/read` | the shared asset folders (above) | files, or one chunk |
 | `/v1/report` | what the machine is doing, from `reporter.py` | `ok` |
+
+## Restarting a machine
+
+Each machine's card on the Live tab has a **Restart** button (the window, and the phone when controls are on). A script
+or an agent does the same with `POST /api/machines/restart {"name": "<machine>", "force": false, "reason": "..."}` on
+the dashboard port (header `Origin: http://127.0.0.1:<port>`). Without `force` the request is refused while a live
+run holds the machine, so nobody ends a build by accident; the button asks first and then sends `force`.
+
+How it reaches the machine (`fletchery/restart.py`):
+
+1. The backend records the request. The machine's reporter collects it with its next report (about 10 seconds) and
+   runs `shutdown /r /f`. No admin rights, no new port, no new secret.
+2. The **restart guard** asks the backend the same question every 15 seconds. It is a startup task that runs as
+   SYSTEM, so it works with nobody signed in, and if Windows is still up 10 minutes after the polite restart it
+   restarts the machine the hard way. Install it once per machine from an elevated prompt:
+   `python fletchery\restart.py install-guard --config <reporter.json>`
+3. A request belongs to the boot it was made in. A machine that started after the request never gets it, so a restart
+   cannot loop. A request nobody collects in 10 minutes is dropped.
+4. The first report after the boot marks the restart "back" with how long it took. A machine that is not back after
+   15 minutes is flagged on the Live tab.
+
+The card says before you press whether the machine **signs in by itself** after a restart. A machine that does not
+comes back with its services (GitHub runners, the restart guard) but without anything that starts at sign-in: the
+reporter, the Fletchery backend, Claude. Turn on automatic sign-in (Sysinternals Autologon) on any machine that must
+come back with nobody at it. `python fletchery\restart.py status` prints what this machine will do.
+
+| Path | Body | Answer |
+| --- | --- | --- |
+| `/v1/restart` | `{boot, ack}` from the restart guard | `{restart}`: the request to act on, or null |
+
+### Restart when idle
+
+A machine that is running something offers two buttons. **Restart when idle** stops nothing: the request waits (up to 12 hours) until the machine reports that no build, runner job or slot hold is alive, and restarts it then. It can be withdrawn with **Cancel restart** while it waits. **Restart now** ends what is running. From a script: `POST /api/machines/restart {"name": "SF-NODE-01", "when_idle": true}`, and `{"name": ..., "cancel": true}` to withdraw.
+
+## A finished check that still holds a machine
+
+A cancelled PR check can leave an editor that Windows accepts the kill for but that never exits. The machine then
+looks busy with a check that ended long ago, and every other check there fails at cleanup or waits.
+
+`unjam.py` looks every two minutes. When the reservation holder is "PR check #N (GitHub run R)", it asks GitHub for
+the **latest attempt** of run R and that attempt's jobs. A re-run keeps the run's id, so nothing GitHub said about a
+run is kept from one look to the next. If every job of the latest attempt ended more than ten minutes ago, and the
+machine has been held since before that, Live shows it under "Stuck or blocked" with what clears it. A job that waits
+or runs, or jobs that cannot be read, mean it is not flagged.
+
+If the machine signs in by itself after a restart, Fletchery restarts it, at most once in two hours per machine, and
+only when nothing is working on it on two looks in a row. Any of these counts as working and stops the restart:
+
+- GitHub shows one of the machine's runners as busy, or a job on it;
+- the machine reports a `Runner.Worker` process (a runner job, and everything that job started), or a compiler
+  (`cl.exe`, `link.exe`, `clang-cl.exe`);
+- the Live feed could not read GitHub in the last five minutes, so the runners' state is not known.
+
+An Unreal editor alone does not count: the editor a cancelled check left behind is what the restart clears. While
+something works there the machine stays flagged, the text says what was seen, and **Restart now** on its card still
+restarts it by hand. A machine that does not sign in by itself is flagged and never restarted from here.
+`"autoUnjam": false` in the profile's `workers.portal.live` block turns the restart off; the flag stays. Automatic
+re-runs wait for a machine in this state.
+
+### A process that cannot be ended still holds files (LifeShare #2530)
+
+The rule above misses a jam a *running* check hits: on 2026-11-23 a killed UnrealEditor-Cmd on the Gaming PC kept
+`Binaries\Win64\UnrealEditor-LSBoot.dll` of the PR checkout mapped and the next check sat 25 minutes in its checkout
+step. LifeShare's job now moves such a file to `<PR checkout>\Saved\StuckFiles\<utc stamp>\...` and goes on. The
+reporter looks there every minute and counts the files it cannot open exclusively for writing: each one is held by a
+process that is still alive, and only a restart ends it. A machine that shows any for ten minutes is jammed, with the
+same rules as above (signs in by itself, once in two hours, nothing working on two looks in a row).
+
+The reporter finds the PR checkouts from `prCheckouts` in reporter.json, else from `PR_CHECKOUT_ROOT` in each PR
+runner's `.env` (written by LifeShare's `Tools\CI\InstallPrRunner.ps1`).
+
+### How a restart is asked for
+
+Automatic restarts are always **when idle**: a running build is never ended. A lease whose process is gone does not
+count as running.
+
+**Someone's PC** (the reporter says `attended`: `"attended": true` in reporter.json, or LifeShare's game throttle runs
+there) is restarted only when nobody uses it: no keyboard or mouse input for 30 minutes in the signed-in session and
+none of the games the game throttle watches (`yieldTo` in the lease folder's machine.json, else its defaults) running.
+Input that cannot be read counts as in use. Until then the jam stays flagged and the machine's card says
+"Waiting until you are away" and why. Other machines (SF-NODE-01) restart when idle as before.
+
+## A waiting check that was cancelled and never put back
+
+`requeue.py` looks every five minutes. GitHub starts nothing by itself after a cancel, so a check that something
+cancelled while it waited for a machine, meaning to re-queue it, stays gone if that something fails (LifeShare #2542:
+nine builds, both machines idle for 48 minutes). A check is re-queued when it was cancelled at least ten minutes ago,
+is the newest check on the current commit of an open PR with auto-merge on, and its build never got a machine. A build
+that was running when it was cancelled is never restarted. While a "Tip fix first" run is under way nothing is
+re-queued: that run puts back what it moved. One check is re-queued at most twice a day, five checks a round; what it
+did and what it left alone is in `requeue.json` in the state folder and in the log ("re-queue: ...").
+
+To keep one PR's check from coming back, turn its auto-merge off or make it a draft. `"autoRequeue": false` in the
+profile's `workers.portal.live` block turns the whole thing off.

@@ -2,11 +2,13 @@
 free 304s, and the /v1/report route. No real GitHub: a fake answers by path, and a local server stands in for ETags."""
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,10 +36,15 @@ class FakeGitHub:
     def get(self, path):
         self.asked.append(path)
         for prefix, answer in self.answers.items():
+            # A run-list response cannot answer an individual run's jobs endpoint.
+            if prefix.endswith("/actions/runs") and path.startswith(prefix + "/"):
+                continue
             if path.startswith(prefix):
                 if isinstance(answer, Exception):
                     raise answer
                 return answer
+        if re.fullmatch(r"repos/[^/]+/[^/]+/actions/runs/\d+/jobs", path.partition("?")[0]):
+            return {"jobs": []}
         raise devwatch.GitHubError(404, "Not Found")
 
 
@@ -78,6 +85,11 @@ def world(**over):
     return answers
 
 
+def base_branch(sha, *, required=None):
+    return {"commit": {"sha": sha}, "protected": bool(required),
+            "protection": {"required_status_checks": {"checks": required or []}}}
+
+
 class Feed(unittest.TestCase):
     def watch(self, **over):
         w = devwatch.DevWatch({"names": {"ALEX-PC": "Gaming PC"}}, github=FakeGitHub(world(**over)))
@@ -100,6 +112,127 @@ class Feed(unittest.TestCase):
         self.assertIn("PR check · PR #12", pc["activities"][0]["title"])
         node = next(r for r in s["runners"] if r["name"] == "NODE-unreal-light")
         self.assertEqual((node["machine"], node["online"]), ("NODE", False))
+
+    def test_long_check_and_second_page_of_open_prs(self):
+        runs = f"repos/{REPO}/actions/runs?"
+        pulls = f"repos/{REPO}/pulls?state=open&sort=updated&direction=desc&per_page=50"
+        active = world()[f"repos/{REPO}/actions/runs"]["workflow_runs"][0]
+        w = self.watch_first({
+            runs + "per_page=20": {"workflow_runs": [{"id": i, "status": "completed"} for i in range(50, 70)]},
+            runs + "status=in_progress": {"workflow_runs": [active]},
+            runs + "status=queued": {"workflow_runs": []},
+            pulls + "&page=2": [{"number": 51}],
+            pulls: [{"number": i} for i in range(1, 51)],
+        })
+        s = w.snapshot()
+        self.assertEqual(s["open_pr_counts"][REPO], 51)
+        self.assertEqual(s["counts"]["runs"], 1)
+        self.assertEqual(s["building"][0]["steps_done"], 1)
+        self.assertEqual(s["building"][0]["step"], "Build editor")
+
+    def test_build_queue_uses_current_attempt_and_complete_job_pages(self):
+        path = f"repos/{REPO}/actions/runs/7/jobs?per_page=30"
+        run = {**world()[f"repos/{REPO}/actions/runs"]["workflow_runs"][0], "run_attempt": 2,
+               "name": "#12 Bus lines", "path": ".github/workflows/pr-check.yml"}
+        job = {"name": devwatch.storemod.PR_BUILD, "status": "queued", "created_at": ago(45), "run_attempt": 2}
+        responses = {path + "&page=2": {"jobs": [{**job, "id": 99}]},
+                     path: {"total_count": 31, "jobs": [{**job, "id": i, "run_attempt": 1} for i in range(30)]},
+                     f"repos/{REPO}/actions/runs?per_page=20": {"workflow_runs": [run]}}
+        w = self.watch_first(responses)
+        row = w.snapshot()["flow"]["all"]["build_queues"][0]
+        self.assertEqual(row["waiting"], 1)
+        self.assertAlmostEqual(row["oldest"], 45 * 60, delta=3)
+        observed = w.pr_build_queues[REPO]["at"]
+        self.assertEqual(w.flow_now([], observed + 90)["all"]["build_queues"][0]["waiting"], 1)
+        self.assertFalse(w.flow_now([], observed + 181)["all"]["build_queues"])
+        w.gh.answers = {f"repos/{REPO}/commits/": devwatch.GitHubError(503, "detail timeout"), **w.gh.answers}
+        with self.assertRaises(devwatch.GitHubError):
+            w.poll()
+        self.assertEqual(len(w.pr_build_queues[REPO]["times"]), 1)
+        del w.gh.answers[f"repos/{REPO}/commits/"]
+        w.gh.answers[path + "&page=2"] = devwatch.GitHubError(403, "forbidden")
+        with self.assertRaises(devwatch.GitHubError):  # an incomplete job list is reported as a feed error
+            w.poll()
+        self.assertIsNone(w.pr_build_queues[REPO])
+
+    def test_inner_phase_is_for_the_current_run_attempt_and_machine(self):
+        run = world()[f"repos/{REPO}/actions/runs"]["workflow_runs"][0]
+        job = {"id": 80, "name": "Compile and test", "runner_name": "ALEX-PC-unreal-pr", "status": "in_progress",
+               "started_at": ago(20), "steps": [{"name": "Build and test", "status": "in_progress", "started_at": ago(15)}]}
+        w = self.watch_first({f"repos/{REPO}/actions/runs/7/jobs": {"jobs": [job]},
+                              f"repos/{REPO}/actions/runs?": {"workflow_runs": [{**run, "run_attempt": 2}]}})
+        phase = {"kind": "pr-phase", "title": REPO + "@7/2", "detail": "Running specs", "since": ago(4)}
+        for title, since, expect in ((REPO + "@7/1", ago(4), False), (OLD + "@7/2", ago(4), False),
+                                     (phase["title"], ago(25), False), (phase["title"], ago(4), True)):
+            w.report("pc", {"host": "ALEX-PC", "activities": [{**phase, "title": title, "since": since}]})
+            s = w.snapshot()
+            self.assertEqual("phase" in s["runs"][0]["progress"], expect)
+            self.assertEqual(len(s["building"]), 1)
+            self.assertEqual(s["building"][0]["progress"], s["runs"][0]["progress"])
+        w.reports["pc"]["at"] = ago(10)
+        self.assertNotIn("phase", w.snapshot()["building"][0]["progress"])
+        for age, within_phase in ((8, False), (2, True)):
+            output = {"label": "Testing a four-player game", "at": ago(age)}
+            w.report("pc", {"host": "ALEX-PC", "activities": [phase],
+                            "lease": {"purpose": "PR check #12 (GitHub run 7)", "since": ago(12),
+                                      "alive": True, "last_output": output}})
+            progress = w.snapshot()["building"][0]["progress"]
+            self.assertEqual(progress["phase"]["label"], "Running specs")
+            self.assertEqual("last_output" in progress, within_phase)
+        w.report("pc", {"host": "ALEX-PC", "queue": [{"purpose": "PR check #12 (GitHub run 7)", "since": ago(2)}]})
+        waiting = w.snapshot()["building"][0]["progress"]
+        self.assertTrue(waiting["waiting_machine"])
+        self.assertEqual(waiting["phase"]["label"], "Waiting for the machine reservation")
+
+    def test_machine_wait_uses_actual_holder_and_ordered_local_tickets(self):
+        w = self.watch()
+        dispatch = {"id": 91, "workflow_id": 56, "event": "workflow_dispatch", "status": "in_progress",
+                    "display_title": "Node checks " + "a"*40 + " LakePictures"}
+        job = {"name": "Capture", "runner_name": "ALEX-PC", "status": "in_progress",
+               "steps": [{"name": "Photograph lake", "status": "in_progress", "started_at": ago(20)}]}
+        past = {"id": 90, "display_title": "Node checks " + "b"*40 + " LakePictures", "conclusion": "failure"}
+        old_step = {"name": "Photograph lake", "started_at": ago(100), "completed_at": ago(60), "conclusion": "failure"}
+        route = f"repos/{REPO}/actions/workflows/56/runs"
+        w.gh.answers = {route: {"workflow_runs": [past, {**past, "id": 89, "conclusion": "cancelled"}]},
+                        f"repos/{REPO}/actions/runs/90/jobs": {"jobs": [{**job, "steps": [old_step]}]}}
+        holder = {"purpose": "Scenery lake pictures: Photograph the lake", "alive": True, "since": ago(10)}
+        ticket = {"purpose": "local run PR check #12 (GitHub run 7)", "since": ago(7)}
+        w.report("pc", {"host": "ALEX-PC", "lease": holder, "queue": [ticket]})
+        w._read_holder_times(REPO, [dispatch], {91: [job]})
+        w._read_holder_times(REPO, [dispatch], {91: [job]})
+        self.assertEqual(sum(path.startswith(route) for path in w.gh.asked), 1)
+        w.runs[REPO].append(dispatch)
+        w.jobs[91] = [job]
+        w.jobs[7][0]["steps"] = [{"status": "in_progress", "name": "Build and test", "started_at": ago(8)}]
+
+        def reservation():
+            return next(r for r in w.snapshot()["runs"] if r["id"] == 7)["progress"]["reservation"]
+
+        info = reservation()
+        self.assertEqual((info["holder"], info["ahead"], info["release"]["failed"]), (holder["purpose"], 0, 1))
+        self.assertAlmostEqual(info["start_in"], 20*60, delta=3)
+        w.report("pc", {"host": "ALEX-PC", "lease": holder, "queue": [{"purpose": "local run Earlier"}, ticket]})
+        self.assertEqual(reservation()["ahead"], 1)
+        self.assertIsNone(reservation()["start_in"])
+        w.history.add(devwatch._reservation_key("ALEX-PC", "Earlier"), 360, "earlier-hold")
+        self.assertAlmostEqual(reservation()["start_in"], 26*60, delta=3)
+        w.report("pc", {"host": "ALEX-PC", "queue": [ticket]})
+        self.assertIsNone(reservation()["start_in"])
+        self.assertNotIn("holder", reservation())
+        seconds, n = w.history.remaining_exact(devwatch._reservation_key("ALEX-PC", holder["purpose"]), 60)
+        self.assertEqual(n, 1)
+        self.assertAlmostEqual(seconds, 540, delta=3)
+
+    def test_time_left_uses_job_runtime_and_excludes_shorter_or_cancelled_jobs(self):
+        ledger = self.watch().store
+        for i, (minutes, pr, result) in enumerate([(1, 12, "success"), (30, 12, "failure"), (50, 13, "success"), (80, 12, "cancelled")], 100):
+            run = {"id": i, "status": "completed", "updated_at": ago(1), "pull_requests": [{"number": pr}]}
+            ledger.runs(REPO, [run])
+            ledger.jobs(REPO, run, [{"id": i, "status": "completed", "conclusion": result, "name": "Build",
+                                     "created_at": ago(400), "started_at": ago(100), "completed_at": ago(100 - minutes)}])
+        self.assertEqual(ledger.job_remaining(REPO, "Build", 12, 20*60), {"samples": 1, "seconds": 600, "same_pr": True})
+        self.assertEqual(ledger.job_remaining(REPO, "Build", 12, 40*60)["seconds"], 600)
+        self.assertIsNone(ledger.job_remaining(REPO, "Build", 12, 55*60)["seconds"])
 
     def test_stuck_and_blocked(self):
         titles = " | ".join(b["title"] for b in self.watch().snapshot()["blockers"])
@@ -130,7 +263,9 @@ class Feed(unittest.TestCase):
     def test_red_base_branch_is_a_banner_and_one_blocker(self):
         main = "c" * 40
         w = self.watch_first({
-            f"repos/{REPO}/commits/main/check-runs": {"check_runs": [
+            f"repos/{REPO}/branches/main": base_branch(main),
+            f"repos/{REPO}/commits/{main}/status": {"sha": main, "statuses": []},
+            f"repos/{REPO}/commits/{main}/check-runs": {"check_runs": [
                 {"id": 70, "name": "Compile and test", "status": "completed", "conclusion": "failure", "head_sha": main,
                  "completed_at": ago(50), "output": {"annotations_count": 1}}]},
             f"repos/{REPO}/check-runs/70/annotations": [{"annotation_level": "failure", "title": "LifeShare.Town.Fishing"}],
@@ -148,11 +283,154 @@ class Feed(unittest.TestCase):
         w.poll()                                    # the same commit again changes nothing
         self.assertEqual(w.store.query("SELECT COUNT(*) FROM base_checks"), [(1,)])
 
+    def test_protected_tip_combines_check_runs_and_statuses_from_the_required_producers(self):
+        sha = "c" * 40
+        root = f"repos/{REPO}/commits/{sha}"
+        branch = f"repos/{REPO}/branches/main"
+        gate = {"id": 10, "name": "Build", "app": {"id": 7}, "head_sha": sha, "status": "completed", "conclusion": "success"}
+        legacy = {"id": 20, "context": "Assets", "state": "failure", "description": "Failed on the build PC (run 900000000123)",
+                  "target_url": "https://example.org/retired"}
+        w = self.watch_first({
+            branch: base_branch(sha, required=[{"context": "Build", "app_id": 7}, {"context": "Assets"}]),
+            f"repos/{REPO}/rules/branches/main": [],
+            root + "/check-runs": {"check_runs": [gate, dict(gate, id=11, app={"id": 8}, conclusion="failure")]},
+            root + "/status": {"sha": sha, "statuses": [legacy]},
+        })
+
+        def current():
+            return w.snapshot()["bases"][0]
+
+        self.assertEqual((current()["state"], current()["waiting"]), ("checking", ["Assets"]))
+        # A current required status is valid even without a link. The retired publisher had a link.
+        status = {"id": 21, "context": "Assets", "state": "success"}
+        w.gh.answers[root + "/status"] = {"sha": sha, "statuses": [status, legacy]}
+        w.poll()
+        self.assertEqual(current()["state"], "green")
+        w.gh.answers[root + "/status"] = {"sha": sha, "statuses": [dict(status, state="failure")]}
+        w.poll()
+        self.assertEqual([f["name"] for f in current()["failing"]], ["Assets"])
+        # A branch advance cannot reuse either the saved green verdict or the old status endpoint's response.
+        new = "d" * 40
+        w.gh.answers[branch] = base_branch(new, required=[{"context": "Build", "app_id": 7}, {"context": "Assets"}])
+        w.gh.answers[f"repos/{REPO}/commits/{new}/check-runs"] = {"check_runs": [dict(gate, head_sha=new)]}
+        w.gh.answers[f"repos/{REPO}/commits/{new}/status"] = {"sha": sha, "statuses": [status]}
+        w.poll()
+        self.assertEqual((current()["sha"], current()["state"], current()["waiting"]), (new[:12], "checking", ["Assets"]))
+        self.assertIn("all check results", current()["reason"])
+
+    def test_protected_tip_waits_on_incomplete_pages_rules_and_unverified_app(self):
+        sha = "e" * 40
+        root = f"repos/{REPO}/commits/{sha}"
+        branch_rules = f"repos/{REPO}/rules/branches/main"
+        gate = {"id": 5, "name": "Build", "status": "completed", "conclusion": "success", "app": {"id": 8}, "head_sha": sha}
+        w = self.watch_first({f"repos/{REPO}/branches/main": base_branch(sha, required=[{"context": "Build", "app_id": 7}]),
+                              branch_rules: [], root + "/check-runs": {"check_runs": [gate]},
+                              root + "/status": {"sha": sha, "statuses": [{"id": 6, "context": "Build", "state": "success"}]}})
+        self.assertEqual(w.snapshot()["bases"][0]["waiting"], ["Build"])
+        w.gh.answers[root + "/check-runs"] = {"total_count": 2, "check_runs": [dict(gate, app={"id": 7})]}
+        w.poll()
+        self.assertEqual(w.snapshot()["bases"][0]["state"], "checking")
+        w.gh.answers[root + "/check-runs"]["total_count"] = 1
+        w.gh.answers[branch_rules] = devwatch.GitHubError(0, "timed out")
+        w.poll()
+        self.assertIn("branch rules", w.snapshot()["bases"][0]["reason"])
+        self.assertEqual(w.snapshot()["bases"][0]["state"], "checking")
+        w.gh.answers[branch_rules] = []
+        w.poll()
+        self.assertEqual(w.snapshot()["bases"][0]["state"], "green")
+
+    def test_base_ignores_statuses_that_link_nowhere(self):
+        # Main with no check runs, only statuses: a retired local runner's failures (no link) do not turn it red;
+        # a status that links to its run still counts.
+        main = "d" * 40
+        legacy = [{"id": 90 + i, "context": name, "state": "failure", "description": "Failed on the build PC (run 9000000001)",
+                   "created_at": ago(20), "updated_at": ago(20)} for i, name in enumerate(("Nightly full tests (node)", "preview-receipt", "sync"))]
+        w = self.watch_first({f"repos/{REPO}/branches/main": base_branch(main),
+                              f"repos/{REPO}/commits/{main}/check-runs": {"check_runs": []},
+                              f"repos/{REPO}/commits/{main}/status": {"sha": main, "statuses": legacy}})
+        s = w.snapshot()
+        self.assertNotIn("red", [b.get("state") for b in s["bases"]])
+        self.assertNotIn("base", [b["kind"] for b in s["blockers"]])
+        linked = dict(legacy[0], id=99, context="Nightly full", target_url="https://github.com/Acme/Game/actions/runs/77")
+        w = self.watch_first({f"repos/{REPO}/branches/main": base_branch(main),
+                              f"repos/{REPO}/commits/{main}/check-runs": {"check_runs": []},
+                              f"repos/{REPO}/commits/{main}/status": {"sha": main, "statuses": legacy + [linked]}})
+        base = w.snapshot()["bases"][0]
+        self.assertEqual((base["state"], [f["name"] for f in base["failing"]]), ("red", ["Nightly full"]))
+
+    def test_existing_history_reconciles_only_confirmed_unlinked_statuses_on_this_tip(self):
+        sha = "d" * 40
+        nightly = "Nightly full tests (node)"
+        check = {"head_sha": sha, "status": "completed", "conclusion": "failure", "name": nightly, "completed_at": ago(20)}
+        names = [nightly, "preview-receipt", "sync", "Published report"]
+        legacy = [dict(check, name=name) for name in names]
+        statuses = [{"context": name, "state": "failure", "target_url": "https://example.org/report" if name == "Published report" else None}
+                    for name in names]
+        check_path = f"repos/{REPO}/commits/{sha}/check-runs"
+        status_path = f"repos/{REPO}/commits/{sha}/status"
+        w = self.watch_first({f"repos/{REPO}/branches/main": base_branch(sha),
+                              check_path: {"total_count": 2, "check_runs": [check]},
+                              status_path: {"sha": sha, "statuses": statuses}})
+        w.store.base_checks(REPO, "main", sha, legacy)
+        w.store.base_checks(REPO, "other", sha, legacy)
+        w.poll()  # One of two real checks was returned. The absent one might share an unlinked status name.
+        self.assertEqual({f["name"] for f in w.snapshot()["bases"][0]["failing"]}, {nightly, "Published report"})
+        self.assertEqual(w.store.query("SELECT COUNT(*) FROM base_checks WHERE branch='main'"), [(4,)])
+        w.gh.answers[check_path]["total_count"] = 1
+        w.poll()
+        self.assertEqual({f["name"] for f in w.snapshot()["bases"][0]["failing"]}, {nightly, "Published report"})
+        self.assertEqual(w.store.query("SELECT COUNT(*) FROM base_checks WHERE branch='other'"), [(4,)])
+
+    def test_a_deleted_base_branch_is_not_a_feed_error(self):
+        # The last watched base had a failure in history before it was deleted.
+        path = f"repos/{REPO}/branches/claude%2Fold-stack"
+        check = {"name": "Compile", "head_sha": "c" * 40, "status": "completed", "conclusion": "failure", "completed_at": ago(40)}
+        merged = {"number": 30, "title": "Stacked", "merged_at": ago(60), "closed_at": ago(60), "base": {"ref": "claude/old-stack"},
+                  "head": {"ref": "claude/top"}, "html_url": "https://github.com/Acme/Game/pull/30"}
+        w = self.watch_first({f"repos/{REPO}/pulls?state=open": [], f"repos/{REPO}/pulls?state=closed": [merged],
+                              path: base_branch(check["head_sha"]),
+                              f"repos/{REPO}/commits/{check['head_sha']}/check-runs": {"check_runs": [check]},
+                              f"repos/{REPO}/commits/{check['head_sha']}/status": {"sha": check["head_sha"], "statuses": []}})
+        self.assertEqual(w.snapshot()["bases"][0]["state"], "red")
+        w.gh.answers[path] = devwatch.GitHubError(404, "Branch not found")
+        w.poll()
+        self.assertEqual(w.snapshot()["bases"], [])
+        w.poll()  # a cached missing ref must also hide the branch
+        self.assertEqual(w.error, "")
+        self.assertFalse({"base", "feed"} & {b["kind"] for b in w.snapshot()["blockers"]})
+        # An inaccessible branch does not resurrect a failure from the deleted tip.
+        w.skip.clear()
+        w.gh.answers[path] = devwatch.GitHubError(403, "Forbidden")
+        w.poll()
+        self.assertNotIn("red", [h["state"] for h in w.snapshot()["bases"]])
+
+    def test_base_failure_details_belong_to_the_current_check_run(self):
+        def check(cid):
+            return {"check_runs": [{"id": cid, "name": "Compile", "status": "completed", "conclusion": "failure",
+                                    "head_sha": str(cid) * 40, "completed_at": ago(10), "output": {"annotations_count": 1}}]}
+
+        main_path = f"repos/{REPO}/branches/main"
+        w = self.watch_first({main_path: base_branch("1" * 40), f"repos/{REPO}/branches/staging": base_branch("2" * 40),
+                              **{f"repos/{REPO}/commits/{str(i)*40}/check-runs": check(i) for i in (1, 2, 3)},
+                              **{f"repos/{REPO}/commits/{str(i)*40}/status": {"sha": str(i)*40, "statuses": []} for i in (1, 2, 3)},
+                              **{f"repos/{REPO}/check-runs/{i}/annotations": [{"annotation_level": "failure", "title": f"Test {i}"}]
+                                 for i in (1, 2, 3)}})
+        w.bases_conf[REPO.lower()] = ["staging"]
+        w.poll()
+        def details():
+            return {b["branch"]: b["failing"][0]["tests"] for b in w.snapshot()["bases"]}
+        self.assertEqual(details(), {"main": ["Test 1"], "staging": ["Test 2"]})
+        w.gh.answers[main_path] = base_branch("3" * 40)
+        w.poll()
+        self.assertEqual(details(), {"main": ["Test 3"], "staging": ["Test 2"]})
+
     def test_red_checks_grouped_by_cause(self):
         # PR #13 fails the same check as its red base (inherited); PR #12 fails in a setup step (the machine).
         main, sha_ok, sha_bad = "c" * 40, "a" * 40, "b" * 40
         w = self.watch_first({
-            f"repos/{REPO}/commits/main/check-runs": {"check_runs": [
+            f"repos/{REPO}/branches/main": base_branch(main),
+            f"repos/{REPO}/commits/{main}/status": {"sha": main, "statuses": []},
+            f"repos/{REPO}/commits/{main}/check-runs": {"check_runs": [
                 {"id": 70, "name": "Compile and test", "status": "completed", "conclusion": "failure", "head_sha": main, "completed_at": ago(50)}]},
             f"repos/{REPO}/commits/{sha_ok}/check-runs": {"check_runs": [
                 {"id": 81, "name": "Cheap checks", "status": "completed", "conclusion": "failure", "completed_at": ago(9),
@@ -385,6 +663,115 @@ class Feed(unittest.TestCase):
         self.assertEqual(len(w.prs[REPO]), 2)
         self.assertIn("feed", [b["kind"] for b in w.snapshot()["blockers"]])
 
+    def test_pr_rows_survive_detail_timeout_and_a_truncated_later_inventory(self):
+        w = self.watch()
+        path = f"repos/{REPO}/pulls?state=open&sort=updated&direction=desc&per_page=50"
+        details = f"repos/{REPO}/actions/runs?per_page=20"
+        unavailable = devwatch.GitHubError(0, "timed out")
+        first_page = [{"number": n} for n in range(1, 51)]
+        w.gh.answers = {path + "&page=2": [{"number": 51}], path: first_page, details: unavailable, **w.gh.answers}
+        w.gh.asked.clear()
+        with self.assertRaises(devwatch.GitHubError):
+            w.poll()
+        s = w.snapshot()
+        self.assertLess(w.gh.asked.index(path + "&page=2"), w.gh.asked.index(details))
+        self.assertEqual((s["open_pr_counts"], len(s["prs"]), s["counts"]["prs"]), ({REPO: 51}, 51, 51))
+        confirmed = s["pr_count_status"]["stale"][REPO]
+        self.assertTrue(confirmed)
+        for truncated in (unavailable, None, {"error": "missing page"}, [{"number": 2}]):
+            w.gh.answers[path + "&page=2"] = truncated
+            with self.assertRaises(devwatch.GitHubError):
+                w.poll()
+            s = w.snapshot()
+            self.assertEqual(s["open_pr_counts"], {REPO: 51})
+            self.assertEqual(len(s["prs"]), 51)
+            self.assertEqual(s["pr_count_status"], {"partial": True, "inventory_complete": True, "stale": {REPO: confirmed}})
+        w.gh.answers = {path: [], **world()}
+        w.poll()
+        s = w.snapshot()
+        self.assertEqual(s["open_pr_counts"], {REPO: 0})
+        self.assertEqual(s["pr_count_status"], {"partial": False, "inventory_complete": True, "stale": {}})
+        self.assertEqual((s["prs"], s["counts"]["prs"]), ([], 0))
+
+    def test_saved_count_requires_current_account_and_confirmed_repository_inventory(self):
+        unavailable = devwatch.GitHubError(0, "timed out")
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as opened:
+            def make(account, answers):
+                watch = devwatch.DevWatch({}, github=FakeGitHub(answers), state_dir=directory, count_account=account)
+                opened.callback(watch.store.close)
+                watch._backfilled.add(REPO)
+                return watch
+
+            w = make("first", world())
+            w.poll()
+            w.store.save_pr_counts("first", {"Acme/PrivateRemoved": (75, ago(5))})
+            w.store.save_pr_counts("second", {REPO: (7, ago(5))})
+            for account, expected in (("first", 2), ("second", 7), ("new", None)):
+                w = make(account, {"user/repos": unavailable})
+                with self.assertRaises(devwatch.GitHubError):
+                    w.poll()
+                s = w.snapshot()
+                self.assertEqual((s["open_pr_counts"], s["counts"]["prs"]), ({}, None))
+                self.assertEqual(s["pr_count_status"], {"partial": True, "inventory_complete": False, "stale": {}})
+                w.gh.answers = {f"repos/{REPO}/pulls?state=open": unavailable, **world()}
+                with self.assertRaises(devwatch.GitHubError):
+                    w.poll()
+                s = w.snapshot()
+                self.assertEqual(s["open_pr_counts"], {REPO: expected} if expected is not None else {})
+                self.assertEqual(s["counts"]["prs"], expected)
+                self.assertEqual(bool(s["pr_count_status"]["stale"][REPO]), expected is not None)
+
+    def test_runner_timeout_marks_only_the_affected_repository(self):
+        other = "Acme/Other"
+        github = world()
+        github["user/repos"].append({"full_name": other, "owner": {"login": ORG}, "pushed_at": ago(1)})
+        github[f"repos/{other}/pulls?state=open"] = []
+        github[f"repos/{REPO}/actions/runners"] = devwatch.GitHubError(0, "timed out")
+        w = devwatch.DevWatch(github=FakeGitHub(github))
+        w.poll()
+        s = w.snapshot()
+        self.assertEqual(s["open_pr_counts"], {REPO: 2, other: 0})
+        self.assertEqual(set(s["pr_count_status"]["stale"]), {REPO})
+
+    def test_inventory_timeout_then_removal_is_atomic_and_clears_stale_state(self):
+        w = self.watch()
+        w.repos_at = 0
+        w.gh.answers["user/repos"] = devwatch.GitHubError(0, "discovery timeout")
+        with self.assertRaises(devwatch.GitHubError):
+            w.poll()
+        old = w.snapshot()
+        self.assertEqual(old["open_pr_counts"], {REPO: 2})
+        self.assertFalse(old["pr_count_status"]["inventory_complete"])
+        self.assertTrue(old["pr_count_status"]["stale"][REPO])
+        other = "Acme/Other"
+        w.gh.answers = world(**{"user/repos": [{"full_name": other, "owner": {"login": ORG}, "pushed_at": ago(1)}],
+                                f"repos/{other}/pulls?state=open": []})
+        started, resume = threading.Event(), threading.Event()
+        poll_repo = w._poll_repo
+
+        def pending_details(repo, prs):
+            started.set()
+            if not resume.wait(10):
+                raise RuntimeError("test detail read timed out")
+            return poll_repo(repo, prs)
+
+        w._poll_repo = pending_details
+        worker = threading.Thread(target=w.poll)
+        worker.start()
+        try:
+            self.assertTrue(started.wait(5))
+            pending = w.snapshot()
+            for key in ("repos", "open_pr_counts", "prs", "pr_count_status"):
+                self.assertEqual(pending[key], old[key])
+        finally:
+            resume.set()
+            worker.join(10)
+        self.assertFalse(worker.is_alive())
+        s = w.snapshot()
+        self.assertEqual(s["open_pr_counts"], {other: 0})
+        self.assertEqual(s["prs"], [])
+        self.assertEqual(s["pr_count_status"], {"partial": False, "inventory_complete": True, "stale": {}})
+
     def test_no_admin_scope_still_shows_runners_from_jobs(self):
         w = self.watch(**{f"orgs/{ORG}/actions/runners": devwatch.GitHubError(403, "Must have admin rights")})
         s = w.snapshot()
@@ -410,7 +797,7 @@ class Feed(unittest.TestCase):
     def test_a_refused_runner_list_is_asked_again_after_an_hour(self):
         w = self.watch(**{f"orgs/{ORG}/actions/runners": devwatch.GitHubError(403, "Must have admin rights")})
         path = f"orgs/{ORG}/actions/runners?per_page=100"
-        self.assertAlmostEqual(w.skip[path] - time.time(), devwatch.RUNNER_REFUSED_RETRY, delta=5)
+        self.assertAlmostEqual(w.skip[path][0] - time.time(), devwatch.RUNNER_REFUSED_RETRY, delta=5)
         self.assertEqual(devwatch.RUNNER_REFUSED_RETRY, 3600)
 
     def test_a_run_for_a_closed_pull_request_is_flagged(self):
@@ -437,12 +824,81 @@ class Feed(unittest.TestCase):
         w.own_builds = lambda: 1 / 0   # a broken hook never loses the feed
         self.assertEqual(len(w.snapshot()["building"]), 1)
 
-    def test_finished_checks_are_not_asked_again(self):
-        w = self.watch()
-        w.gh.asked.clear()
+    def test_rerun_on_same_commit_updates_the_pr_and_its_blocker(self):
+        path = f"repos/{REPO}/commits/{'b' * 40}/check-runs"
+        failed = dict(world()[path]["check_runs"][0], id=11)
+        w = self.watch_first({path: {"check_runs": [failed]}})
+
+        def assert_check(state, blocked):
+            snapshot = w.snapshot()
+            pr = next(p for p in snapshot["prs"] if p["number"] == 13)
+            self.assertEqual(pr["checks"]["state"], state)
+            titles = [b["title"] for b in snapshot["blockers"]]
+            self.assertEqual("PR #13 fails Compile and test" in titles, blocked)
+            self.assertIn("PR #13 is marked blocked", titles)  # Independent label still applies.
+
+        assert_check("failed", True)
+        w.gh.answers[path] = devwatch.GitHubError(0, "timed out")
+        with self.assertRaisesRegex(devwatch.GitHubError, "timed out"):
+            w.poll()
+        assert_check("failed", True)
+        for status, conclusion, expected in (("queued", None, "queued"), ("in_progress", None, "running"),
+                                              ("completed", "success", "passed"), ("completed", "failure", "failed")):
+            with self.subTest(state=expected):
+                latest = dict(failed, id=13 if expected == "failed" else 12, status=status, conclusion=conclusion)
+                w.gh.answers[path] = {"check_runs": [latest, failed]}
+                w.poll()
+                assert_check(expected, expected == "failed")
+
+    def test_new_commit_status_clears_the_previous_failure(self):
+        path = f"repos/{REPO}/commits/{'b' * 40}"
+        status = {"id": 31, "context": "Compile and test", "state": "failure"}
+        w = self.watch_first({path + "/check-runs": {"check_runs": []},
+                              path + "/status": {"statuses": [status]}})
+        self.assertTrue(any(b["kind"] == "check" for b in w.snapshot()["blockers"]))
+        w.gh.answers[path + "/status"] = {"statuses": [dict(status, id=32, state="success")]}
         w.poll()
-        self.assertFalse(any("b" * 40 in p for p in w.gh.asked))
-        self.assertTrue(any("a" * 40 in p for p in w.gh.asked))
+        snapshot = w.snapshot()
+        pr = next(p for p in snapshot["prs"] if p["number"] == 13)
+        self.assertEqual(pr["checks"]["state"], "passed")
+        self.assertFalse(any(b["kind"] == "check" for b in snapshot["blockers"]))
+
+    def test_latest_output_remains_during_a_quiet_lease_and_expires_with_the_report(self):
+        w = devwatch.DevWatch(github=FakeGitHub({}))
+        lease = {"purpose": "PR check #12 (GitHub run 7)", "since": ago(45), "alive": True}
+        out = {"label": "Checking navigation", "at": ago(12)}
+        for timestamp, expected in ((out["at"], True), (ago(50), False)):
+            w.report("node", {"host": "node", "lease": {**lease, "last_output": {**out, "at": timestamp}}})
+            self.assertEqual("last_output" in w.snapshot()["building"][0], expected)
+        w.report("node", {"host": "node", "lease": {**lease, "last_output": out}})
+        w.reports["node"]["at"] = ago(2)
+        self.assertNotIn("last_output", w.snapshot()["building"][0])
+
+    def test_reporter_alone_identifies_a_waiting_pr_and_its_holder(self):
+        w = devwatch.DevWatch(github=FakeGitHub({}))
+        w.report("node", {"host": "node", "lease": {"purpose": "City photos", "since": ago(30), "alive": True},
+                          "queue": [{"purpose": "local run PR check #12 (GitHub run 7)", "since": ago(25)}]})
+        row = next(a for a in w.snapshot()["building"] if a["kind"] == "queued")
+        self.assertEqual(row["progress"]["reservation"]["holder"], "City photos")
+        self.assertEqual(row["progress"]["reservation"]["ahead"], 0)
+        self.assertIsNone(row["progress"]["reservation"]["start_in"])
+
+    def test_upload_count_survives_sync_and_quiet_periods_without_a_stale_eta(self):
+        job = {"name": "Compile and test", "runner_name": "ALEX-PC-unreal-pr", "status": "in_progress",
+               "steps": [{"name": "Build and test", "status": "in_progress", "started_at": ago(15)}]}
+        w = self.watch_first({f"repos/{REPO}/actions/runs/7/jobs": {"jobs": [job]}})
+        upload = {"done": 2160, "total": 11391, "eta_seconds": 1080}
+        lease = {"purpose": "PR check #12 (GitHub run 7)", "since": ago(12), "alive": True}
+        for age, raw, expected in ((0, {**upload, "local_path": "private"}, upload),
+                                   (4, upload, {**upload, "eta_seconds": None}),
+                                   (0, {**upload, "done": 11500}, None)):
+            out = {"label": "Uploading generated assets", "at": ago(age), "upload": raw}
+            w.report("pc", {"host": "ALEX-PC", "lease": {**lease, "last_output": out}})
+            state = w.snapshot()
+            row = next(x for x in state["building"] if x.get("reservation_holder"))
+            self.assertEqual(row["last_output"].get("upload"), expected)
+            run = next(x for x in state["runs"] if x["id"] == 7)
+            self.assertEqual(run["progress"]["last_output"], row["last_output"])
 
     def test_machine_reports(self):
         w = self.watch()
@@ -622,6 +1078,124 @@ class Feed(unittest.TestCase):
             self.assertEqual(devwatch.kind_of(text), kind, text)
 
 
+class PartialRunRefresh(unittest.TestCase):
+    runs = f"repos/{REPO}/actions/runs"
+    issues = f"repos/{REPO}/issues?state=open"
+    timeout = devwatch.GitHubError(0, "GitHub timed out")
+
+    def setUp(self):
+        self.github = FakeGitHub(world())
+        self.watch = devwatch.DevWatch(github=self.github)
+        self.addCleanup(self.watch.store.close)
+
+    def answers(self, changes):
+        self.github.answers = {**changes, **{k: v for k, v in self.github.answers.items() if k not in changes}}
+
+    def run_list(self, *runs):
+        self.answers({self.runs + "?per_page=20": {"workflow_runs": list(runs)}})
+
+    def job_list(self, run_id, value):
+        self.answers({f"{self.runs}/{run_id}/jobs": value if isinstance(value, Exception) else {"jobs": value}})
+
+    def partial(self):
+        with self.assertRaises(devwatch.GitHubError):
+            self.watch.poll()
+        s = self.watch.snapshot()
+        self.assertTrue(s["pr_count_status"]["partial"])
+        self.assertIn(REPO, s["pr_count_status"]["stale"])
+        self.assertEqual(s["open_pr_counts"], {REPO: 2})
+        return s
+
+    @staticmethod
+    def active(n, attempt=1):
+        return {"id": n, "name": "CI", "status": "in_progress", "run_attempt": attempt,
+                "created_at": ago(20), "updated_at": ago(1)}
+
+    @staticmethod
+    def job(n, name):
+        return {"id": n, "name": name, "status": "in_progress", "runner_name": "NODE-unreal-pr", "started_at": ago(10)}
+
+    def test_observed_runs_jobs_and_history_survive_later_detail_timeout(self):
+        self.answers({self.issues: self.timeout})
+        self.run_list(self.active(7), {**self.active(6), "status": "completed", "conclusion": "success"})
+        self.job_list(7, [self.job(71, "Compile")])
+        cold = self.partial()
+        self.assertEqual({r["id"]: (r["status"], r["job"]) for r in cold["runs"]},
+                         {7: ("in_progress", "Compile"), 6: ("completed", "")})
+        self.assertEqual(self.watch.store.query("SELECT id, result FROM runs WHERE repo=?", (REPO,)), [(6, "success")])
+        self.assertEqual(self.watch.store.query("SELECT id, name FROM jobs WHERE repo=?", (REPO,)), [(71, "Compile")])
+        self.run_list(self.active(7), self.active(9))
+        self.job_list(7, [self.job(72, "Run specs")])
+        self.job_list(9, [self.job(91, "Package")])
+        warm = self.partial()
+        self.assertEqual({r["id"]: r["job"] for r in warm["runs"]}, {7: "Run specs", 9: "Package"})
+
+    def test_confirmed_empty_jobs_then_empty_runs_replace_older_records(self):
+        self.run_list(self.active(7))
+        self.job_list(7, [self.job(71, "Compile")])
+        self.watch.poll()
+        self.answers({self.issues: self.timeout})
+        self.job_list(7, [])
+        self.assertEqual([(r["id"], r["job"]) for r in self.partial()["runs"]], [(7, "")])
+        self.run_list()
+        self.assertEqual(self.partial()["runs"], [])
+        self.assertFalse(self.watch.jobs)
+        self.answers({self.issues: []})
+        self.watch.poll()
+        self.assertEqual(self.watch.snapshot()["pr_count_status"], {"partial": False, "inventory_complete": True, "stale": {}})
+
+    def test_job_timeout_preserves_only_matching_attempt_and_all_successful_siblings(self):
+        self.run_list(*(self.active(n) for n in (7, 8, 9, 10)))
+        for n in (7, 8, 9, 10):
+            self.job_list(n, [self.job(n * 10, "Earlier job")])
+        self.watch.poll()
+        self.run_list(self.active(7), self.active(8), self.active(9, attempt=2), self.active(10))
+        self.job_list(7, [self.job(71, "First update")])
+        self.job_list(8, self.timeout)
+        self.job_list(9, self.timeout)
+        self.job_list(10, [self.job(101, "Last update")])
+        self.assertEqual({r["id"]: r["job"] for r in self.partial()["runs"]},
+                         {7: "First update", 8: "Earlier job", 9: "", 10: "Last update"})
+        self.job_list(8, [])
+        self.job_list(9, [self.job(91, "Second attempt")])
+        self.watch.poll()
+        s = self.watch.snapshot()
+        self.assertFalse(s["pr_count_status"]["partial"])
+        self.assertEqual({r["id"]: r["job"] for r in s["runs"]}[9], "Second attempt")
+
+    def test_second_active_run_page_timeout_keeps_received_runs_and_unseen_active(self):
+        self.run_list(self.active(7), self.active(8))
+        self.watch.poll()
+        finished = [{**self.active(n), "status": "completed", "conclusion": "success"} for n in range(20, 40)]
+        self.run_list(*finished)
+        active_page = self.runs + "?status=in_progress&per_page=100&page="
+        self.answers({active_page + "1": {"workflow_runs": [self.active(n) for n in range(100, 200)]},
+                      active_page + "2": self.timeout,
+                      self.runs + "?status=queued": {"workflow_runs": []}})
+        s = self.partial()
+        self.assertEqual(s["counts"]["runs"], 102)
+        self.assertEqual({r["id"] for r in self.watch.runs[REPO]}, {7, 8, *range(20, 40), *range(100, 200)})
+        self.answers({active_page + "2": {"workflow_runs": []}})
+        self.watch.poll()
+        self.assertEqual(self.watch.snapshot()["counts"]["runs"], 100)
+        self.assertNotIn(7, {r["id"] for r in self.watch.runs[REPO]})
+
+    def test_finished_run_retries_an_interrupted_jobs_page(self):
+        self.run_list(self.active(7))
+        self.job_list(7, [self.job(99, "Last known job")])
+        self.watch.poll()
+        self.run_list({**self.active(7), "status": "completed", "conclusion": "success"})
+        path = self.runs + "/7/jobs?per_page=30&page="
+        complete = [{**self.job(n, f"Task {n}"), "status": "completed", "conclusion": "success"} for n in range(30)]
+        self.answers({path + "1": {"jobs": complete, "total_count": 31}, path + "2": self.timeout})
+        self.partial()
+        self.assertEqual({j["id"] for j in self.watch.jobs[7]}, {*range(30), 99})
+        self.answers({path + "2": {"jobs": [{**complete[0], "id": 31}], "total_count": 31}})
+        self.watch.poll()
+        self.assertFalse(self.watch.snapshot()["pr_count_status"]["partial"])
+        self.assertEqual({j["id"] for j in self.watch.jobs[7]}, {*range(30), 31})
+
+
 class StuckNotifications(unittest.TestCase):
     def test_keys_are_stable_while_minutes_change(self):
         w = devwatch.DevWatch({}, github=FakeGitHub(world()))
@@ -705,6 +1279,118 @@ class GhFallback(unittest.TestCase):
         self.assertEqual(gh.get("user/repos"), [{"a": 1}])
         self.assertEqual((asked, gh.calls, gh.free, gh.remaining), (["", '"e1"'], 1, 1, 4990))
 
+    def test_tries_direct_https_again_after_an_hour(self):
+        gh = devwatch.GitHub(lambda: "t")
+        direct = []
+        def flaky(url, etag):
+            direct.append(url)
+            if len(direct) == 1:
+                raise devwatch.GitHubError(0, "GitHub could not be reached: [SSL: CERTIFICATE_VERIFY_FAILED]")
+            return devwatch.parse_gh_output(b'HTTP/2.0 200 OK\r\n\r\n{"via": "https"}')
+        def via_gh(url, etag):
+            return devwatch.parse_gh_output(b'HTTP/2.0 200 OK\r\n\r\n{"via": "gh"}')
+        gh._urllib, gh._gh = flaky, via_gh
+        self.assertEqual(gh.get("a"), {"via": "gh"})          # the first direct call fails: gh from now on
+        self.assertEqual(gh.get("b"), {"via": "gh"})          # within the hour: no direct try
+        self.assertEqual(len(direct), 1)
+        gh.via_since -= devwatch.HTTPS_RETRY                    # an hour later
+        self.assertEqual(gh.get("c"), {"via": "https"})
+        self.assertEqual((gh.via, len(direct)), ("https", 2))
+
+    def _timing_out(self, gh, fail_first: int):
+        """Direct tries: the first `fail_first` time out, the rest answer. Returns the list of tried URLs."""
+        tried = []
+        def direct(url, etag):
+            tried.append(url)
+            if len(tried) <= fail_first:
+                raise devwatch.GitHubError(0, "GitHub could not be reached: timed out", timeout=True)
+            return devwatch.parse_gh_output(b'HTTP/2.0 200 OK\r\n\r\n{"via": "https"}')
+        gh._urllib = direct
+        gh._gh = lambda url, etag: devwatch.parse_gh_output(b'HTTP/2.0 200 OK\r\n\r\n{"via": "gh"}')
+        return tried
+
+    def test_a_timeout_is_retried_once_and_does_not_switch_to_gh(self):
+        gh = devwatch.GitHub(lambda: "t")
+        slept = []
+        gh.sleep = slept.append
+        tried = self._timing_out(gh, fail_first=1)
+        self.assertEqual(gh.get("a"), {"via": "https"})          # the retry answered
+        self.assertEqual((len(tried), slept, gh.via), (2, [devwatch.TIMEOUT_BACKOFF], "https"))
+
+    def test_a_request_that_times_out_twice_goes_through_gh_once(self):
+        gh = devwatch.GitHub(lambda: "t")
+        gh.sleep = lambda s: None
+        tried = self._timing_out(gh, fail_first=2)
+        self.assertEqual(gh.get("a"), {"via": "gh"})             # both direct tries timed out: gh for this one
+        self.assertEqual((gh.via, gh.timeouts), ("https", 1))   # the feed stays on direct HTTPS
+        self.assertEqual(gh.get("b"), {"via": "https"})
+        self.assertEqual((len(tried), gh.timeouts), (3, 0))
+
+    def test_timeouts_that_keep_coming_switch_to_gh(self):
+        gh = devwatch.GitHub(lambda: "t")
+        gh.sleep = lambda s: None
+        tried = self._timing_out(gh, fail_first=10 ** 6)
+        for i in range(devwatch.TIMEOUTS_BEFORE_GH):
+            self.assertEqual(gh.get(f"p{i}"), {"via": "gh"})
+        self.assertEqual(gh.via, "gh")
+        self.assertEqual(len(tried), 2 * devwatch.TIMEOUTS_BEFORE_GH)
+        gh.get("later")
+        self.assertEqual(len(tried), 2 * devwatch.TIMEOUTS_BEFORE_GH)   # no more direct tries until HTTPS_RETRY
+
+    def test_timeouts_are_told_apart_from_blocked_sockets(self):
+        import http.client
+        import socket
+        import urllib.error
+        self.assertTrue(devwatch._timed_out(TimeoutError("timed out")))
+        self.assertTrue(devwatch._timed_out(socket.timeout("timed out")))
+        self.assertTrue(devwatch._timed_out(urllib.error.URLError(TimeoutError("timed out"))))
+        self.assertTrue(devwatch._timed_out(http.client.IncompleteRead(b"")))
+        self.assertFalse(devwatch._timed_out(urllib.error.URLError(PermissionError(10013, "forbidden"))))
+        self.assertFalse(devwatch._timed_out(urllib.error.URLError("[SSL: CERTIFICATE_VERIFY_FAILED] unable to get issuer")))
+
+    def test_a_dropped_connection_is_retried_and_does_not_switch_to_gh(self):
+        # 2026-11-22 22:46Z, Gaming PC: "Remote end closed connection without response" flipped the feed to gh.
+        import http.client
+        import unittest.mock
+        self.assertTrue(devwatch._timed_out(http.client.RemoteDisconnected("Remote end closed connection without response")))
+        self.assertTrue(devwatch._timed_out(ConnectionResetError(10054, "An existing connection was forcibly closed")))
+
+        class Answer:
+            status = 200
+            headers = {}
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def read(self):
+                return b'{"via": "https"}'
+        calls = []
+        def urlopen(req, timeout=None, context=None):
+            calls.append(req.full_url)
+            if len(calls) == 1:
+                raise http.client.RemoteDisconnected("Remote end closed connection without response")
+            return Answer()
+        gh = devwatch.GitHub(lambda: "t")
+        gh.ssl_context = object()
+        slept = []
+        gh.sleep = slept.append
+        gh._gh = lambda url, etag: self.fail("went through gh")
+        with unittest.mock.patch.object(devwatch.urllib.request, "urlopen", urlopen):
+            self.assertEqual(gh.get("a"), {"via": "https"})
+        self.assertEqual((len(calls), slept, gh.via, gh.timeouts), (2, [devwatch.TIMEOUT_BACKOFF], "https", 0))
+
+    def test_tls_context_verifies_through_the_os_store_or_certifi(self):
+        import ssl
+        ctx = devwatch.tls_context()
+        self.assertIsInstance(ctx, ssl.SSLContext)
+        self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(ctx.check_hostname)
+        try:
+            import truststore
+        except ImportError:
+            return
+        self.assertIsInstance(ctx, truststore.SSLContext)
+
     def test_gh_errors(self):
         self.assertEqual(devwatch.parse_gh_output(b"", b"gh: Not Found (HTTP 404)")[0], 404)
         with self.assertRaises(devwatch.GitHubError):
@@ -721,6 +1407,20 @@ def _plain(gh, url):
 
 
 class Reporter(unittest.TestCase):
+    def test_only_recent_output_in_this_checkout_and_lease(self):
+        with tempfile.TemporaryDirectory() as d:
+            logs = Path(d) / "Saved" / "Logs"
+            logs.mkdir(parents=True)
+            f = logs / "ImportEnvironment.log"
+            f.touch()
+            now = time.time()
+            os.utime(f, (now-2, now-2))
+            lease = {"acquiredUtc": ago(2), "workspaces": [d]}
+            self.assertEqual(reporter.latest_check_output(lease, now)["label"], "Environment import")
+            self.assertEqual(reporter.latest_check_output({**lease, "workspaces": d}, now)["label"], "Environment import")
+            os.utime(f, (now-200, now-200))
+            self.assertIsNone(reporter.latest_check_output(lease, now))
+
     def test_reads_the_lease_queue_and_activities(self):
         with tempfile.TemporaryDirectory() as d:
             lease = Path(d) / "heavy.json"

@@ -5,6 +5,7 @@
   'use strict';
   const OPEN_MS = 5000, BACK_MS = 30000, RETRY_MS = 3000, WAIT_MS = 12000;
   const STALE_S = 45;          // the feed answered, but its own data is older than this: say so
+  const UPLOAD_ETA_FRESH_S = 120;
   const KEEP = 'fletchery-live-last';
   const $ = id => document.getElementById(id);
   let last = null, lastOk = 0, failed = '', timer = 0, tab = (location.hash.slice(1) || 'live');
@@ -43,9 +44,15 @@
   // Times tick on the phone between reads: a <span data-since> shows "for 12 min", <span data-ago> "3 min ago".
   const since = iso => isFinite(secs(iso)) ? el('span', {'data-since': iso, text: span(secs(iso))}) : '';
   const ago = iso => isFinite(secs(iso)) ? el('span', {'data-ago': iso, text: span(secs(iso)) + ' ago'}) : '';
+  function expireUploadEstimate(node) {
+    if (secs(node.dataset.uploadAt) <= UPLOAD_ETA_FRESH_S) return;
+    node.textContent = 'Waiting for a new upload update to estimate time left';
+    delete node.dataset.uploadAt;
+  }
   function tick() {
     document.querySelectorAll('#view-live [data-since]').forEach(n => { n.textContent = span(secs(n.dataset.since)); });
     document.querySelectorAll('#view-live [data-ago]').forEach(n => { n.textContent = span(secs(n.dataset.ago)) + ' ago'; });
+    document.querySelectorAll('[data-upload-at]').forEach(expireUploadEstimate);
     stale();
   }
   const KIND = {check: 'PR check', merging: 'Merging', proof: 'Proof', building: 'Building', importing: 'Importing',
@@ -55,17 +62,51 @@
   function sep(list) { const out = []; list.forEach((p, i) => { if (i) out.push(' · '); out.push(...[].concat(p)); }); return out; }
 
   // ---- drawing ----
-  function stats(d) {
+  function prCount(full, scopedRows) {
+    const counts = full.open_pr_counts || {}, status = full.pr_count_status;
+    if (!status) {
+      const total = repo ? (full.open_pr_counts ? [...picked].reduce((n, name) => n + (counts[name] || 0), 0) : scopedRows.length) :
+        full.counts?.prs ?? scopedRows.length;
+      return {total, partial: false};
+    }
+    const stale = status.stale || {};
+    const names = repo ? [...picked] : [...new Set([...Object.keys(counts), ...Object.keys(stale), ...(full.repos || []).map(r => r.name)])];
+    const known = names.filter(name => Number.isInteger(counts[name]));
+    const unconfirmed = names.filter(name => Object.hasOwn(stale, name) || !Number.isInteger(counts[name]));
+    const discovering = !repo && status.inventory_complete === false;
+    const partial = unconfirmed.length > 0 || discovering || (!repo && status.partial === true);
+    const total = known.length || !partial ? known.reduce((n, name) => n + counts[name], 0) : null;
+    return {total, partial, discovering, unconfirmed, counts, stale};
+  }
+  function countNote(pr) {
+    const box = $('prCountNote'), details = $('prCountDetails');
+    box.hidden = !pr.partial;
+    if (box.hidden) { details.open = false; return; }
+    const reasons = [];
+    for (const name of pr.unconfirmed) {
+      const n = pr.counts[name], at = pr.stale[name];
+      if (!Number.isInteger(n)) reasons.push([name + ' · open PR count unavailable']);
+      else reasons.push([name + ' · ' + n + (n === 1 ? ' open PR' : ' open PRs') + ' last confirmed', ...(at ? [' ', ago(at)] : [' by GitHub'])]);
+    }
+    if (pr.discovering) reasons.push(['GitHub’s repository list is incomplete.']);
+    $('prCountSummary').replaceChildren(...(reasons.shift() || ['Waiting for updated PR counts from GitHub.']));
+    details.hidden = !reasons.length;
+    if (!reasons.length) details.open = false;
+    $('prCountMore').textContent = reasons.length + ' more ' + (reasons.length === 1 ? 'detail' : 'details');
+    $('prCountRepos').replaceChildren(...reasons.map(reason => el('li', null, ...reason)));
+  }
+  function stats(d, pr) {
     const c = d.counts || {};
     const tile = (n, label, hot) => el('div', {class: 'stat' + (hot ? ' hot' : '')}, el('b', {text: String(n)}), el('span', {text: label}));
     $('liveStats').replaceChildren(
       tile((c.busy || 0) + '/' + (c.machines || 0), 'machines busy'),
-      tile(c.runs || 0, (c.queued ? c.queued + ' queued · ' : '') + 'runs going'),
-      tile(c.prs || 0, 'open PRs'),
+      tile((c.runs || 0) - (c.queued || 0), 'running now' + (c.queued ? ' · ' + c.queued + ' queued' : '')),
+      tile(pr.total ?? '—', pr.partial ? 'open PRs · Partial' : 'open PRs'),
       tile(c.blockers || 0, 'stuck/blocked', c.blockers > 0));
     const b = $('b-live');
     if (b) { b.hidden = !c.blockers; b.textContent = c.blockers > 99 ? '99+' : String(c.blockers || ''); }
     document.title = (c.blockers ? '(' + c.blockers + ') ' : '') + 'Fletchery';
+    countNote(pr);
   }
   // ---- Flow: is work moving? (flow.py) ----
   const VERDICT = {moving: ['run', 'Moving'], idle: ['', 'Idle'], slow: ['wait', 'Slow'], stopped: ['bad', 'Stopped']};
@@ -91,27 +132,45 @@
         num('Merges', String(f.merges_hour || 0), 'last hour · ' + (f.merges_day || 0) + ' today'),
         num('Since last merge', dur(f.since_merge)),
         num('PR to merge', dur(f.lead_p50), 'median, 7 days'),
-        num('Wait for a machine', dur(f.wait_p50), f.wait_p90 != null ? 'p90 ' + dur(f.wait_p90) : 'today'),
+        num('All jobs · machine wait', dur(f.wait_p50), f.wait_p90 != null ? 'p90 ' + dur(f.wait_p90) : 'last 24 h'),
         num('Base went red', f.red_share == null ? '–' : Math.round(100 * f.red_share) + '%', f.red_n ? 'of ' + f.red_n + ' runs, 7 days' : '')),
+      ...(f.build_queues || []).map(q => el('section', {'aria-label': q.repo + ' PR build queue'},
+        el('b', {text: q.repo.split('/').pop() + ' · PR Compile and test'}),
+        el('dl', {class: 'nums'},
+          num('Median build wait', dur(q.median), q.samples + ' observed · last 24 h'),
+          num('90th percentile', dur(q.p90)),
+          num('Waiting now', q.waiting == null ? 'Unavailable' : String(q.waiting)),
+          num('Oldest wait', q.oldest != null ? dur(q.oldest) : q.waiting === 0 ? 'None' : 'Unavailable')))),
       el('div', {class: 'hours', role: 'img', 'aria-label': 'Merges per hour, last 24 hours: ' + (f.hours || []).join(', ')}, ...bars),
       el('div', {class: 'axis', 'aria-hidden': 'true'}, el('span', {text: '24 h ago'}), el('span', {text: 'now'})),
       lastBits.length ? el('p', {class: 'bases', text: 'Last merge into ' + lastBits.join(' · ')}) : null);
   }
-  // ---- Base health: a red base branch (rules.py), on top of every tab ----
+  // ---- Base health on top of every tab ----
   const CHK = {running: 'checks running', queued: 'checks queued', passed: 'checks pass', failed: 'checks failing', rerun: 'needs a re-run', none: 'no checks yet'};
   function drawBases(full) {
     const box = $('baseBanner');
-    const red = (full.bases || []).filter(h => h.state === 'red');
-    box.hidden = !red.length;
-    box.replaceChildren(...red.map(h => {
+    const branches = (full.bases || []).filter(h => h.state === 'red' || h.state === 'checking');
+    box.hidden = !branches.length;
+    box.setAttribute('role', branches.some(h => h.state === 'red') ? 'alert' : 'status');
+    box.replaceChildren(...branches.map(h => {
       const name = (full.repos || []).length > 1 ? (h.repo.split('/')[1] || h.repo) + ' ' + h.branch : h.branch;
+      const waiting = (h.waiting || []).join(' · ');
+      const pendingChecks = waiting ? el('p', {class: 'base-waiting'}, el('b', {text: 'Awaiting a passing result: '}), waiting) : null;
+      if (h.state === 'checking') {
+        const commit = /^[0-9a-f]{7,40}$/i.test(h.sha || '') ? a('https://github.com/' + h.repo + '/commit/' + h.sha, '', h.sha.slice(0, 7)) : null;
+        const heading = name + (waiting ? (h.required ? ' is awaiting required checks' : ' has checks in progress') : ' · check status incomplete');
+        return el('section', {class: 'base-pending', 'aria-label': heading},
+          el('h2', {text: heading}), pendingChecks, h.reason ? el('p', {text: h.reason}) : null,
+          commit ? el('p', {class: 'sub'}, 'Commit ', commit) : null);
+      }
       const tests = f => f.tests && f.tests.length ? ' (' + f.tests.join(', ') + ')' : '';
       const sus = h.suspects || [], first = sus.find(x => x.first_bad) || sus[sus.length - 1];
       const prLink = x => a('https://github.com/' + h.repo + '/pull/' + x.number, '', '#' + x.number);
       return el('section', {class: 'base-red', 'aria-label': name + ' is red'},
-        el('h2', null, name + ' is red · for ', since(h.since), h.checking ? ' · a new commit is being checked' : ''),
+        el('h2', null, name + ' is red · for ', since(h.since), h.checking && !waiting ? ' · a new commit is being checked' : ''),
         el('p', null, el('b', {text: 'Failing: '}), (h.failing || []).map(f => f.name + tests(f)).join(' · ') || 'a check'),
-        first ? el('p', null, el('b', {text: 'First bad: '}), prLink(first), ' ' + (first.title || '') + (first.agent ? ' (' + first.agent + ')' : ''),
+        pendingChecks,
+        first ? el('p', null, el('b', {text: first.first_bad ? 'First bad: ' : 'Merged before the failure: '}), prLink(first), ' ' + (first.title || '') + (first.agent ? ' (' + first.agent + ')' : ''),
           sus.length > 1 ? [' · also merged since the last green: ', ...sep(sus.filter(x => x !== first).map(prLink))] : '') : null,
         el('p', null, el('b', {text: 'Fix in line: '}), (h.fixes || []).length ? sep(h.fixes.map(f => [a(f.url, '', '#' + f.number), ' ' + (f.title || '') +
           ' (' + (CHK[f.state] || f.state || 'waiting') + (f.auto_merge ? ', merges by itself' : '') + ')'])) : 'none yet',
@@ -216,11 +275,96 @@
         b.detail || b.since ? el('p', {class: 'sub'}, ...sep(join(b.detail, b.since ? since(b.since) : ''))) : null,
         alertLine(b)));
   }
-  function actRow(x) {
+  function reservationDetail(info) {
+    const release = info.release || {};
+    const holder = info.holder && web(release.url) ? a(release.url, '', info.holder) : info.holder;
+    const place = info.ahead ? info.ahead + (info.ahead === 1 ? ' reservation ahead' : ' reservations ahead') : 'Next in line';
+    let timing = 'Start time unknown';
+    if (info.dead) timing += ' · the holder process has stopped';
+    else if (info.start_in != null) timing = 'Rough start in ~' + mins(info.start_in);
+    else if (release.seconds != null) timing += ' · current holder may release in ~' + mins(release.seconds);
+    else timing += ' · no comparable duration yet';
+    const unit = {reservation: 'hold', job: 'job', step: 'workflow step'}[release.basis];
+    const basis = unit ? release.samples + ' earlier ' + unit + (release.samples === 1 ? '' : 's') :
+      '';
+    return el('div', null,
+      el('p', {class: 'sub'}, holder ? [info.machine + ' is held by ', holder] : info.machine + ' has not reported a holder',
+        holder && info.since ? [' · held for ', since(info.since)] : null),
+      el('p', {class: 'say'}, place, ' · ', timing),
+      basis ? el('p', {class: 'sub'}, 'Based on ', basis,
+        release.basis === 'step' ? ' including any wait inside the step' : '',
+        release.failed ? ' · ' + release.failed + ' ended in failure' : '') : null);
+  }
+  function uploadDetail(output) {
+    const u = output?.upload;
+    if (!u || !Number.isSafeInteger(u.done) || !Number.isSafeInteger(u.total) ||
+        u.total <= 0 || u.done < 0 || u.done > u.total || !Number.isFinite(secs(output.at))) return null;
+    const complete = u.done === u.total;
+    const percent = complete ? 100 : Math.min(99, Math.round(100 * u.done / u.total));
+    const files = u.done.toLocaleString() + ' of ' + u.total.toLocaleString() + (u.total === 1 ? ' file uploaded' : ' files uploaded');
+    let eta;
+    if (!complete) {
+      const estimate = Number.isFinite(u.eta_seconds) && u.eta_seconds >= 0 ?
+        'About ' + mins(u.eta_seconds) + ' left in the upload' : 'Upload time remaining is still unknown';
+      eta = el('p', {class: 'upload-eta', 'data-upload-at': output.at, text: estimate});
+      expireUploadEstimate(eta);
+    }
+    return el('div', {class: 'upload-progress'},
+      el('p', {class: 'task-title', text: complete ? 'Upload complete' : output.label}),
+      el('div', {class: 'upload-count'}, el('span', {text: files}), el('b', {text: percent + '%'})),
+      el('progress', {max: u.total, value: u.done, 'aria-label': 'Files uploaded', 'aria-valuetext': files}),
+      eta, el('p', {class: 'sub'}, 'Last upload update ', ago(output.at)));
+  }
+  function buildDetail(progress, job) {
+    if (!progress) return null;
+    const {phase, last_output: output, eta = {}} = progress;
+    const waiting = progress.waiting_machine;
+    const label = waiting ? 'Waiting for ' + (progress.reservation?.machine || job.machine || 'a machine') :
+      phase?.label || output?.label || job.step || 'Machine reserved for the PR check';
+    const observed = output && !waiting;
+    // A later phase supersedes a transfer recorded earlier in the same check.
+    const upload = observed && (!phase?.since || Date.parse(output.at) >= Date.parse(phase.since)) ? uploadDetail(output) : null;
+    const count = eta.samples + (eta.samples === 1 ? ' past check' : ' past checks') + (eta.same_pr ? ' on this PR' : '');
+    const estimate = waiting ? 'Start time unknown until the machine reports its reservation' :
+      eta.seconds != null ? 'About ' + mins(eta.seconds) + ' left in this job · ' + count :
+      eta.samples ? 'Finish time unknown · this job has outlasted ' + count :
+      'Finish time unknown · no comparable timing yet';
+    let timing;
+    if (waiting && (phase?.since || job.since)) timing = ['Waiting for ', since(phase?.since || job.since)];
+    else if (phase?.since) timing = [upload ? phase.label + ' started ' : 'Phase started ', ago(phase.since)];
+    else if (job.step_started) timing = ['In this step for ', since(job.step_started)];
+    else if (job.reservation_holder && job.since) timing = ['Machine held for ', since(job.since)];
+    const status = join(timing, !waiting && !phase && !observed ? 'Waiting for a task update from the runner' : '');
+    return el('div', {class: 'build-detail'},
+      upload || el('p', {class: 'task-title', text: label}),
+      observed && !upload ? el('p', {class: 'sub'}, phase ? ['Latest output · ', output.label, ' · '] : 'Last observed activity · ',
+        ago(output.at)) : null,
+      status.length ? el('p', {class: 'sub'}, ...sep(status)) : null,
+      upload ? null : waiting && progress.reservation ? reservationDetail(progress.reservation) :
+        el('p', {class: 'sub', text: estimate}));
+  }
+  function githubSteps(x) {
+    if (!x.steps_total) return null;
+    return el('p', {class: 'sub workflow-steps'}, ...sep(join('GitHub steps · ' + x.steps_done + ' of ' + x.steps_total + ' complete', x.step)));
+  }
+  function actRow(x, c) {
+    const leasePR = /\bPR check #(\d+)\b/i.exec(x.title || '');
+    const fromReporter = leasePR && (x.reservation_holder || x.kind === 'queued' || x.last_output);
+    if (x.progress || x.steps_total || fromReporter) {
+      const title = c ? '#' + c.number + ' ' + c.title : leasePR ? 'PR #' + leasePR[1] : x.title;
+      const progress = x.progress || (fromReporter ? {waiting_machine: x.kind === 'queued', last_output: x.last_output} : null);
+      return el('li', {class: 'mact'},
+        x.alive === false ? el('p', {class: 'task-title', text: 'The check stopped while holding the machine'}) :
+          progress ? buildDetail(progress, x) : el('p', {class: 'task-title'}, x.step || x.job_name || 'GitHub job running'),
+        !progress && x.step_started ? el('p', {class: 'sub'}, 'In this step for ', since(x.step_started)) : null,
+        el('p', {class: 'sub task-context'}, ...sep(join(a(x.url || c?.url, '', title), x.machine, x.job_name))),
+        githubSteps(x));
+    }
+    if (c) return machineAct(x, c);
     const k = KIND[x.kind] ? x.kind : 'working';
     return el('li', null, el('span', {class: 'chip k-' + k, text: KIND[k]}),
       el('div', {class: 'what'}, web(x.url) ? a(x.url, '', x.title) : el('span', {class: 't', text: x.title}),
-        el('p', {class: 'sub'}, ...sep(join(x.detail, x.since ? since(x.since) : '')))));
+        el('p', {class: 'sub'}, ...sep(join(x.machine, x.detail, x.since ? since(x.since) : '')))));
   }
   // A drive that has been filling: when it will be full at that rate (rules.disk_forecast).
   const fullIn = x => x && typeof x.full_in === 'number' ? ' (full in ~' + dur(x.full_in) + ')' : '';
@@ -333,9 +477,43 @@
   function machineAct(x, c) {
     return el('li', {class: 'mact'},
       el('p', {class: 'say'}, ...sentence(c)),
+      x.machine ? el('p', {class: 'sub', text: x.machine}) : null,
       c.step ? partsBar(c.step) : null,
       badges(c), ...bars(c), basis(c, true),
       c.why ? el('p', {class: 'why', text: 'Why: ' + c.why}) : null);
+  }
+  // The Restart button and what became of the last restart. The question says what a restart ends and whether the
+  // machine comes back by itself, because the answer is the whole risk.
+  function restartAsk(m) {
+    const doing = (m.activities || []).filter(x => x.kind !== 'queued').map(x => x.title);
+    const ar = m.after_restart || {};
+    return 'Restart ' + m.name + ' now?' +
+      (doing.length ? '\n\nThis ends what it is doing: ' + doing.slice(0, 3).join('; ') + '.' : '\n\nNothing is running on it.') +
+      (ar.signs_in === false ? '\n\nIt does not sign in by itself after a restart: Fletchery and Claude stay away from it until someone signs in at the machine.' :
+        ar.signs_in === true ? '\n\nIt signs in by itself and reports again in a few minutes.' : '') +
+      (ar.guard === false ? '\n\nThe restart guard is not installed there, so a restart that hangs needs the power button.' : '');
+  }
+  function restartRow(m) {
+    const r = m.restart, kids = [];
+    if (r && r.state === 'waiting') {
+      kids.push(el('span', {class: 'chip wait', text: 'Restarts when idle'}),
+        el('span', {class: 'sub'}, ' asked ', ago(r.asked || r.requested), r.by ? ' from ' + r.by : ''));
+      if (desk() && m.key) kids.push(control('Cancel restart', '/api/machines/restart', {name: m.key, cancel: true}, '', 'The restart of ' + m.name + ' was withdrawn.'));
+    } else if (r && (r.state === 'requested' || r.state === 'sent'))
+      kids.push(el('span', {class: 'chip ' + (r.overdue ? 'needs' : 'wait'), text: r.overdue ? 'Restart: not back yet' : r.state === 'sent' ? 'Restarting' : 'Restart requested'}),
+        el('span', {class: 'sub'}, ' asked ', ago(r.requested), r.by ? ' from ' + r.by : ''));
+    else if (r && r.state === 'back' && Date.now() - Date.parse(r.back) < 6 * 3600 * 1000)
+      kids.push(el('span', {class: 'sub'}, 'Restarted ', ago(r.back), ', back after ' + Math.max(1, Math.round((r.took || 0) / 60)) + ' min'));
+    else if (r && r.state === 'expired' && r.age < 6 * 3600)
+      kids.push(el('span', {class: 'chip needs', text: 'Restart was not picked up'}));
+    if (desk() && m.key && m.can_restart && !(r && (r.state === 'waiting' || (r.state === 'requested' || r.state === 'sent') && !r.overdue))) {
+      if (m.busy) kids.push(control('Restart when idle', '/api/machines/restart', {name: m.key, when_idle: true},
+        'Restart ' + m.name + ' as soon as it has finished what it is running?\n\nNothing is stopped. It may pick up one more queued job first.', m.name + ' restarts when it is idle.'));
+      kids.push(control(m.busy ? 'Restart now' : 'Restart', '/api/machines/restart', {name: m.key, force: true}, restartAsk(m), m.name + ' was told to restart.'));
+    }
+    else if (desk() && m.key && !m.can_restart && m.online)
+      kids.push(el('span', {class: 'sub', text: 'Restart from here needs the newer reporter on this machine.'}));
+    return kids.length ? el('div', {class: 'ctl m-restart'}, ...kids) : null;
   }
   let changeByKey = {};
   function machineRow(m) {
@@ -352,21 +530,26 @@
         el('span', {class: 'm-stats', text: bits.join(' · ')})),
       g ? diskRow(g, (m.disks || []).find(x => x.name.replace(/[:\\/]+$/, '').toUpperCase() === (g.drive || '').replace(/[:\\/]+$/, '').toUpperCase())) : null,
       !m.online ? el('p', {class: 'sub'}, m.last_report ? ['Last report ', ago(m.last_report)] : 'No reporter on this machine yet') : null,
-      m.activities && m.activities.length ? el('ul', {class: 'acts'}, (seen => m.activities.map(x => { const c = changeByKey[x.change]; if (c && seen.has(c.key)) return null; if (c) seen.add(c.key); return c ? machineAct(x, c) : actRow(x); }))(new Set())) :
+      m.activities && m.activities.length ? el('ul', {class: 'acts'}, (seen => m.activities.map(x => { const c = changeByKey[x.change]; if (c && seen.has(c.key)) return null; if (c) seen.add(c.key); return actRow(x, c); }))(new Set())) :
         el('p', {class: 'sub', text: m.online ? 'Idle' : ''}),
       tools.length ? el('p', {class: 'sub', text: 'Running: ' + tools.join(', ')}) : null,
-      m.runners && m.runners.length ? el('p', {class: 'sub', text: 'Runners: ' + m.runners.join(', ')}) : null);
+      m.runners && m.runners.length ? el('p', {class: 'sub', text: 'Runners: ' + m.runners.join(', ')}) : null,
+      m.unjam ? el('p', {class: 'why', text: m.unjam}) : null,
+      restartRow(m));
   }
   function runnerRow(r) {
     const j = r.job, stepFor = j && j.step_started ? (Date.now() - Date.parse(j.step_started)) / 60000 : 0;
     const chip = !r.online ? el('span', {class: 'chip needs', text: 'Offline'}) :
       j && j.pr_closed ? el('span', {class: 'chip needs', text: 'Not needed'}) :
-      stepFor > 60 ? el('span', {class: 'chip needs', text: 'Step too long'}) :
+      stepFor > 60 ? el('span', {class: 'chip needs', text: 'Step over 1 h'}) :
       r.busy || j ? el('span', {class: 'chip wait', text: 'Busy'}) : el('span', {class: 'chip run', text: 'Idle'});
     return el('li', null, el('div', {class: 'r-row'},
       el('div', null, el('div', {class: 'title', text: r.name}), el('p', {class: 'sub', text: join(r.machine, (r.labels || []).join(', ')).join(' · ')}),
-        j ? el('p', {class: 'sub'}, a(j.url, '', j.title), ...sep(['', ...join(j.step ? 'step "' + j.step + '"' + (j.step_started ? ' for ' : '') : '',
+        j ? buildDetail(j.progress, j) : null,
+        j && j.progress ? el('p', {class: 'sub'}, a(j.url, '', j.title)) :
+          j ? el('p', {class: 'sub'}, a(j.url, '', j.title), ...sep(['', ...join(j.step ? 'step "' + j.step + '"' + (j.step_started ? ' for ' : '') : '',
           j.step_started ? since(j.step_started) : j.started ? since(j.started) : '')])) : null,
+        j && j.progress ? githubSteps(j) : null,
         j && j.pr_closed ? el('p', {class: 'sub', text: 'Its pull request is closed: nothing needs this run.'}) : null,
         j && j.id && desk() ? el('div', {class: 'ctl'}, control('Cancel run', '/api/actions/cancel', {repo: j.repo, id: j.id}, 'Cancel this GitHub Actions run?')) : null),
       chip));
@@ -376,11 +559,11 @@
     fillEl.style.width = Math.round(100 * Math.min(1, Math.max(0, part))) + '%';
     return el('div', {class: 'bar', 'aria-hidden': 'true'}, fillEl);
   }
-  function control(text, path, body, ask) {
+  function control(text, path, body, ask, done) {
     const b = el('button', {type: 'button', class: 'small', text});
     b.addEventListener('click', async () => {
       b.disabled = true;
-      if (await window.fletcheryAct(path, body, 'Sent to GitHub.', ask)) setTimeout(refresh, 1500);
+      if (await window.fletcheryAct(path, body, done || 'Sent to GitHub.', ask)) setTimeout(refresh, 1500);
       b.disabled = false;
     });
     return b;
@@ -399,12 +582,12 @@
     const ico = going ? ['run', '◐', 'Running'] : waiting ? ['wait', '○', 'Queued'] :
       r.conclusion === 'success' ? ['ok', '✓', 'Passed'] : r.conclusion === 'skipped' || r.conclusion === 'neutral' ? ['wait', '–', 'Skipped'] :
       r.conclusion === 'cancelled' ? ['wait', '⊘', 'Cancelled'] : ['bad', '✕', 'Failed'];
-    const where = join(r.repo.split('/')[1], r.runner, going && r.step ? 'step ' + (r.steps_done + 1) + '/' + r.steps_total + ': ' + r.step : '');
+    const where = join(r.repo.split('/')[1], r.runner, going && r.step && !r.progress ? 'step ' + (r.steps_done + 1) + '/' + r.steps_total + ': ' + r.step : '');
     const when = going ? ['for ', since(r.started)] : waiting ? ['queued ', since(r.created)] : [ago(r.updated)];
     return el('li', null, el('div', {class: 'run-row'}, el('span', {class: 'ico ' + ico[0], role: 'img', 'aria-label': ico[2], text: ico[1]}),
       el('div', null, a(r.url, 'title', r.name + (r.pr ? ' · PR #' + r.pr : '')),
-        el('p', {class: 'sub'}, ...sep(where), where.length ? ' · ' : '', ...when),
-        going && r.steps_total ? bar(r.steps_done / r.steps_total) : null, runControls(r))));
+        buildDetail(r.progress, r), el('p', {class: 'sub'}, ...sep(where), where.length ? ' · ' : '', ...when),
+        r.progress ? githubSteps(r) : going && r.steps_total ? bar(r.steps_done / r.steps_total) : null, runControls(r))));
   }
   function prRow(p) {
     const c = p.checks || {};
@@ -433,15 +616,19 @@
   let picked = new Set();       // the chosen project's repositories
   function repoChips(d) {
     const seen = new Set([...(d.runs || []), ...(d.prs || []), ...(d.issues || [])].map(x => x.repo).filter(Boolean));
-    const projects = (d.projects || []).filter(p => (p.repos || []).some(r => seen.has(r)));
+    for (const [name, count] of Object.entries(d.open_pr_counts || {})) if (count || name === repo) seen.add(name);
+    for (const name of Object.keys(d.pr_count_status?.stale || {})) seen.add(name);
+    if (d.pr_count_status) for (const r of d.repos || []) if (!Object.hasOwn(d.open_pr_counts || {}, r.name)) seen.add(r.name);
+    const projects = (d.projects || []).filter(p => p.name === repo || (p.repos || []).some(r => seen.has(r)));
     const covered = new Set(projects.flatMap(p => p.repos));
     const list = [...projects, ...[...seen].filter(r => !covered.has(r)).sort().map(r => ({name: r.split('/')[1] || r, repos: [r]}))];
     const key = p => p.repos.length > 1 ? p.name : p.repos[0];
     const cur = list.find(p => key(p) === repo);
     if (repo && !cur) repo = '';
     picked = new Set(cur ? cur.repos : []);
+    $('scopeName').textContent = cur ? cur.name : 'All projects';
     const box = $('liveRepos');
-    box.hidden = list.length < 2;
+    box.hidden = !list.length || (list.length === 1 && !repo && !d.pr_count_status?.partial);
     const chip = (value, label) => {
       const b = el('button', {type: 'button', 'aria-pressed': String(repo === value), text: label});
       b.addEventListener('click', () => { repo = value; try { localStorage.setItem('fletchery-live-repo', repo); } catch (e) { /* ignore */ } if (last) draw(last); });
@@ -451,10 +638,21 @@
   }
   const mine = x => !repo || !x.repo || picked.has(x.repo);
   function draw(full) {
+    if (full.github_login) {
+      try {
+        const previous = localStorage.getItem('fletchery-live-login');
+        if (previous && previous !== full.github_login) {
+          repo = '';
+          localStorage.removeItem('fletchery-live-repo');
+        }
+        localStorage.setItem('fletchery-live-login', full.github_login);
+      } catch (e) { /* storage unavailable */ }
+    }
     repoChips(full);
     const d = repo ? {...full, problems: (full.problems || []).filter(mine), blockers: (full.blockers || []).filter(mine), parked: (full.parked || []).filter(mine), runs: (full.runs || []).filter(mine),
                       prs: (full.prs || []).filter(mine), issues: (full.issues || []).filter(mine)} : full;
-    stats(full);
+    const scopedPrs = d.prs || [], pr = prCount(full, scopedPrs);
+    stats(full, pr);
     drawBases(full);
     drawFlow(full);
     drawProblems(d, full);
@@ -481,13 +679,13 @@
     const building = full.building || [];
     $('n-lbuild').textContent = building.length ? '(' + building.length + ')' : '';
     $('liveBuildingCard').classList.toggle('calm', !building.length);
-    fill($('liveBuilding'), building.map(x => actRow({...x, detail: join(x.machine, x.detail).join(' · ')})), 'Nothing is building right now.');
     changeByKey = Object.fromEntries((full.changes || []).map(c => [c.key, c]));
+    fill($('liveBuilding'), building.map(x => actRow(x, changeByKey[x.change])), 'Nothing is building right now.');
     const changes = (full.changes || []).filter(mine);
     $('n-lchg').textContent = changes.length ? '(' + changes.length + ')' : '';
     $('liveChangesCard').classList.toggle('calm', !changes.length);
     fill($('liveChanges'), changes.map(changeRow), 'No open or recently merged changes.');
-    const agents = (full.agents || []).filter(x => !repo || x.repo === repo);
+    const agents = (full.agents || []).filter(x => !repo || picked.has(x.repo));
     $('n-lagents').textContent = agents.length ? '(' + agents.length + ')' : '';
     $('liveAgentsCard').classList.toggle('calm', !agents.length);
     fill($('liveAgents'), agents.map(agentRow), 'No Claude or Codex agent is working right now.');
@@ -500,9 +698,10 @@
     $('n-lrun').textContent = (d.runners || []).length ? '(' + d.runners.length + ')' : '';
     fill($('liveRunners'), (d.runners || []).map(runnerRow), 'No self-hosted runners found.');
     fill($('liveRuns'), (d.runs || []).slice(0, 25).map(runRow), 'No recent Actions runs.', (d.runs || []).length - 25);
-    $('n-lpr').textContent = (d.prs || []).length ? '(' + (repo ? d.prs.length : (full.counts || {}).prs || d.prs.length) + ')' : '';
+    $('n-lpr').textContent = '(' + (pr.total ?? '—') + (pr.partial ? ' · Partial' : '') + ')';
     const c = full.counts || {};
-    fill($('livePrs'), (d.prs || []).map(prRow), 'No open pull requests.', repo ? 0 : (c.prs || 0) - (d.prs || []).length);
+    fill($('livePrs'), scopedPrs.map(prRow), pr.partial || pr.total > 0 ? 'Waiting for pull request details from GitHub.' : 'No open pull requests.',
+      pr.partial || repo ? 0 : pr.total - scopedPrs.length);
     const nIss = repo ? (d.issues || []).length : (full.counts || {}).issues || (d.issues || []).length;
     $('n-liss').textContent = nIss ? '(' + nIss + ')' : '';
     fill($('liveIssues'), (d.issues || []).slice(0, 40).map(issueRow), 'No open issues.', nIss - Math.min(40, (d.issues || []).length));

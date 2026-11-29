@@ -53,6 +53,10 @@ button { font: inherit; color: inherit; }
 }
 .top-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .top h1 { font-size: 20px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#project { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; min-width: 0; }
+#accountPick { font: inherit; color: inherit; background: transparent; border: 0; padding: 3px 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+#accountPick:disabled { text-decoration: none; cursor: default; }
+@media (max-width: 540px) { .top #project { font-size: 16px; } }
 .icon-btn {
   width: 44px; height: 44px; flex: none; display: grid; place-items: center; border: 0; border-radius: 10px;
   background: transparent; color: #EDF2F6; position: relative;
@@ -74,6 +78,9 @@ main { padding: 12px max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-
 .stat span { font-size: 12px; color: var(--muted); }
 .stat.hot { background: var(--blocked-bg); border-color: var(--blocked); }
 .stat.hot b, .stat.hot span { color: var(--blocked); }
+.pr-count-note { font-size: 14px; color: var(--ink); background: var(--hold-bg); border-left: 3px solid var(--hold); border-radius: 4px; padding: 7px 10px; margin-bottom: 10px; overflow-wrap: anywhere; }
+.pr-count-note summary { cursor: pointer; text-decoration: underline; }
+.pr-count-note li { margin-top: 4px; }
 
 .card { background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; padding: 12px 14px; margin-bottom: 10px; }
 .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 700; margin-bottom: 6px; }
@@ -162,15 +169,17 @@ dialog li { margin: 4px 0; }
 .chip.c-machine, .chip.c-cancelled { background: var(--hold-bg); color: var(--hold); }
 .chip.c-flaky { background: var(--queued-bg); color: var(--queued); }
 .prob .prs { margin: 2px 0 0; font-size: 13px; }
-/* Base health: a red base branch, on top of every tab */
+/* Required check results on base branches */
 .base-banner { margin: 0 0 10px; }
-.base-red { background: var(--failed-bg); color: var(--ink); border: 1px solid var(--failed); border-left-width: 5px; border-radius: 10px;
+.base-red, .base-pending { background: var(--failed-bg); color: var(--ink); border: 1px solid var(--failed); border-left-width: 5px; border-radius: 10px;
   padding: 10px 12px; margin-bottom: 8px; }
-.base-red h2 { all: unset; display: block; font-size: 16px; font-weight: 700; color: var(--failed); margin-bottom: 4px; }
-.base-red p { margin: 3px 0 0; font-size: 14px; line-height: 1.4; }
-.base-red p b { font-weight: 600; }
-.base-red a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
-.base-red .sub { color: var(--muted); font-size: 13px; }
+.base-pending { background: var(--soft); border-color: var(--rule); border-left-color: var(--queued); }
+.base-banner h2 { all: unset; display: block; font-size: 16px; font-weight: 700; margin-bottom: 4px; }
+.base-red h2 { color: var(--failed); }
+.base-banner p { margin: 3px 0 0; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.base-banner p b { font-weight: 600; }
+.base-banner a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.base-banner .sub { color: var(--muted); font-size: 13px; }
 /* Flow: is work moving? A verdict, a few numbers and 24 hourly bars of merges */
 .flow { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
 .flow .verdict { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 0 0 8px; font-size: 14px; }
@@ -346,6 +355,12 @@ body.desktop .fresh { margin-top: -4px; }
 .basis { font-size: 12.5px; color: var(--muted); margin-top: 5px; overflow-wrap: anywhere; }
 .acts li.mact { display: block; padding: 6px 0 10px; }
 .mact .say { font-size: 16px; margin: 2px 0 4px; overflow-wrap: anywhere; }
+.task-title { color: var(--ink); font-weight: 700; font-size: 16px; line-height: 1.35; overflow-wrap: anywhere; }
+.upload-count { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.upload-progress progress { display: block; width: 100%; height: 8px; accent-color: var(--running); margin: 3px 0 5px; }
+.upload-eta { font-size: 14px; font-weight: 600; }
+.mact .task-context { margin-top: 5px; }
+.workflow-steps { font-size: 12px; }
 .parts .seg { display: flex; gap: 3px; margin: 6px 0 3px; }
 .parts .seg span { flex: 1; height: 8px; border-radius: 4px; background: var(--soft); border: 1px solid var(--rule); overflow: hidden; }
 .parts .seg span.done { background: var(--accent); border-color: var(--accent); }
@@ -378,3 +393,4 @@ body.arranging .col:empty { min-height: 120px; margin-bottom: 10px; border: 2px 
 .layout-cols { display: inline-flex; gap: 4px; margin-left: 4px; }
 .layout-cols button[aria-pressed="true"] { background: var(--accent); color: var(--paper); border-color: var(--accent); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+body:not(.desktop) .desk-only { display: none; }

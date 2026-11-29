@@ -11,6 +11,21 @@ each one is on, your self-hosted runners, pull requests and their checks, issues
 doing right now. It flags anything that stopped moving, and it starts, tracks and publishes your game builds. The same
 page opens in a desktop window on the PC and as an app on your phone (over Tailscale, never the public internet).
 
+The header shows your GitHub sign-in and selected project. Click the sign-in to switch the account Fletchery uses.
+The open PR total follows the project selection. If GitHub times out, Live marks the total as partial and keeps
+the last confirmed count for each affected repository. Building now shows each running check's current GitHub step,
+elapsed time and completed steps, including checks that started before the most recent workflow runs.
+Flow shows how long PR compile jobs waited for a runner, including the oldest still queued, alongside the all-jobs figure.
+If a later GitHub request times out, the dashboard keeps the runs and job steps it already received.
+A job that could not be refreshed keeps its last known step for the same attempt. A rerun starts with its own steps.
+During Build and test it also shows the phase reported by the machine and a rough time left based on
+finished jobs that ran at least this long. Earlier runs of the same PR take precedence.
+The live check card leads with what the machine is doing. Between phase reports, the latest observed tool
+activity and its timestamp stay visible for the current reservation.
+During a Git LFS upload, the card shows how many files have uploaded and estimates the time left in the upload from recent batches.
+When a PR waits for a machine reservation, the card names the holder, shows the PR's place in the machine's queue
+and estimates when it can start from earlier holds or comparable workflow timings when available.
+
 ![Fletchery on the desktop: the Live tab with Building now, Stuck or blocked, machines, runners, Actions runs, pull requests and issues (demo data)](docs/images/fletchery/desktop-live.png)
 
 <sub>Every screenshot here is the real page showing made-up data. See [where the pictures come from](#where-the-pictures-come-from).</sub>
@@ -40,7 +55,8 @@ could take it is idle or none is online (waiting behind busy runners is a queue,
 check or job over 3 hours, an offline runner, a run that keeps going after its pull request closed, a failed PR check
 (the newest run of each check on the commit), a machine low on disk, and an issue or PR labelled `blocked`,
 `needs-you`/`needs-alex` or `waiting-on…`. A check that was cancelled, or ended "No result" because its machine stayed
-busy, shows as **Needs re-run** on its pull request, with a re-run button, and is not counted. A drive that has been
+busy, shows as **Needs re-run** on its pull request, with a re-run button, and is not counted. When a rerun passes on
+the same commit, the next successful refresh clears that check's failure from **Stuck or blocked**. A drive that has been
 filling for the last hour or two shows when it will be full ("full in ~2.5 h"), and is flagged six hours ahead.
 
 **Alerts, not alarms.** Each row in **Stuck or blocked** says whether it reached the phone. A rule per kind decides
@@ -53,6 +69,10 @@ or 24 hours from its row: it stays listed, the phone is not told. Nothing merged
 alert too. Alerts and snoozes survive a restart.
 
 <p><img src="docs/images/fletchery/portal-alerts.png" width="300" alt="Stuck or blocked on the phone: rows marked Alerted with snooze buttons, Snoozed until a time, and Not alerted yet with the minutes left, and the alerts cleared recently"></p>
+
+**Branch health.** A protected branch turns green once every required check passes on its current commit. While a
+result is missing, running or skipped, the banner names the check still awaiting a pass. A confirmed required failure
+appears in red immediately. Fletchery reads both check runs and commit statuses and ignores the retired Buildlane runner's reports.
 
 **Cheap to run.** GitHub is read with ETags, so "nothing changed" costs nothing against GitHub's limit and no Actions
 minutes. It reads every 15 s while anything runs and every 90 s when idle, and slows down by itself when the hourly
@@ -86,6 +106,37 @@ The window and the phone have the same controls. Anything that stops work asks f
 | Close the window but keep it running | Close it. Fletchery stays in the tray; right-click the tray icon to quit |
 
 `workers.portal.controls: false` in the profile makes the phone read-only; the window always has the controls.
+
+## Claude merge helper
+
+The **Claude merge helper** card (Live tab) keeps pull requests landable. Every 10 minutes it looks at the open PRs into
+the base branch. A PR that conflicts with the base gets the base merged in, and Claude resolves the conflicted files.
+With "Also fix failed checks" on, a PR whose newest commit failed any check (Compile and test as well as Cheap checks) gets the
+smallest fix. A failure reported as a legacy commit status counts too: the PR check uses those for the generated-content
+commits it pushes with its own token, which start no workflow run. Fletchery checks the result, commits it and pushes
+the PR's branch with a normal push (never forced), and
+comments on the PR once. It never approves, re-runs or skips a check. It does merge: every open, non-draft PR into
+the base gets auto-merge turned on (or is merged at once when its checks are already green), so the required checks
+decide when it lands. Label a PR `do-not-merge` to keep it out.
+One PR at a time, one try per commit, Claude running at below-normal priority with file tools and read-only git.
+A try that breaks on the PC itself (git, disk or network) does not count: it is tried again after 30 minutes, and
+only after the third break does the PR get a comment saying it needs a person.
+It takes every repository Live watches, not only the profile's: the profile's repository into its `baseBranch`,
+any other into its GitHub default branch (`workers.mergeHelper.projects` can name another, or turn auto-merge or fixes
+off for one repository; `exclude` leaves a repository out). Each repository's own required checks decide. Where a
+repository's *Allow auto-merge* setting is off, its PRs are merged directly once GitHub calls them clean.
+
+**Who pays** (switch any time on the card):
+- **API key (credit)**: the Anthropic API. Paste the key once into the card's *API key* box in the Fletchery window on
+  the PC (never on the phone). It is saved in Windows Credential Manager as `Fletchery:anthropic-api-key` and given only
+  to the `claude` process of each run. Or from a console: `cmdkey /generic:Fletchery:anthropic-api-key /user:anthropic
+  /pass:<key>`. Limits: `perRunUsd` per run, `dailyUsd` a day, `budgetUsd` in all; after `budgetUntil` it moves to the
+  subscription by itself.
+- **Claude subscription**: the Claude Code sign-in on this PC. Any `ANTHROPIC_*` key is removed from the run.
+
+The card shows what the API credit has spent, today and in all, what is left, and every run with its cost. **Test the
+backend** makes a one-line call to prove the key or sign-in works. Settings: `workers.mergeHelper` (see
+`fletchery/mergehelp.py`); add the `no-claude` label to a PR to keep the helper off it.
 
 ## Read API
 
@@ -214,6 +265,7 @@ machines run the same pass from `node_worker.py` ([MACHINES.md](docs/MACHINES.md
   host names in `hosts`, and same-origin checks on every button. Folder paths on the PC are removed from what it shows.
 - **Machines run recipes, not commands.** A build machine has its own list of what it agrees to run and its own
   read-only deploy key. Fletchery holds no machine's key, only its hash.
+  Machine reports use the portal's 8 KiB request limit and 30-second inactivity timeout.
 - **No hidden credentials.** Fletchery uses your `gh` sign-in. No token is kept in a profile, the repository or the
   log.
 - **No windows.** Everything Fletchery starts runs hidden and below normal priority, so a game or a build always wins.

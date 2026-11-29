@@ -63,14 +63,64 @@ class BaseHealthTest(unittest.TestCase):
         self.assertTrue(h["required"])
         self.assertEqual(self.health(required=["Cheap checks"])["state"], "green")
 
+    def test_all_required_pass_on_the_exact_tip(self):
+        required = ["Cheap checks", "Compile and test"]
+        tip = "r3"
+        cheap = dict(check(required[0], "success", 5), head_sha=tip)
+        foreign_compile = dict(check(required[1], "success", 4), head_sha="r2")
+        def verdict(checks):
+            return self.health(tip_sha=tip, tip_checks=checks, required=required)
+        self.assertEqual(verdict([cheap, foreign_compile])["waiting"], [required[1]])
+        for conclusion in ("skipped", "neutral", "cancelled", "stale", None):
+            with self.subTest(conclusion=conclusion):
+                compile_check = dict(check(required[1], conclusion, 3), status="completed" if conclusion else "in_progress")
+                h = verdict([cheap, compile_check])
+                self.assertEqual((h["sha"], h["state"], h["waiting"]), (tip, "checking", [required[1]]))
+                self.assertNotIn("first_bad", h)
+        self.assertEqual(verdict([cheap, check(required[1], "success", 1)])["state"], "green")
+        self.assertEqual(verdict([])["waiting"], required)
+        self.assertIsNone(self.health(tip_sha=tip, tip_checks=[]))
+
+    def test_current_attempt_ignores_old_failures_on_same_commit(self):
+        h = self.health(tip_sha="r2", tip_checks=[check("Cheap checks", "success", 1)],
+                        required=["Cheap checks", "Compile and test"])
+        self.assertEqual((h["state"], h["waiting"]), ("checking", ["Compile and test"]))
+        self.assertNotIn("failing", h)
+
+    def test_unprotected_terminal_checks_without_a_verdict_leave_no_notice(self):
+        done = [check("Build", "cancelled", 6), check("Lint", "skipped", 4), check("Other", None, 2)]
+        self.assertIsNone(self.health(tip_sha="r2", tip_checks=done))
+        h = self.health(tip_sha="r2", tip_checks=done + [{"name": "Test", "status": "in_progress"}])
+        self.assertEqual((h["state"], h["required"], h["waiting"]), ("checking", False, ["Test"]))
+
+    def test_current_failure_and_unfinished_required_check_keep_first_bad_merge(self):
+        self.s.base_checks(REPO, BASE, "g1", [check("Compile and test", "success", 1)])  # old commit reran after r2
+        h = self.health(tip_sha="r2", tip_checks=[check("Compile and test", "failure", 6)],
+                        required=["Compile and test", "Cheap checks"])
+        self.assertEqual((h["state"], h["first_bad"], h["last_green"], h["since"]), ("red", "r1", "g1", at(240)))
+        self.assertEqual(h["waiting"], ["Cheap checks"])
+        self.assertEqual([p["number"] for p in h["suspects"] if p["first_bad"]], [2])
+
+    def test_old_unverified_check_cannot_extend_a_pinned_app_incident(self):
+        pins = {"Compile and test": {42}}
+        live = [check("Compile and test", "failure", 2)]
+        h = self.health(tip_sha="r2", tip_checks=live, required=list(pins), required_sources=pins)
+        self.assertEqual(h["first_bad"], "r2")
+        self.s.base_checks(REPO, BASE, "r1", [check("Compile and test", "failure", 240)], required_sources=pins)
+        h = self.health(tip_sha="r2", tip_checks=live, required=list(pins), required_sources=pins)
+        self.assertEqual((h["first_bad"], h["since"]), ("r1", at(240)))
+
     def test_fix_in_line_held_red_and_issue(self):
-        issues = [{"number": 50, "title": "Test-Staging is red", "url": "u", "labels": ["tip-red"]}]
+        issues = [{"number": 50, "title": "Test-Staging is red", "url": "u", "labels": ["tip-red"]},
+                  {"number": 51, "title": "main is red", "labels": ["tip-red"]},
+                  {"number": 52, "title": "archive/Test-Staging is red", "labels": ["tip-red"]}]
         prs = [pr(10, labels=["tip-fix"], checks="running", failed=()), pr(11, body="Fixes #50", checks="queued", failed=()),
-               pr(12), pr(13, failed=("Something else",)), pr(14, draft=True), pr(15, base="main")]
+               pr(12), pr(13, failed=("Something else",)), pr(14, draft=True), pr(15, base="main"),
+               pr(16, body="Fixes #51", checks="queued", failed=())]
         h = self.health(prs=prs, issues=issues)
         self.assertEqual([f["number"] for f in h["fixes"]], [10, 11])
         self.assertEqual(h["held"], 1)
-        self.assertEqual(h["issues"][0]["number"], 50)
+        self.assertEqual([i["number"] for i in h["issues"]], [50])
 
     def test_rerun_turns_green(self):
         self.s.base_checks(REPO, BASE, "r2", [check("Compile and test", "success", 10), check("Lint docs", "success", 9)])
@@ -98,12 +148,24 @@ class BaseHealthTest(unittest.TestCase):
 
 class HelpersTest(unittest.TestCase):
     def test_test_names(self):
-        notes = [{"annotation_level": "failure", "title": "LifeShare.Town.Fishing", "message": "x"},
+        notes = [{"annotation_level": "warning", "message": "Node.js 20 is deprecated."},
+                 {"annotation_level": "warning", "message": "No files were found with the provided path: result.json"},
+                 {"annotation_level": "failure", "title": "LifeShare.Town.Fishing", "message": "x"},
                  {"annotation_level": "failure", "title": "", "message": "RouteScale pedestrian 5.0 ms\nmore"},
                  {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 1."},
                  {"annotation_level": "notice", "title": "fyi"},
                  {"annotation_level": "failure", "title": "LifeShare.Town.Fishing"}]
         self.assertEqual(rules.test_names(notes), ["LifeShare.Town.Fishing", "RouteScale pedestrian 5.0 ms"])
+
+    def test_named_gates_hide_a_self_tests_deliberate_errors(self):
+        """2026-11-20: Test-Staging's banner listed TestPushWithLfs.ps1's fake LFS errors (a passing self-test) as failures."""
+        notes = [{"annotation_level": "failure", "message": 'Gate failed: "C:\\Python315\\python.exe" Tools/TownCrosswalks.py --check'},
+                 {"annotation_level": "failure", "message": "LFS upload failed at file 0 of 170. Nothing was pushed to feature/lfs-fixture."},
+                 {"annotation_level": "failure", "message": "Could not enumerate LFS objects. Nothing was pushed."},
+                 {"annotation_level": "failure", "message": "Gate failed: python Tools/TownPlan/v6_households.py --check"}]
+        self.assertEqual(rules.test_names(notes), ["Gate failed: Tools/TownCrosswalks.py --check",
+                                                   "Gate failed: python Tools/TownPlan/v6_households.py --check"])
+        self.assertEqual(rules.test_names(notes[1:3]), [notes[1]["message"], notes[2]["message"]])
 
     def test_required_checks(self):
         branch_rules = [{"type": "deletion"}, {"type": "required_status_checks", "parameters": {
@@ -111,6 +173,13 @@ class HelpersTest(unittest.TestCase):
         prot = {"contexts": ["PR check / Cheap checks", "legacy"], "checks": [{"context": "legacy"}]}
         self.assertEqual(rules.required_checks(branch_rules, prot), ["PR check / Cheap checks", "PR check / Compile and test", "legacy"])
         self.assertEqual(rules.required_checks(None, None), [])
+
+    def test_required_context_producers_combine_classic_and_ruleset_pins(self):
+        contexts = [{"context": "compile", "integration_id": 77}, {"context": "test", "integration_id": -1}]
+        branch_rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": contexts}}]
+        protection = {"contexts": ["compile", "lint"], "checks": [{"context": "compile", "app_id": 88},
+                                                                  {"context": "lint", "app_id": 33}]}
+        self.assertEqual(rules.required_sources(branch_rules, protection), {"compile": {77, 88}, "test": {None}, "lint": {33}})
 
 
 class CausesTest(unittest.TestCase):
@@ -130,6 +199,14 @@ class CausesTest(unittest.TestCase):
         self.assertEqual(rules.classify(c(), tests=["LifeShare.Folk.Hair"], base_failing=base), "own")   # a different test
         self.assertEqual(rules.classify(c(), retried_ok=True), "flaky")
         self.assertEqual(rules.classify(c()), "own")
+
+    def test_a_pr_conflict_is_not_a_machine_failure_even_with_no_result(self):
+        c = lambda **k: {"name": "PR check / Compile and test", "conclusion": "failure", **k}
+        words = "No result: PR no longer merges cleanly into Test-Staging (6489a7f840). Nothing was built: merge Te"
+        self.assertEqual(rules.classify(c(no_result=True), text=words), "own")
+        self.assertEqual(rules.classify(c(no_result=True, why=words)), "own")
+        self.assertEqual(rules.classify(c(), text=words), "own")
+        self.assertEqual(rules.classify(c(no_result=True), text="No result: the machine stayed busy"), "machine")
 
     def test_problems_group_and_summary(self):
         f = lambda n, cause, tests=(), runner="", check="Compile and test": {

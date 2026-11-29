@@ -12,6 +12,13 @@ read-only, set `"controls": false` in `workers.portal`.
 <p><img src="images/fletchery/portal-live.png" width="260" alt="The phone portal's Live tab (demo data)">
   <img src="images/fletchery/portal-live-dark.png" width="260" alt="The same in dark mode"></p>
 
+The heading shows the backend’s GitHub sign-in, Fletchery, and the project selected on this screen. Choose **All projects** to return to the combined view. On a screen with controls, select the login to choose another account already signed into GitHub CLI on the backend PC. Confirming the switch reopens the supervised Fletchery backend under that login for every screen, including GitHub reads, Actions controls, and release publishing. Other applications keep their own sign-in. The backend saves the login name and reads its credential from GitHub CLI. Each additional account has a separate Live history. Build scheduling and machines still belong to the same project profile.
+
+A branch awaiting a required check has a quiet banner with the outstanding check names and a link to the commit.
+If a required check fails, its red banner can also list other checks that still need to pass.
+
+<img src="images/fletchery/portal-base-checking.png" width="390" alt="Branch health banners showing a failed check and a branch awaiting required checks">
+
 ## How it is kept safe
 
 - **Private network only.** The portal listens on `127.0.0.1` on the PC. [Tailscale Serve](https://tailscale.com/kb/1312/serve)
@@ -104,6 +111,8 @@ phone and make a new key.
 | The bell says to add it to the Home Screen | Notifications on iPhone only work from the Home Screen app, not from a Safari tab |
 | "Connecting… Showing what it said …" | Normal for a few seconds after opening: the page opens from the copy saved on the phone, with the last status it had, while Tailscale connects |
 | Fletchery's log says `portal: not started` | The line says why: a bad `portal` block, or port 8772 is in use (choose another `port`) |
+| The log says `live: direct HTTPS failed ([SSL: CERTIFICATE_VERIFY_FAILED] …)` | The Live tab reads GitHub through `gh` instead, and tries direct HTTPS again every hour. Direct calls check certificates through Windows when the Python package `truststore` is installed (`python -m pip install --user truststore`), and otherwise with `certifi`. Without `truststore`, a root that Windows has not downloaded yet (GitHub's Sectigo E46 root, for example) fails |
+| The log says `live: direct HTTPS failed (… timed out)` or `(… Remote end closed connection …)` | Three requests in a row timed out or lost their connection twice each, so the Live tab treats direct HTTPS as blocked and uses `gh` until the hourly retry. A single slow answer or dropped connection doesn't do this: it is tried again after 2 s, and if that fails the same way, only that one request goes through `gh` |
 
 ## The Live tab
 
@@ -164,6 +173,27 @@ machine, no admin:
 pythonw <Fletchery>\fletchery\reporter.py install --config <path to reporter.json>
 ```
 
+A build script can report the phase inside the GitHub **Build and test** step using the same activity folder.
+Write a record with `kind` set to `pr-phase`, `title` set to `owner/repository@run_id/attempt`, a short
+human-readable `detail`, and the phase's UTC start time in `since`. Refresh the file while the phase is active
+and remove it at exit. The dashboard matches it to the current machine, run, attempt and step start time.
+For a check that predates phase reporting, the Gaming PC can identify the latest tool output in the reserved
+checkout. Its timestamp remains visible during quiet periods so you can see how recently the job produced evidence.
+The GitHub step count describes the outer workflow. Several imports, builds and tests can happen within one step.
+
+On **Live → Flow**, the **PR Compile and test** row gives each repository's build queue separately. Median and
+90th percentile use observed PR check job attempts that started within the last 24 hours, received a runner and
+finished with success or failure. Each wait runs from the compile job's creation to its start. A retry has its own
+job ID and wait. The sample count shows how many attempts supplied both timestamps. **Waiting now** counts queued
+compile jobs on current PR run attempts. **Oldest wait** uses the earliest of their creation times. An unavailable
+or stale GitHub queue read shows **Unavailable**. This row also appears in **All projects**.
+
+For Git LFS uploads that report completed batches, the card shows the uploaded and total file counts.
+Its upload estimate uses the rate of recent completed batches. During a quiet period the last count stays visible
+with its observation time, and the estimate expires.
+If the runner is installed outside the usual folders beside the machine's reservation directory, set
+`runnerRoots` in the reporter configuration to a list of local runner installation paths containing `_diag/pages`.
+
 **Disk space.** When a disk guard writes `<lease folder>\disk.json` (LifeShare's `Tools/CI/DiskGuard.ps1`, every 10
 minutes: `drive`, `freeGB`, `totalGB`, `state` ok/low/full, `warnGB`, `runnerStopped`, `holders`), the reporter (version
 2) sends it too. The Machines card then shows that drive's free/total space, a warning under `warnGB` (50 GB by default),
@@ -175,6 +205,11 @@ rewritten for an hour is ignored. Without one, every drive's free space comes fr
 It adds a Task Scheduler entry that starts it every 5 minutes if it is not already running, so it comes back by
 itself after a crash or reboot. `reporter.py once --config ...` prints one report without sending it. Builds that
 Fletchery itself runs show under **Building now** without a reporter.
+
+When the open PR total is **Partial**, the note below it names the affected repositories and shows when GitHub
+last confirmed their counts. A repository with no confirmed count contributes nothing to the displayed sum.
+If the selected scope has no known counts, the tile shows a dash. After a backend restart, saved counts become
+available once GitHub confirms which repositories the current sign-in can see.
 
 ## For developers
 
