@@ -6,13 +6,14 @@ from a real project, machine, address or account.
 
 | File | What |
 |---|---|
-| `desktop-live.png`, `desktop-builds.png`, `desktop-activity.png` | The desktop window's three tabs at 1400 px |
-| `portal-live.png`, `portal-builds.png`, `portal-activity.png` | The phone app's three tabs at iPhone size |
-| `portal-queue.png` | The phone app's Queue tab |
+| `desktop-live.png`, `desktop-queue.png`, `desktop-builds.png`, `desktop-activity.png` | The four desktop tabs at 1400 CSS pixels |
+| `portal-live.png`, `portal-queue.png`, `portal-builds.png`, `portal-activity.png` | The four phone tabs at iPhone size |
 | `portal-live-dark.png` | The phone app's Live tab in dark mode |
+| `portal-alerts.png`, `portal-base-checking.png` | Live alerts and a base branch awaiting checks on the phone |
 | `icon.png` | The app icon |
 
 To refresh them: `FLETCHERY_PORTAL_SHOTS=<folder> FLETCHERY_BROWSER=<Chromium> node ui/test-portal.cjs`, then copy the
 files above from that folder. Marketing banners built from them are in
 [marketing/fletchery](../../marketing/fletchery/README.md). `logo.png` and `social-preview.png` in this folder are the
-repository's logo and GitHub social preview.
+Fletchery app logo and GitHub social preview artwork. `stonefletcher-mark.png` is the studio mark from
+[Stonefletcher Productions](https://stonefletcher.com/).

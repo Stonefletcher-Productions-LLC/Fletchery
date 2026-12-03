@@ -6,6 +6,12 @@
 
 <p align="center"><strong>One live view of all your development, on your PC and your phone.</strong></p>
 
+<p align="center">
+  <a href="https://github.com/Stonefletcher-Productions-LLC/Fletchery/releases/latest">Download for Windows</a> ·
+  <a href="https://stonefletcher.com/ai#fletchery">Fletchery at Stonefletcher Productions</a> ·
+  <a href="https://github.com/Stonefletcher-Productions-LLC/Fletchery/issues">Report an issue</a>
+</p>
+
 Fletchery is a small Windows app that watches everything your projects have moving: GitHub Actions runs and the step
 each one is on, your self-hosted runners, pull requests and their checks, issues, and what every build machine is
 doing right now. It flags anything that stopped moving, and it starts, tracks and publishes your game builds. The same
@@ -85,8 +91,8 @@ limit runs low. Runners are listed for each organisation and each repository, so
 list GitHub refuses (no `admin:org` scope) is asked again hourly, and those runners still show through their jobs.
 
 <p>
+  <img src="docs/images/fletchery/desktop-queue.png" width="49%" alt="The Queue tab on the desktop showing runner pools and build waits">
   <img src="docs/images/fletchery/desktop-builds.png" width="49%" alt="The Builds tab on the desktop: running and coming up, start a build, finished builds and build machines">
-  <img src="docs/images/fletchery/desktop-activity.png" width="49%" alt="The Activity tab on the desktop: health with Check GitHub now and Restart Fletchery, then the activity log">
 </p>
 
 **Remembers.** What happened (merges, finished runs, job waits) is kept 90 days in `fletchery.db` in the state
@@ -325,5 +331,9 @@ real project, machine, address or account.
 
 ---
 
-Made by Stonefletcher Productions LLC. Fletchery grew out of BuildLane: the GitHub address still works under the old
-name.
+<p><img src="docs/images/stonefletcher-mark.png" width="40" alt=""> <strong>Stonefletcher Productions LLC</strong></p>
+
+[Studio website](https://stonefletcher.com/) · [GitHub projects](https://github.com/Stonefletcher-Productions-LLC) ·
+[Social Studio](https://socialstudio.tools/) · [itch.io store](https://stonefletcher-productions.itch.io/)
+
+Fletchery grew out of BuildLane. The old GitHub address redirects to this repository.
