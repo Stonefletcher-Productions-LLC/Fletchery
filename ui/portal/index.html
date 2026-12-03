@@ -38,6 +38,7 @@
 <nav class="tabs" aria-label="Sections">
   <button type="button" id="tab-live" data-tab="live" aria-current="page"><span class="glyph" aria-hidden="true">◉</span>Live<span class="badge" id="b-live" hidden></span></button>
   <button type="button" id="tab-queue" data-tab="queue"><span class="glyph" aria-hidden="true">☰</span>Queue<span class="badge" id="b-queue" hidden></span></button>
+  <button type="button" id="tab-issues" data-tab="issues"><span class="glyph" aria-hidden="true">⊙</span>Issues</button>
   <button type="button" id="tab-builds" data-tab="builds"><span class="glyph" aria-hidden="true">▣</span>Builds<span class="badge" id="b-builds" hidden></span></button>
   <button type="button" id="tab-activity" data-tab="activity"><span class="glyph" aria-hidden="true">◷</span>Activity<span class="badge" id="b-activity" hidden></span></button>
 </nav>
@@ -78,12 +79,11 @@
       <ul class="rows" id="mergeRuns"></ul>
     </section>
     <section class="card" id="liveBlockersCard" aria-labelledby="h-lblock"><h2 id="h-lblock">Stuck or blocked <span class="count" id="n-lblock"></span></h2><ul class="rows" id="liveBlockers"></ul><p class="sub" id="liveCleared" hidden></p><p class="sub" id="liveParked" hidden></p></section>
-    <section class="card" id="liveProblemsCard" aria-labelledby="h-lprob"><h2 id="h-lprob">Why PRs are red <span class="count" id="n-lprob"></span></h2><p class="sub lead" id="liveCauses"></p><ul class="rows" id="liveProblems"></ul></section>
     <section class="card" id="liveMachinesCard" aria-labelledby="h-lmach"><h2 id="h-lmach">Machines</h2><ul class="rows" id="liveMachines"></ul></section>
+    <section class="card" id="liveProblemsCard" aria-labelledby="h-lprob"><h2 id="h-lprob">Why PRs are red <span class="count" id="n-lprob"></span></h2><p class="sub lead" id="liveCauses"></p><ul class="rows" id="liveProblems"></ul></section>
     <section class="card" id="liveRunnersCard" aria-labelledby="h-lrun"><h2 id="h-lrun">Runners <span class="count" id="n-lrun"></span></h2><p class="sub" id="liveRunnerNote" hidden></p><ul class="rows" id="liveRunners"></ul></section>
     <section class="card" id="liveRunsCard" aria-labelledby="h-lact"><h2 id="h-lact">GitHub Actions</h2><ul class="rows" id="liveRuns"></ul></section>
     <section class="card" id="livePrsCard" aria-labelledby="h-lpr"><h2 id="h-lpr">Open pull requests <span class="count" id="n-lpr"></span></h2><ul class="rows" id="livePrs"></ul></section>
-    <section class="card" id="liveIssuesCard" aria-labelledby="h-liss"><h2 id="h-liss">Tasks and issues <span class="count" id="n-liss"></span></h2><ul class="rows" id="liveIssues"></ul></section>
     <p class="fine" id="liveFoot"></p>
   </section>
 
@@ -93,6 +93,24 @@
       <div id="queuePools"></div></section>
     <section class="card" id="queueHoldsCard" aria-labelledby="h-qhold"><h2 id="h-qhold">Waiting for a machine's hold <span class="count" id="n-qhold"></span></h2><ul class="rows acts" id="queueHolds"></ul></section>
     <section class="card" id="queueCancelledCard" aria-labelledby="h-qcan"><h2 id="h-qcan">Cancelled today <span class="count" id="n-qcan"></span></h2><ul class="rows" id="queueCancelled"></ul></section>
+  </section>
+
+  <section class="view" id="view-issues" aria-labelledby="tab-issues" hidden>
+    <section class="card" aria-labelledby="issues-heading">
+      <h2 id="issues-heading">GitHub issues</h2>
+      <form id="issueFilters" class="form issue-filters" role="search">
+        <label>Search issues <input id="issueQuery" type="search" maxlength="160" placeholder="Title, number, label, or assignee"></label>
+        <label>Repository <select id="issueRepo"><option value="">All repositories</option></select></label>
+        <label>Status <select id="issueState"><option value="open">Open</option><option value="closed">Closed</option><option value="all">All</option></select></label>
+      </form>
+      <p class="sub" id="issueStatus" role="status" aria-live="polite">Loading issues…</p>
+    </section>
+    <div id="issueGroups"></div>
+    <div class="toolbar" id="issuePagination" hidden>
+      <button type="button" class="small" id="issuePrev">Previous</button>
+      <span class="sub" id="issuePage"></span>
+      <button type="button" class="small" id="issueNext">Next</button>
+    </div>
   </section>
 
   <section class="view" id="view-builds" aria-labelledby="tab-builds" hidden>

@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 import nowindow
 
@@ -45,14 +46,13 @@ class YieldTests(unittest.TestCase):
 
     def test_node_stats_show_paused_while_a_listed_game_runs(self):
         import node_worker
-        me = os.path.basename(sys.executable)
-        st = node_worker.stats({"yieldTo": [me], "workRoot": "."})
-        if not nowindow.running_names():
-            self.skipTest("process list unavailable here")
+        cfg = {"heavyLeaseFile": "", "workRoot": "."}
+        with patch("node_worker.yield_holder", side_effect=["Wow.exe", ""]):
+            st = node_worker.stats({**cfg, "yieldTo": ["Wow.exe"]})
+            self.assertNotIn("yield", node_worker.stats({**cfg, "yieldTo": ["no-such-game.exe"]}))
         self.assertTrue(st["paused"])
         self.assertTrue(st["pause_file"])      # counted like a person's pause: the coordinator never sees it free
-        self.assertEqual(st["yield"], me)
-        self.assertNotIn("yield", node_worker.stats({"yieldTo": ["no-such-game.exe"], "workRoot": "."}))
+        self.assertEqual(st["yield"], "Wow.exe")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-// Fletchery Live tab: reads /api/live (devwatch.py) and draws every machine, runner, Actions run, PR and issue.
+// Fletchery Live and Queue read /api/live. The Issues tab reads its own catalog only while open.
 // Read-only. It asks every 5 s while the tab is open (30 s otherwise, for the badge), and says loudly when what it shows
 // is old, so a quiet screen never means "nothing is happening" when it really means "the feed stopped".
 (function () {
@@ -27,7 +27,7 @@
   const web = url => typeof url === 'string' && url.startsWith('https://') ? url : '';
   const a = (url, cls, ...kids) => web(url) ? el('a', {class: cls, href: url, target: '_blank', rel: 'noopener noreferrer'}, ...kids) : el('span', {class: cls}, ...kids);
   // How many rows each list shows before "Show N more" (kit.js).
-  const CAP = {queueCancelled: 6, queueHolds: 6, liveProblems: 5, liveBuilding: 6, liveChanges: 5, liveAgents: 6, liveBlockers: 4, liveMachines: 4, liveRunners: 6, liveRuns: 5, livePrs: 6, liveIssues: 6};
+  const CAP = {queueCancelled: 6, queueHolds: 6, liveProblems: 5, liveBuilding: 6, liveChanges: 5, liveAgents: 6, liveBlockers: 4, liveMachines: 4, liveRunners: 6, liveRuns: 5, livePrs: 6};
   function fill(node, rows, empty, more) {
     const extra = more > 0 ? [el('li', {class: 'empty', text: '… and ' + more + ' more on GitHub'})] : [];
     node.replaceChildren(...(rows.length ? rows.concat(extra) : [el('li', {class: 'empty', text: empty})]));
@@ -606,11 +606,90 @@
         control('Re-run ' + x.name, '/api/actions/rerun-job', {repo: p.repo, id: x.job}))) : null);
   }
   function issueRow(i) {
-    return el('li', null, a(i.url, 'title', el('span', {class: 'num', text: '#' + i.number}), i.title),
-      i.blocked ? el('span', {class: 'chip needs', text: 'Blocked'}) : null,
-      ...(i.labels || []).slice(0, 4).map(l => el('span', {class: 'chip', text: l})),
-      el('p', {class: 'sub'}, ...sep(join(i.repo.split('/')[1], ['updated ', ago(i.updated)]))));
+    return el('li', null, a(i.url, 'title issue-title', el('span', {class: 'num', text: '#' + i.number}), ' ', i.title),
+      el('span', {class: 'chip', text: i.state === 'closed' ? 'Closed' : 'Open'}),
+      ...i.labels.map(l => el('span', {class: 'chip', text: l})),
+      el('p', {class: 'sub'}, ...sep(join(i.assignees.length ? i.assignees.map(n => '@' + n).join(', ') : '',
+        i.updated ? ['Updated ', ago(i.updated)] : ''))));
   }
+
+  let issuePage = 1, issueTimer = 0, issueRequest, drawnIssues = '';
+  function showIssues(data) {
+    const select = $('issueRepo'), selected = select.value;
+    select.replaceChildren(new Option('All repositories', ''),
+      ...data.repositories.map(name => new Option(name, name)),
+      ...(selected && !data.repositories.includes(selected) ? [new Option(selected, selected)] : []));
+    select.value = selected;
+    const partial = [...data.failed_sources, ...data.failed_repos];
+    const info = [];
+    if (data.loading) info.push(data.pending ? 'Syncing ' + data.pending + ' repositories…' : 'Syncing with GitHub…');
+    if (partial.length) {
+      info.push('Could not refresh ' + partial.slice(0, 3).join(', ') +
+        (partial.length > 3 ? ' and ' + (partial.length - 3) + ' more' : '') + '. Results are partial.');
+    }
+    if (data.total || !data.loading) info.push(data.total.toLocaleString() + ' matching ' + (data.total === 1 ? 'issue' : 'issues'));
+    $('issueStatus').textContent = info.join(' · ');
+    $('issueGroups').replaceChildren(...data.groups.map(group => {
+      const more = group.total - group.issues.length;
+      const all = !selected && more > 0 ? el('button', {class: 'small', type: 'button', text: 'View all ' + group.total + ' matches'}) : null;
+      if (all) all.addEventListener('click', () => {
+        select.value = group.repo;
+        issuePage = 1;
+        loadIssues();
+        select.focus();
+      });
+      return el('section', {class: 'card'}, el('h2', {class: 'issue-title'}, group.repo,
+        ' ', el('span', {class: 'count', text: '(' + group.total.toLocaleString() + ')'})),
+        el('ul', {class: 'rows'}, group.issues.map(issueRow)), all ? el('div', {class: 'toolbar'}, all) : null);
+    }));
+    const count = Math.max(1, Math.ceil(data.total / 30));
+    $('issuePagination').hidden = !selected || (count === 1 && issuePage === 1);
+    $('issuePage').textContent = 'Page ' + issuePage + ' of ' + Math.max(count, issuePage);
+    $('issuePrev').disabled = issuePage <= 1;
+    $('issueNext').disabled = issuePage >= count;
+  }
+
+  async function loadIssues() {
+    clearTimeout(issueTimer);
+    issueRequest?.abort();
+    if (tab !== 'issues' || document.hidden) return;
+    const request = new AbortController();
+    issueRequest = request;
+    const giveUp = setTimeout(() => request.abort(), WAIT_MS);
+    const params = new URLSearchParams({state: $('issueState').value, repo: $('issueRepo').value,
+      q: $('issueQuery').value.trim(), page: String(issuePage)});
+    let delay = 30000;
+    try {
+      const res = await fetch('/api/issues?' + params, {cache: 'no-store', signal: request.signal});
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Issues are unavailable.');
+      if (request !== issueRequest || tab !== 'issues') return;
+      const next = JSON.stringify(body);
+      if (next !== drawnIssues) showIssues(body);
+      drawnIssues = next;
+      if (body.loading) delay = 3000;
+    } catch (e) {
+      if (request !== issueRequest || tab !== 'issues' || document.hidden) return;
+      $('issueStatus').textContent = e.name === 'AbortError' ? 'Issue refresh timed out.' : (e.message || 'Issues are unavailable.');
+      drawnIssues = '';
+      delay = 5000;
+    } finally {
+      clearTimeout(giveUp);
+      if (request === issueRequest && tab === 'issues' && !document.hidden) issueTimer = setTimeout(loadIssues, delay);
+    }
+  }
+
+  $('issueFilters').addEventListener('submit', e => { e.preventDefault(); issuePage = 1; loadIssues(); });
+  $('issueFilters').addEventListener('change', () => { issuePage = 1; loadIssues(); });
+  $('issueQuery').addEventListener('input', () => {
+    issuePage = 1;
+    clearTimeout(issueTimer);
+    issueRequest?.abort();
+    issueRequest = null;
+    issueTimer = setTimeout(loadIssues, 250);
+  });
+  $('issuePrev').addEventListener('click', () => { issuePage -= 1; loadIssues(); });
+  $('issueNext').addEventListener('click', () => { issuePage += 1; loadIssues(); });
   // Projects: the profile's (several repositories each), else one per repository with something to show.
   let picked = new Set();       // the chosen project's repositories
   function repoChips(d) {
@@ -649,7 +728,7 @@
     }
     repoChips(full);
     const d = repo ? {...full, problems: (full.problems || []).filter(mine), blockers: (full.blockers || []).filter(mine), parked: (full.parked || []).filter(mine), runs: (full.runs || []).filter(mine),
-                      prs: (full.prs || []).filter(mine), issues: (full.issues || []).filter(mine)} : full;
+                      prs: (full.prs || []).filter(mine)} : full;
     const scopedPrs = d.prs || [], pr = prCount(full, scopedPrs);
     stats(full, pr);
     drawBases(full);
@@ -701,9 +780,6 @@
     const c = full.counts || {};
     fill($('livePrs'), scopedPrs.map(prRow), pr.partial || pr.total > 0 ? 'Waiting for pull request details from GitHub.' : 'No open pull requests.',
       pr.partial || repo ? 0 : pr.total - scopedPrs.length);
-    const nIss = repo ? (d.issues || []).length : (full.counts || {}).issues || (d.issues || []).length;
-    $('n-liss').textContent = nIss ? '(' + nIss + ')' : '';
-    fill($('liveIssues'), (d.issues || []).slice(0, 40).map(issueRow), 'No open issues.', nIss - Math.min(40, (d.issues || []).length));
     const f = d.fresh || {};
     $('liveFoot').replaceChildren(...sep(join(
       (d.repos || []).length + ' repositories watched',
@@ -743,9 +819,17 @@
     if (kept && kept.body && Date.now() - kept.at < 86400000) { last = kept.body; lastOk = kept.at; draw(kept.body); }
   } catch (e) { /* nothing kept */ }
   document.addEventListener('fletchery-refresh', () => setTimeout(refresh, 1500));
-  document.addEventListener('fletchery-tab', e => { tab = e.detail; if (tab === 'live' || tab === 'queue') refresh(); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); else clearTimeout(timer); });
+  document.addEventListener('fletchery-tab', e => {
+    tab = e.detail;
+    if (tab === 'live' || tab === 'queue') refresh();
+    loadIssues();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) refresh(); else clearTimeout(timer);
+    loadIssues();
+  });
   window.addEventListener('online', refresh);
   setInterval(tick, 1000);
   refresh();
+  loadIssues();
 })();

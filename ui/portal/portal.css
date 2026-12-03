@@ -136,6 +136,23 @@ a.title::after { content: " ›"; color: var(--muted); }
 }
 .tabs .glyph { font-size: 18px; line-height: 1.1; }
 .tabs button[aria-current="page"] { color: var(--accent); box-shadow: inset 0 3px 0 var(--accent); }
+main:has(#view-issues:not([hidden])) > #baseBanner { display: none; }
+.issue-filters { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; margin-bottom: 12px; }
+.issue-filters label:first-child { grid-column: 1 / -1; }
+.issue-filters select {
+  width: 100%; min-width: 0; min-height: 42px; padding: 0 9px; font: inherit;
+  border-radius: 9px; border: 1px solid var(--rule); background: var(--paper); color: var(--ink);
+}
+.issue-title { overflow-wrap: anywhere; }
+#issueGroups { display: grid; gap: 12px; align-items: start; }
+#issueGroups .card { margin: 0; }
+@media (min-width: 740px) {
+  .issue-filters { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) auto; }
+  .issue-filters label:first-child { grid-column: auto; }
+}
+@media (min-width: 1000px) {
+  #issueGroups:has(> .card:nth-child(2)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .badge { position: absolute; top: 6px; left: calc(50% + 8px); min-width: 19px; height: 19px; padding: 0 5px; border-radius: 10px; background: var(--blocked); color: var(--panel); font-size: 12px; line-height: 19px; }
 
 dialog { border: 1px solid var(--rule); border-radius: 14px; background: var(--panel); color: var(--ink); padding: 18px; width: min(92vw, 420px); }

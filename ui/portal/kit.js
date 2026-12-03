@@ -9,7 +9,7 @@
   'use strict';
   const FOLD_KEY = 'fletchery-folded';
   const LAYOUT_KEY = 'fletchery-layout';
-  const FOLDED_FIRST = ['h-liss', 'h-lrun'];   // folded until someone opens them
+  const FOLDED_FIRST = ['h-lrun'];   // folded until someone opens it
   const read = key => { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { return null; } };
   const keep = (key, v) => { try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* private mode */ } };
   let folded = read(FOLD_KEY);

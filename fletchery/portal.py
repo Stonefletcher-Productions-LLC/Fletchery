@@ -228,12 +228,26 @@ class Portal:
         self._lock = threading.Lock()
         self._live_cache: tuple[float, bytes] = (0.0, b"")
         self.live = None
+        self.issues = None
         if conf.get("live") is not None:
             import devwatch
             client = devwatch.GitHub(accounts.token, self.log, cli_env=accounts.cli_env) if accounts else None
             self.live = devwatch.DevWatch(conf["live"], self.log, github=client,
                                           state_dir=accounts.live_directory() if accounts else state_dir,
                                           count_account=accounts.login if accounts else "")
+            from accounts import LOGIN, stored_env, stored_token
+            from issues import Catalog
+            selected = accounts.login if accounts and accounts.login else "Selected account"
+            sources = {selected: self.live.gh}
+            logins = conf["live"].get("issueAccounts")
+            if isinstance(logins, list):
+                for login in dict.fromkeys(name.lower() for name in logins if isinstance(name, str) and LOGIN.fullmatch(name)):
+                    if login != selected.lower():
+                        token = lambda name=login: stored_token(name)
+                        source = devwatch.GitHub(token, self.log)
+                        source.cli_env = lambda client=source: {**stored_env(), "GH_TOKEN": client.token()}
+                        sources[login] = source
+            self.issues = Catalog(sources, self.live.owners, self.live.exclude, repo)
         self.push = None
         if conf.get("push") is not None and state_dir is not None:
             import push
@@ -402,6 +416,19 @@ class Portal:
                         return self._send(200, portal.live_bytes())
                     except Exception as e:
                         return self._json(503, {"error": f"The Live feed could not be read ({type(e).__name__})."})
+                if path == "/api/issues":
+                    if portal.issues is None:
+                        return self._json(404, {"error": "Issues are off with workers.portal.live."})
+                    params = parse_qs(parts.query)
+                    state = (params.get("state") or ["open"])[0]
+                    if state not in ("open", "closed", "all"):
+                        return self._json(400, {"error": "Choose open, closed, or all issues."})
+                    try:
+                        page = max(1, min(100000, int((params.get("page") or ["1"])[0])))
+                    except ValueError:
+                        return self._json(400, {"error": "Page is a number."})
+                    return self._json(200, portal.issues.view(state, (params.get("repo") or [""])[0][:140],
+                                                             (params.get("q") or [""])[0][:160], page))
                 if path in ("/api/v2/state", "/api/v2/history", "/metrics"):      # the stable read API (api.py, docs/API.md)
                     if portal.live is None:
                         return self._json(404, {"error": "The Live tab is off (workers.portal.live is false)."})
