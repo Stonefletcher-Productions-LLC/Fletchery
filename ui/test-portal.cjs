@@ -9,6 +9,19 @@ const { chromium, devices } = require(process.env.FLETCHERY_PLAYWRIGHT || 'playw
 
 const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
 const gh = 'https://github.com/example/harbor';
+async function capture(page, target, path) {
+  const toast = page.locator('#toast');
+  const wasHidden = await toast.evaluate(node => {
+    const hidden = node.hidden;
+    node.hidden = true;
+    return hidden;
+  });
+  try {
+    await target.screenshot({path});
+  } finally {
+    if (!wasHidden) await toast.evaluate(node => { node.hidden = false; });
+  }
+}
 const job = (id, state, extra) => ({id, recipe: 'package', state, machine: 'NODE-01', ref: 'main', sha: 'a1b2c3d4e5', version: '0.4.6',
   requested_by: 'build 0.4.6', created: ago(30), started: state === 'queued' ? '' : ago(25), finished: '', summary: '', cancel: false,
   log_bytes: 2048, steps: [{name: 'Build the editor', state: 'done', start: ago(25), end: ago(12)}, {name: 'Package 0.4.6', state: 'running', start: ago(12), end: ''}], ...extra});
@@ -235,7 +248,7 @@ const server = http.createServer((req, res) => {
     assert.match(await page.textContent('#liveMachines'), /E: 31\/250 GB free \(full in ~2\.5 h\)/);
     if (shots) {
       await page.evaluate(() => document.querySelectorAll('header.top, nav.tabs').forEach(n => { n.style.visibility = 'hidden'; }));
-      await page.locator('#liveBlockersCard').screenshot({path: path.join(shots, 'portal-alerts.png')});
+      await capture(page, page.locator('#liveBlockersCard'), path.join(shots, 'portal-alerts.png'));
       await page.evaluate(() => document.querySelectorAll('header.top, nav.tabs').forEach(n => { n.style.visibility = ''; }));
     }
     await page.click('#liveBlockers li.blk >> nth=0 >> button:has-text("4 h")');
@@ -384,7 +397,11 @@ const server = http.createServer((req, res) => {
     await page.waitForFunction(() => /Queued again/.test(document.getElementById('toast').textContent));
     assert.deepEqual(lastPost(), ['/api/jobs/retry', {id: 6}]);
     assert.ok(await fits(), 'Builds fits the phone');
-    if (shots) { await page.evaluate(() => window.scrollTo(0, 0)); await page.waitForTimeout(200); } if (shots) await page.screenshot({path: path.join(shots, 'portal-builds.png')});
+    if (shots) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.waitForTimeout(200);
+      await capture(page, page, path.join(shots, 'portal-builds.png'));
+    }
 
     // A control that fails says why, in red.
     await page.evaluate(() => window.fletcheryAct('/api/builds/now', {id: 'nope'}, 'x'));
@@ -405,7 +422,11 @@ const server = http.createServer((req, res) => {
     await page.waitForFunction(() => /Restarting/.test(document.getElementById('rMsg').textContent));
     assert.deepEqual(lastPost(), ['/api/restart', {}]);
     assert.ok(await fits(), 'Activity fits the phone');
-    if (shots) { await page.evaluate(() => window.scrollTo(0, 0)); await page.waitForTimeout(200); } if (shots) await page.screenshot({path: path.join(shots, 'portal-activity.png')});
+    if (shots) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.waitForTimeout(200);
+      await capture(page, page, path.join(shots, 'portal-activity.png'));
+    }
 
     // A reload on a tab comes back to that tab.
     await page.reload();
@@ -504,6 +525,9 @@ const server = http.createServer((req, res) => {
       await win.click('#tab-live');
       await win.waitForSelector('#liveMachines .m-name');
       await win.screenshot({path: path.join(shots, 'desktop-live.png')});
+      await win.click('#tab-queue');
+      await win.waitForSelector('#view-queue:not([hidden])');
+      await win.screenshot({path: path.join(shots, 'desktop-queue.png')});
       await win.click('#tab-activity');
       await win.waitForSelector('#health .title');
       await win.screenshot({path: path.join(shots, 'desktop-activity.png')});
