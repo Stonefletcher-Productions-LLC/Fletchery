@@ -21,7 +21,7 @@ are only ever **added**: a reader that ignores fields it does not know keeps wor
 | `runs` | A partial refresh includes run and job updates already received. An incomplete active-run list keeps previously observed active runs until GitHub confirms the list. Job details can be retained only for the same run attempt. A confirmed empty result clears the corresponding rows. |
 | `flow` | Merges per hour/day/week, time since the last merge, PR lead time, wait for a runner, red share, verdict; for `all`, each of `repos` and each of `projects` |
 | `bases` | Base-branch health for the observed tip (`sha`). A `checking` branch lists required contexts awaiting a passing result in `waiting`. An incomplete GitHub read can also provide a `reason`. A `red` branch includes failing checks and tests, first bad merge, suspects, fixes in line and PRs held red. |
-| `problems`, `causes` | Red PR checks grouped by cause (own, base, machine, flaky, cancelled) |
+| `problems`, `causes` | Red PR checks grouped by cause (own, base, machine, flaky, cancelled). Each PR in a group carries its own `base` and `head_sha`. |
 | `queue` | Runner pools (workers, busy, wait p50/p90, utilisation), what runs and waits with estimates, holds, cancelled runs and who cancelled them |
 | `alerts` | `firing`, `pending` (with `fires_in`) and `cleared` alerts; each with `key`, `kind`, `group`, `title`, `notify`, `snoozed_until` |
 | `blockers`, `parked` | Stuck or blocked items, each with its `alert` state |

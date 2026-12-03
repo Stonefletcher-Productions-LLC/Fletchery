@@ -12,19 +12,29 @@ REPO = "Acme/Game"
 
 
 class FakeGitHub:
-    def __init__(self, fail=()):
+    def __init__(self, fail=(), prs=None):
         self.calls, self.fail = [], set(fail)
+        self.prs = prs or {}
 
     def api(self, path, method="GET", body=None, paginate=False, fresh=False):
-        self.calls.append((method, path))
+        if method == "POST":
+            self.calls.append((method, path))
         if path in self.fail:
             raise RuntimeError("403")
+        if method == "GET":
+            assert fresh
+            return self.prs.get(path, pull())
         return {}
+
+
+def pull(base="Test-Staging", head="a" * 40, state="open", draft=False):
+    return {"state": state, "draft": draft, "head": {"sha": head}, "base": {"ref": base}}
 
 
 def group(cause, runner, prs, tests=("No result: the machine stayed busy",), repo=REPO):
     return {"cause": cause, "check": "PR check / Compile and test", "repo": repo, "runner": runner, "tests": list(tests),
-            "prs": [{"repo": repo, "number": n, "job": j, "check": "PR check / Compile and test"} for n, j in prs]}
+            "prs": [{"repo": repo, "number": n, "job": j, "check": "PR check / Compile and test",
+                     "base": "Test-Staging", "head_sha": "a" * 40} for n, j in prs]}
 
 
 def snap(problems, blockers=(), machines=None, partial=False):
@@ -71,6 +81,31 @@ class RecheckTest(unittest.TestCase):
         self.assertRegex(r.view()["waiting"][0]["why"], "Test-Staging is red")
         s["bases"][0]["state"] = "green"
         self.assertEqual([d["pr"] for d in r.round()], [11])
+
+    def test_grouped_failures_keep_each_prs_base_and_commit(self):
+        failures = [dict(repo=repo, number=11, title="Test", url="", base=base, head_sha=head,
+                         check="Compile and test", cause="machine", runner="NODE-unreal-pr", job=job)
+                    for repo, base, head, job in [(REPO, "main", "b" * 40, 101),
+                                                  ("Other/Game", "Test-Staging", "a" * 40, 102)]]
+        s = snap(devwatch.rules.problems(failures))
+        s["bases"] = [{"repo": "Other/Game", "branch": "Test-Staging", "state": "red", "required": True}]
+        gh = FakeGitHub(prs={f"repos/{REPO}/pulls/11": pull(base="main", head="b" * 40)})
+        r = self.make({"snap": s}, gh=gh)
+        self.assertEqual([d["job"] for d in r.round()], [101])
+        self.assertEqual(r.view()["waiting"][0]["repo"], "Other/Game")
+        self.assertIn("Test-Staging is red", r.view()["waiting"][0]["why"])
+
+    def test_retry_requires_current_ready_pr_and_can_recover_from_failed_read(self):
+        changed = {11: pull(head="b" * 40), 12: pull(base="main"), 13: pull(state="closed"), 14: pull(draft=True)}
+        path = f"repos/{REPO}/pulls/15"
+        gh = FakeGitHub(prs={f"repos/{REPO}/pulls/{n}": pr for n, pr in changed.items()}, fail={path})
+        state = {"snap": snap([group("machine", "NODE-unreal-pr", [(n, n + 100) for n in range(11, 16)])])}
+        r = self.make(state, gh=gh)
+        self.assertEqual(r.round(), [])
+        self.assertEqual(gh.calls, [])
+        self.assertIn("could not confirm", r.view()["waiting"][-1]["why"])
+        gh.fail.clear()
+        self.assertEqual([d["pr"] for d in r.round()], [15])
 
     def test_restarting_or_silent_machine_gets_no_reruns(self):
         machines = [{"name": "Gaming PC", "host": "MY-PC", "key": "GAMING-PC", "online": True, "restart": {"state": "sent"}},

@@ -312,7 +312,7 @@ def problems(failures: list) -> list:
                 g["tests"].append(t)
         if not any(p["number"] == f["number"] and p["repo"] == f["repo"] for p in g["prs"]):
             g["prs"].append({"repo": f["repo"], "number": f["number"], "title": f["title"], "url": f["url"], "job": f.get("job") or 0,
-                             "check": f["check"]})
+                             "check": f["check"], "base": f.get("base") or "", "head_sha": f.get("head_sha") or ""})
         if f.get("since") and (not g["since"] or f["since"] < g["since"]):
             g["since"] = f["since"]
     out = list(groups.values())

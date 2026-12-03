@@ -22,6 +22,17 @@ asked for it. The backend's own logs are in the state folder and in `%LOCALAPPDA
 | A button on the phone says it is read-only | `workers.portal.controls` is `false` in the profile |
 | Fletchery did not start: Python | Install Python 3.10+ from python.org with *Add to PATH*, then run the installer again |
 
+## Diagnose a slow build queue
+
+1. In **Queue**, compare wait times and utilisation for each runner pool. Check the oldest waiting job against
+   the labels and online state of its eligible runners. An idle runner in a different pool cannot take the job.
+2. In **Live**, check the base branch, runner health and disk forecasts before retrying a check. For a job
+   waiting on a machine reservation, use the holder and queue position to see what must finish first.
+3. For jobs that start promptly and still take a long time, use **Building now** to see whether checkout,
+   import, compile, tests or upload takes the time. Compare runs on the same runner and attempt before changing
+   placement or validation. Use the job history in the [read API](API.md) to compare queue wait separately from
+   time spent on the runner.
+
 ## Reporting a bug
 
 Use the repository's **New issue → Bug report** template. Include the steps, what you expected, the Windows version

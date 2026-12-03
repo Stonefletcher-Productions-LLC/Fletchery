@@ -15,7 +15,8 @@ import mergehelp  # noqa: E402
 
 
 def cfg(state, **mh):
-    return SimpleNamespace(state_dir=str(state), repo="o/r", base_branch="Test-Staging", merge_helper=mh)
+    return SimpleNamespace(state_dir=str(state), repo="o/r", base_branch="Test-Staging",
+                           merge_helper={"budgetUntil": "", **mh})
 
 
 class FakeGH:

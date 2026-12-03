@@ -24,6 +24,10 @@ class ScratchTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="fletchery-scratch-")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        # Rechecks use the same controlled process view as the initial pass in these fixtures.
+        process_view = patch.object(scratch, "command_lines", return_value=[])
+        process_view.start()
+        self.addCleanup(process_view.stop)
         self.remote = self.tmp / "remote.git"
         git(self.tmp, "init", "-q", "--bare", "-b", "main", str(self.remote))
         self.host = self.tmp / "host"          # the main clone, outside the scratch root
