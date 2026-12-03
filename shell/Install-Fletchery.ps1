@@ -22,7 +22,7 @@ New-Item -ItemType Directory -Force $Dest, (Join-Path $AppData 'Projects') | Out
 $SettingsFile = Join-Path $AppData 'settings.json'
 $Settings = if (Test-Path $SettingsFile) { Get-Content $SettingsFile -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
 if (-not $ProjectProfile -and -not ($Settings.profile -and (Test-Path $Settings.profile))) {
-    throw 'No project profile yet. Run this again with -Profile <path to Project.profile.json> (see examples\LifeShare.profile.json).'
+    throw 'No project profile yet. Copy examples\Example.profile.json, set name and repo, and run this again with -Profile <path to your profile>.'
 }
 
 # --- build the window when its source is newer than the built one ---

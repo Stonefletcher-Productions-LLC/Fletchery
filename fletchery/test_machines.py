@@ -432,7 +432,7 @@ class EndToEndTests(Base):
             port = api.server.server_address[1]
             cfg = {"coordinator": f"http://127.0.0.1:{port}", "machine": "node", "keyFile": str(root / "key"),
                    "labels": ["os:linux"], "workRoot": str(root / "work"), "repoUrl": str(src),
-                   "recipes": ["checkout-only"]}
+                   "recipes": ["checkout-only"], "heavyLeaseFile": str(root / "heavy.json")}
             (root / "w.json").write_text(json.dumps(cfg))
             job = self.m.enqueue("checkout-only", sha, ref="main")
             self.assertEqual(node_worker.main(["once", "--config", str(root / "w.json")]), 0)

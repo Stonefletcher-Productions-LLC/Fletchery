@@ -12,6 +12,7 @@ What it does, every EVERY seconds, from the Live snapshot (devwatch.py already s
   - re-runs the check's job on GitHub (the same call as the "Re-run" button), at most PER_TICK a round, and at most
     PER_PR times a day for one PR, so a machine that keeps failing cannot spin the queue;
   - waits while the PR's base branch is red (the tip fix needs the machines first);
+  - confirms the PR is still open and ready with the same commit and base before re-running;
   - holds back only the repositories GitHub did not fully read, so one flaky read cannot stop every repo's re-runs;
   - never touches a cancelled check (someone cancelled it on purpose) or a check that failed on the PR's own code.
 
@@ -26,6 +27,7 @@ from pathlib import Path
 
 EVERY = 300          # seconds between rounds
 PER_TICK = 3         # checks re-run in one round
+PR_READS = 10        # bound fresh PR lookups per round, even when there is nothing eligible to re-run
 PER_PR = 2           # automatic re-runs of one PR's checks in a day
 DAY = 86400
 TROUBLE = ("deadhold:", "idlehold:", "machine:", "restart:", "jam:")   # blocker keys that mean "this machine is not fit"
@@ -94,6 +96,7 @@ class Recheck:
             if name in known:
                 unread.add(name)
         if (counts.get("partial") or error) and not unread:
+            self.waiting = []
             self._say("waiting: GitHub was not fully read this round")
             return []          # no repo to blame: decide next time
         with self._lock:
@@ -106,21 +109,24 @@ class Recheck:
             red = {(str(h.get("repo")), str(h.get("branch"))) for h in snap.get("bases") or []
                    if h.get("state") == "red" and h.get("required")}
             out, waiting = [], []
+            confirmed: dict[tuple[str, int, str, str], str] = {}
             for g in snap.get("problems") or []:
                 if g.get("cause") != "machine":
                     continue
                 machine = self._machine(snap, g.get("runner") or "")
                 for p in g.get("prs") or []:
                     repo, job, number = str(p.get("repo") or g.get("repo") or ""), p.get("job"), p.get("number")
-                    if not repo or not isinstance(job, int) or job <= 0 or (repo, job) in tried_jobs:
+                    if not repo or not isinstance(number, int) or number <= 0 \
+                            or not isinstance(job, int) or job <= 0 or (repo, job) in tried_jobs:
                         continue
                     row = {"repo": repo, "pr": number, "job": job, "check": str(p.get("check") or g.get("check") or "")[:80]}
                     if repo in unread:
                         waiting.append({**row, "why": f"GitHub did not fully read {repo} this round"})
                         continue
-                    if (repo, str(g.get("base") or "")) in red:
+                    base, head = str(p.get("base") or ""), str(p.get("head_sha") or "")
+                    if (repo, base) in red:
                         # the tip fix goes first; a re-run now would take the machine from it and may fail on the tip
-                        waiting.append({**row, "why": f"{g.get('base')} is red; re-run once it is green"})
+                        waiting.append({**row, "why": f"{base} is red; re-run once it is green"})
                         continue
                     if machine and machine.lower() in unfit:
                         waiting.append({**row, "why": f"{machine} is in trouble: {unfit[machine.lower()]}"})
@@ -128,8 +134,14 @@ class Recheck:
                     if per_pr.get((repo, number), 0) >= PER_PR:
                         waiting.append({**row, "why": f"already re-run {PER_PR} times today; it needs a look"})
                         continue
-                    if len(out) >= PER_TICK:
+                    identity = (repo, number, base, head)
+                    if len(out) >= PER_TICK or (identity not in confirmed and len(confirmed) >= PR_READS):
                         waiting.append({**row, "why": "next round"})
+                        continue
+                    if identity not in confirmed:
+                        confirmed[identity] = self._confirm_pr(*identity)
+                    if confirmed[identity]:
+                        waiting.append({**row, "why": confirmed[identity]})
                         continue
                     try:
                         self.gh.api(f"repos/{repo}/actions/jobs/{job}/rerun", "POST", {})
@@ -155,6 +167,19 @@ class Recheck:
             self._say(f"{len(out)} re-run, {len(waiting)} left alone" + (" (" + "; ".join(f"{n}: {k}" for k, n in whys.items()) + ")" if whys else "")
                       if machine_rows else "nothing failed for a machine's reasons")
             return out
+
+    def _confirm_pr(self, repo: str, number: int, base: str, head: str) -> str:
+        if not base or not head:
+            return "waiting for the PR commit and base from GitHub"
+        try:
+            pr = self.gh.api(f"repos/{repo}/pulls/{number}", fresh=True) or {}
+        except Exception:
+            return "GitHub could not confirm the pull request; will check again"
+        if pr.get("state") != "open" or pr.get("draft") is not False:
+            return "pull request is closed, in draft, or could not be confirmed"
+        if (pr.get("head") or {}).get("sha") != head or (pr.get("base") or {}).get("ref") != base:
+            return "pull request moved to a different commit or base"
+        return ""
 
     @staticmethod
     def _unfit(snap: dict) -> dict:

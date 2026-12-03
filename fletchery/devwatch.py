@@ -1487,6 +1487,7 @@ class DevWatch:
                         "queued" if going else "rerun" if rerun else "passed" if cr else "none"
                 labels = [str(lab.get("name")) for lab in p.get("labels") or []][:10]
                 row = {"repo": repo, "number": p.get("number"), "title": _text(p.get("title"), 200), "url": _web(p.get("html_url")),
+                       "head_sha": sha or "",
                        "draft": bool(p.get("draft")), "auto_merge": bool(p.get("auto_merge")), "author": _text((p.get("user") or {}).get("login"), 60),
                        "branch": _text((p.get("head") or {}).get("ref"), 120), "base": _text((p.get("base") or {}).get("ref"), 80),
                        "updated": _text(p.get("updated_at"), 30), "created": _text(p.get("created_at"), 30), "labels": labels,
@@ -1734,7 +1735,8 @@ class DevWatch:
                                    failed_step=job.get("step", ""), tests=tests, text=text, retried_ok=retried_ok,
                                    base_failing=base_failing.get((row["repo"], row["base"])), machine_patterns=self.machine_patterns)
             failures.append({"repo": row["repo"], "number": row["number"], "title": row["title"], "url": _web(c.get("html_url")) or row["url"],
-                             "base": row["base"], "check": _text(c.get("name"), 80), "cause": cause, "tests": tests,
+                             "base": row["base"], "head_sha": row["head_sha"],
+                             "check": _text(c.get("name"), 80), "cause": cause, "tests": tests,
                              "since": c.get("completed_at") or "", "runner": job.get("runner", ""), "job": cid})
         by_pr: dict = {}
         for f in failures:

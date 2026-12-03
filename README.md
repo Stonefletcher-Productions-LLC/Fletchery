@@ -74,6 +74,11 @@ alert too. Alerts and snoozes survive a restart.
 result is missing, running or skipped, the banner names the check still awaiting a pass. A confirmed required failure
 appears in red immediately. Fletchery reads both check runs and commit statuses and ignores the retired Buildlane runner's reports.
 
+**Automatic retries.** Fletchery can retry GitHub Actions checks that failed for a machine-related reason. Before
+asking GitHub to retry, it checks that the pull request is still open and ready for review, with the same commit and
+target branch. It waits while that PR's required base checks are red or its runner's machine is in trouble. Set
+`workers.portal.live.autoRerun` to `false` for manual retries only.
+
 **Cheap to run.** GitHub is read with ETags, so "nothing changed" costs nothing against GitHub's limit and no Actions
 minutes. It reads every 15 s while anything runs and every 90 s when idle, and slows down by itself when the hourly
 limit runs low. Runners are listed for each organisation and each repository, so repository-level runners show too; a
@@ -150,9 +155,11 @@ answer the same callers as the page. [API.md](docs/API.md).
 PATH*), [Git](https://git-scm.com/download/win) and the [GitHub CLI](https://cli.github.com/) signed in
 (`gh auth login`). Microsoft Edge's WebView2, which draws the window, is already part of Windows 10 and 11.
 
-1. **Get the code:** clone this repository, or use **Code → Download ZIP** and extract it.
-2. **Write a profile** for your project ([The profile](#the-profile)); start from
-   [`examples/Example.profile.json`](examples/Example.profile.json).
+1. **Get a release:** download **Source code (zip)** from the [Releases page](../../releases) and extract it.
+   For development, clone this repository.
+2. **Write a profile.** Copy [`examples/Example.profile.json`](examples/Example.profile.json) and set `name`
+   and `repo` for your project. This example starts with the desktop dashboard and manual controls. See
+   [The profile](#the-profile) for phone access, build machines and automation.
 3. **Run the installer** in Windows PowerShell, in the repository folder:
 
    ```powershell
@@ -164,9 +171,9 @@ PATH*), [Git](https://git-scm.com/download/win) and the [GitHub CLI](https://cli
    rights. `-AutoStart` registers one scheduled task, **Fletchery**, that starts the backend at sign-in and checks
    every 10 minutes that it still runs, with no window. The desktop window then only attaches to it.
 
-4. **Open Fletchery.** To update later, pull this repository and run the installer again (the `-Profile` is
-   remembered). The running backend notices the new code and restarts itself; quit the window from the tray and
-   reopen it to get a new `Fletchery.exe`.
+4. **Open Fletchery.** To update, extract the newer release (or pull the repository if you cloned it) and run the
+   installer from that folder. It remembers your profile. The running backend restarts when it sees the new code.
+   Quit the window from the tray and reopen it to load the updated `Fletchery.exe`.
 
 ## The profile
 
@@ -200,6 +207,12 @@ A small JSON file. Only `name` and `repo` are required; everything else is optio
 | `machines` | The build machines' worker API on this PC's Tailscale address: [MACHINES.md](docs/MACHINES.md) |
 | `builds` | Where finished builds go, extra labels a machine needs to take one, and publishing to GitHub releases or Google Drive |
 | `scratch*` | Cleaning up session folders: [below](#session-folders-scratch-retention) |
+
+In the starter profile, set `workers.portal.live.autoRerun` to `true` to retry machine failures automatically.
+`autoRequeue` restores cancelled, never-started jobs in repositories using the `pr-check.yml` workflow and
+`Compile and test` job names. `autoUnjam` permits idle build-machine restarts when the machine can sign itself
+back in. Set `workers.mergeHelper.enabled` to `true` to enable the Claude merge helper, and review its repository
+scope and auto-merge settings first.
 
 `python -m fletchery config --profile <file>` prints the settings it would use. `python -m fletchery live --profile
 <file>` does one GitHub read and prints the Live feed, a quick way to check the `gh` sign-in. A fuller example is

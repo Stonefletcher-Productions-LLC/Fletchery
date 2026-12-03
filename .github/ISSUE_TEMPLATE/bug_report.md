@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a problem with BuildLane
+about: Report a problem with Fletchery
 title: ''
 labels: ''
 assignees: ''
@@ -19,8 +19,8 @@ assignees: ''
 ## Environment
 
 - Windows version:
-- BuildLane commit or installer version:
-- Installation method (direct script / MSI):
+- Fletchery release tag or commit:
+- Installation method (release ZIP or Git clone):
 - Affected tab:
 
 ## Error or screenshot
