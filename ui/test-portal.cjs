@@ -50,6 +50,27 @@ let mode = 'phone';   // phone | readonly | desktop: what the backend tells this
 let push = {available: true, key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U', events: [], phones: 0};
 let down = false;
 const live = JSON.parse(fs.readFileSync(path.join(__dirname, 'test-live-fixture.json'), 'utf8'));   // devwatch.py's own output
+const issues = [
+  ...Array.from({length: 33}, (_, i) => ({repo: 'Acme/Game', number: i + 100,
+    title: i ? 'Tidy build step ' + i : 'Record build queue wait', state: 'open', updated: ago(12 + i),
+    url: 'https://github.com/Acme/Game/issues/' + (i + 100), labels: ['build lane'], assignees: ['dev-demo']})),
+  {repo: 'Other/Tools', number: 8, title: 'Document Windows install', state: 'open', updated: ago(40),
+    url: 'https://github.com/Other/Tools/issues/8', labels: ['documentation'], assignees: []},
+  {repo: 'Other/Tools', number: 7, title: 'Repair screenshots', state: 'closed', updated: ago(100),
+    url: 'https://github.com/Other/Tools/issues/7', labels: ['documentation'], assignees: []},
+];
+const issueRepos = [...new Set(issues.map(i => i.repo))];
+function issueFixture(params) {
+  const repo = params.get('repo'), state = params.get('state'), q = (params.get('q') || '').toLowerCase();
+  const start = repo ? (Number(params.get('page')) - 1) * 30 : 0;
+  const groups = issueRepos.filter(name => !repo || name === repo).map(name => {
+    const matches = issues.filter(i => i.repo === name && (state === 'all' || i.state === state) &&
+      [i.title, ...i.labels, ...i.assignees].join(' ').toLowerCase().includes(q));
+    return {repo: name, total: matches.length, issues: matches.slice(start, start + (repo ? 30 : 5))};
+  }).filter(g => g.total);
+  return {repositories: issueRepos, groups, total: groups.reduce((sum, g) => sum + g.total, 0),
+    loading: false, pending: 0, failed_sources: [], failed_repos: []};
+}
 const uploadOutput = {label: 'Uploading generated assets', at: ago(0), upload: {done: 2160, total: 11391, eta_seconds: 1080}};
 Object.assign(live.building[0], {change: 'Acme/Game#12', job_name: 'Compile and test', step: 'Build editor',
   step_started: new Date(Date.now() - 60000).toISOString(), steps_done: 2, steps_total: 5,
@@ -84,6 +105,7 @@ const server = http.createServer((req, res) => {
   }
   if (url === '/api/summary') return down ? req.socket.destroy() : send(200, JSON.stringify({...data, desktop: mode === 'desktop', controls: mode !== 'readonly'}), 'application/json');
   if (url === '/api/live') return down ? req.socket.destroy() : send(200, JSON.stringify({...live, at: liveAt, fresh: {...live.fresh, github: liveAt}}), 'application/json');
+  if (url === '/api/issues') return send(200, JSON.stringify(issueFixture(new URL(req.url, gh).searchParams)), 'application/json');
   if (url === '/api/github/accounts') return send(200, JSON.stringify({logins: ['demo-user', 'second-user']}), 'application/json');
   if (url === '/api/push') return send(200, JSON.stringify(push), 'application/json');
   if (url === '/api/layout') return send(200, JSON.stringify({layout: layoutFile, can_save: mode !== 'readonly'}), 'application/json');
@@ -173,6 +195,26 @@ const server = http.createServer((req, res) => {
     assert.match(await page.textContent('#queueCancelled'), /PR #12[\s\S]*cancelled by @ProjektPayne[\s\S]*PR #21[\s\S]*replaced by a newer run of the same check/);
     assert.ok(await fits(), 'Queue fits the phone');
     if (shots) { await page.evaluate(() => window.scrollTo(0, 0)); await page.waitForTimeout(200); await page.screenshot({path: path.join(shots, 'portal-queue.png')}); }
+    await page.click('#tab-issues');
+    await page.waitForFunction(() => document.querySelectorAll('#issueGroups h2').length === 2);
+    assert.match(await page.innerText('#issueStatus'), /34 matching issues/);
+    assert.equal(await page.locator('#view-live #liveIssues').count(), 0);
+    assert.equal(await page.isVisible('#baseBanner'), false);
+    assert.equal(await page.locator('#issueGroups a[href$="/issues/100"]').getAttribute('href'), 'https://github.com/Acme/Game/issues/100');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'issue filters fit the phone');
+    if (shots) await page.screenshot({path: path.join(shots, 'portal-issues.png')});
+    await page.getByRole('button', {name: 'View all 33 matches'}).click();
+    await page.waitForFunction(() => document.getElementById('issuePage').textContent === 'Page 1 of 2');
+    await page.click('#issueNext');
+    await page.waitForFunction(() => document.getElementById('issuePage').textContent === 'Page 2 of 2' &&
+      document.querySelectorAll('#issueGroups li').length === 3);
+    await page.fill('#issueQuery', 'queue wait');
+    await page.waitForFunction(() => document.getElementById('issueStatus').textContent === '1 matching issue');
+    await page.fill('#issueQuery', '');
+    await page.selectOption('#issueRepo', 'Other/Tools');
+    await page.selectOption('#issueState', 'closed');
+    await page.getByRole('link', {name: /Repair screenshots/}).waitFor();
+    assert.equal(await page.getByRole('link', {name: /Document Windows install/}).count(), 0);
     await page.click('#tab-live');
     await page.waitForSelector('#liveFlow:not([hidden])');
     // Flow: is work moving? A verdict with its reason, the numbers, 24 hourly bars.
@@ -185,7 +227,7 @@ const server = http.createServer((req, res) => {
       assert.ok(box.width >= 44 && box.height >= 44, 'touch target ' + JSON.stringify(box));
     }
     // Every card folds from its heading, and the page remembers it; long lists show a few and "Show N more".
-    assert.equal(await page.getAttribute('#h-liss .fold', 'aria-expanded'), 'false', 'issues start folded');
+    assert.equal(await page.getAttribute('#h-lrun .fold', 'aria-expanded'), 'false', 'runners start folded');
     await page.click('#h-lblock .fold');
     assert.equal(await page.isVisible('#liveBlockers'), false);
     assert.ok(await page.evaluate(() => JSON.parse(localStorage.getItem('fletchery-folded')).includes('h-lblock')));
@@ -528,6 +570,9 @@ const server = http.createServer((req, res) => {
       await win.click('#tab-queue');
       await win.waitForSelector('#view-queue:not([hidden])');
       await win.screenshot({path: path.join(shots, 'desktop-queue.png')});
+      await win.click('#tab-issues');
+      await win.waitForSelector('#issueGroups h2');
+      await win.screenshot({path: path.join(shots, 'desktop-issues.png')});
       await win.click('#tab-activity');
       await win.waitForSelector('#health .title');
       await win.screenshot({path: path.join(shots, 'desktop-activity.png')});
@@ -590,7 +635,7 @@ const server = http.createServer((req, res) => {
     watch(solo);
     await solo.goto(base + '/#tasks');   // an old link to a tab that is gone opens Live
     await solo.waitForSelector('#liveRepos button');
-    assert.deepEqual(await solo.$$eval('.tabs button:not([hidden])', l => l.map(b => b.dataset.tab)), ['live', 'queue', 'builds', 'activity']);
+    assert.deepEqual(await solo.$$eval('.tabs button:not([hidden])', l => l.map(b => b.dataset.tab)), ['live', 'queue', 'issues', 'builds', 'activity']);
     assert.equal(await solo.isVisible('#view-live'), true);
     assert.equal(await solo.$$eval('#livePrs > li', l => l.length), 3);
     assert.equal(await solo.textContent('#accountPick'), 'demo-user');

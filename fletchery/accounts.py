@@ -26,6 +26,15 @@ def stored_env():
     return {k: v for k, v in os.environ.items() if k not in TOKEN_VARS}
 
 
+def stored_token(login):
+    if not isinstance(login, str) or not LOGIN.fullmatch(login):
+        raise ValueError("Invalid GitHub login.")
+    token = _gh(["auth", "token", "--hostname", "github.com", "--user", login], stored_env())
+    if not token:
+        raise ValueError("The GitHub sign-in is unavailable.")
+    return token
+
+
 class Accounts:
     def __init__(self, directory):
         self.path = Path(directory) / "github-account.json"
@@ -49,9 +58,7 @@ class Accounts:
             return gh_token()
         with self.lock:
             if time.monotonic() >= self._until:
-                self._secret = _gh(["auth", "token", "--hostname", "github.com", "--user", self.selected], stored_env())
-                if not self._secret:
-                    raise ValueError("The selected GitHub sign-in is unavailable.")
+                self._secret = stored_token(self.selected)
                 self._until = time.monotonic() + 60
             return self._secret
 
@@ -77,8 +84,8 @@ class Accounts:
     def select(self, login):
         if not isinstance(login, str) or not LOGIN.fullmatch(login) or login not in self.choices():
             raise ValueError("Choose a signed-in GitHub account.")
-        token = _gh(["auth", "token", "--hostname", "github.com", "--user", login], stored_env())
-        if not token or _gh(["api", "--hostname", "github.com", "user", "--jq", ".login"],
+        token = stored_token(login)
+        if _gh(["api", "--hostname", "github.com", "user", "--jq", ".login"],
                             {**stored_env(), "GH_TOKEN": token}).lower() != login.lower():
             raise ValueError("GitHub could not verify the selected account.")
         with self.lock:

@@ -31,6 +31,11 @@ are only ever **added**: a reader that ignores fields it does not know keeps wor
 
 `/api/live` is the same document (the page reads it); prefer `/api/v2/state` in scripts.
 
+The dedicated issue catalog is separate from the Live snapshot. The app reads it through `GET /api/issues` with
+`state` (`open`, `closed` or `all`), optional `repo`, `q`, and a one-based `page` for a selected repository.
+It reports repository groups, matching counts, sync progress and incomplete sources. The Live snapshot's
+`issues` field remains a sample of recent open issues for existing clients.
+
 ## `GET /api/v2/history`
 
 Rows from the history store (`fletchery.db` in the state folder, kept 90 days), oldest first.

@@ -32,7 +32,7 @@ During a Git LFS upload, the card shows how many files have uploaded and estimat
 When a PR waits for a machine reservation, the card names the holder, shows the PR's place in the machine's queue
 and estimates when it can start from earlier holds or comparable workflow timings when available.
 
-![Fletchery on the desktop: the Live tab with Building now, Stuck or blocked, machines, runners, Actions runs, pull requests and issues (demo data)](docs/images/fletchery/desktop-live.png)
+![Fletchery on the desktop: the Live tab with Building now, Stuck or blocked, machines, runners, Actions runs and pull requests (demo data)](docs/images/fletchery/desktop-live.png)
 
 <sub>Every screenshot here is the real page showing made-up data. See [where the pictures come from](#where-the-pictures-come-from).</sub>
 
@@ -42,17 +42,20 @@ and estimates when it can start from earlier holds or comparable workflow timing
 
 ## What you see
 
-Four tabs, the same on the desktop and the phone. On the desktop the tabs sit at the top; on the phone they are a bar
+Five tabs, the same on the desktop and the phone. On the desktop the tabs sit at the top; on the phone they are a bar
 at the bottom. Every card folds (tap its heading) and remembers that on the device, long lists show their first few
 rows with **Show N more**, and an opened list scrolls and can be resized. **System / Light / Dark** is the button at
 the top right.
 
 | Tab | What it shows |
 |---|---|
-| **Live** | A **red banner** over every tab when a base branch (main, Test-Staging…) is red: which checks and tests fail, for how long, the first bad merge, the fix in line and how many PRs it holds red. **Why PRs are red** (each red PR's cause: its own bug, inherited from a red base branch, a machine problem, flaky, or cancelled; failures with the same cause, check and test are one problem, and only own bugs count as stuck), **Flow** at the top (is work moving: merges in the last hour and day, time since the last merge into each base branch, PR-to-merge time, wait for a machine, how often a base branch went red, and a plain verdict: Moving, Slow, Stopped or Idle), **Building now** (every build on every machine, whether Fletchery or a GitHub job started it), **Agents** (one row per Claude or Codex branch active in the last day: its PR or branch, what it waits on, when it last moved), **Stuck or blocked**, **Machines** (what each one is doing, CPU, RAM, disk), **Runners** (online, busy, idle, with the job and step), **GitHub Actions** runs with the current step, **Open pull requests** with their checks, and **Tasks and issues**. With several projects, chips under the numbers show one at a time. |
+| **Live** | A **red banner** over the build and activity views when a base branch (main, Test-Staging…) is red: which checks and tests fail, for how long, the first bad merge, the fix in line and how many PRs it holds red. **Why PRs are red** (each red PR's cause: its own bug, inherited from a red base branch, a machine problem, flaky, or cancelled; failures with the same cause, check and test are one problem, and only own bugs count as stuck), **Flow** at the top (is work moving: merges in the last hour and day, time since the last merge into each base branch, PR-to-merge time, wait for a machine, how often a base branch went red, and a plain verdict: Moving, Slow, Stopped or Idle), **Building now** (every build on every machine, whether Fletchery or a GitHub job started it), **Agents** (one row per Claude or Codex branch active in the last day: its PR or branch, what it waits on, when it last moved), **Stuck or blocked**, **Machines** (what each one is doing, CPU, RAM, disk), **Runners** (online, busy, idle, with the job and step), **GitHub Actions** runs with the current step, and **Open pull requests** with their checks. With several projects, chips under the numbers show one at a time. |
 | **Queue** | **Waiting for a machine**: one block per kind of machine (runners with the same labels) with how many are busy, offline and waiting, today's wait (median and p90) and how much of the last day they were in use; then what runs (with time left) and what waits, in order, each with an estimated start and finish learned from how long the same job took before ("still being learned" until it knows). **Waiting for a machine's hold**, and **Cancelled today** with who or what cancelled each run: a press in Fletchery, a person named by GitHub, a newer run of the same check, or "outside Fletchery" when GitHub does not say |
+| **Issues** | GitHub issues grouped by repository. Search titles, issue numbers, labels or assignees, and choose Open, Closed or All. Open an issue on GitHub or drill into one repository to page through its matching issues. |
 | **Builds** | **Running and coming up**, **Start a build** (version and branch; later, daily or with the Full tests under *Later, daily or with Full tests*), **Finished builds** with their download links, and the **Build machines** |
 | **Activity** | Health (up since, code version, GitHub reads, build machines), **Check GitHub now**, **Restart the backend**, and the log of everything done, including who did it ("from the window" or "from the phone") |
+
+![The Fletchery Issues tab with search, status and repository filters, and issues grouped by repository](docs/images/fletchery/desktop-issues.png)
 
 **Never stale.** The page asks every 5 s and shows how old each item is. If its data is older than 45 s, the PC can't
 be reached, or GitHub has not been read for a few minutes, a red line at the top says so. **Stuck or blocked** names only what needs someone: a machine that stopped reporting, a hold whose process is gone
@@ -219,6 +222,14 @@ In the starter profile, set `workers.portal.live.autoRerun` to `true` to retry m
 `Compile and test` job names. `autoUnjam` permits idle build-machine restarts when the machine can sign itself
 back in. Set `workers.mergeHelper.enabled` to `true` to enable the Claude merge helper, and review its repository
 scope and auto-merge settings first.
+
+**GitHub issue coverage.** Issues reads repositories accessible to the selected GitHub account, including inactive
+and archived repositories with issues enabled. It honors `workers.portal.live.owners` and `exclude`. To combine
+additional accounts, sign each one into GitHub CLI and add the usernames to `workers.portal.live.issueAccounts`,
+for example `"issueAccounts": ["your-second-login"]`. Those sign-ins are used for read-only issue discovery.
+Anyone allowed to view this profile in Fletchery can see its issue catalog, so choose the accounts and portal users
+together. The catalog starts when you open Issues, refreshes at most every 10 minutes while in use, and marks partial
+results when GitHub cannot refresh a repository or sign-in.
 
 `python -m fletchery config --profile <file>` prints the settings it would use. `python -m fletchery live --profile
 <file>` does one GitHub read and prints the Live feed, a quick way to check the `gh` sign-in. A fuller example is
