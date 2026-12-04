@@ -6,6 +6,28 @@
 // on this device. portal.css reads <html data-theme>.
 (function () {
   'use strict';
+  // Old cached HTML and newer scripts must not leave startup stuck on Connecting.
+  if (!document.getElementById('view-issues')) {
+    window.fletcheryRecovering = true;
+    const status = document.getElementById('freshText');
+    const say = text => { if (status) status.textContent = text; };
+    const url = new URL(location.href);
+    if (url.searchParams.get('shell-recovery') === '42') {
+      say('The saved page could not be updated. Close Fletchery and reopen it in Safari.');
+      return;
+    }
+    say('Updating the saved page…');
+    (async () => {
+      // Keep the registration (and its push subscription); discard only our cached shell.
+      if ('caches' in window) {
+        const names = await caches.keys();
+        await Promise.all(names.filter(name => name.startsWith('fletchery-portal-')).map(name => caches.delete(name)));
+      }
+      url.searchParams.set('shell-recovery', '42');
+      location.replace(url.href);
+    })().catch(() => say('Could not update the saved page. Check Tailscale, then reopen Fletchery.'));
+    return;
+  }
   const KEY = 'fletchery-theme', ORDER = ['system', 'light', 'dark'];
   const NAME = {system: 'System', light: 'Light', dark: 'Dark'};
   let pick = 'system';
@@ -31,6 +53,7 @@
 
 (function () {
   'use strict';
+  if (window.fletcheryRecovering) return;
   const POLL_MS = 5000;      // while Builds or Activity is open
   const QUIET_MS = 60000;    // on Live (live.js reads its own feed): just the badges
   const RETRY_MS = 3000;     // ask again sooner while the PC cannot be reached (Tailscale may still be connecting)

@@ -2,7 +2,7 @@
 // saved on the phone (Tailscale still connecting, PC asleep), and shows notifications. Network first since 2026-11-18:
 // cache first kept phones on an old page for several opens after an update. Status is never saved here:
 // the page asks the PC for it after it has opened.
-const CACHE = 'fletchery-portal-v41';
+const CACHE = 'fletchery-portal-v42';
 const NET_MS = 4000;
 const SHELL = ['/', '/portal.css', '/kit.js', '/portal.js', '/live.js', '/manifest.webmanifest', '/icon-180.png', '/icon-192.png', '/icon-512.png'];
 
@@ -12,7 +12,7 @@ self.addEventListener('install', event => {
 
 self.addEventListener('activate', event => {
   event.waitUntil(caches.keys()
-    .then(names => Promise.all(names.filter(n => n !== CACHE).map(n => caches.delete(n))))
+    .then(names => Promise.all(names.filter(n => n.startsWith('fletchery-portal-') && n !== CACHE).map(n => caches.delete(n))))
     .then(() => self.clients.claim()));
 });
 

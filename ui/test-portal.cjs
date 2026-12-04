@@ -85,6 +85,23 @@ const server = http.createServer((req, res) => {
   const url = req.url.split('?')[0];
   const send = (code, body, type) => { res.writeHead(code, {'Content-Type': type, 'Content-Security-Policy': csp, 'Cache-Control': 'no-store'}); res.end(body); };
   if (off) return req.socket.destroy();
+  if (url === '/seed.html') return send(200, '<!doctype html><title>Recovery fixture</title>', types['.html']);
+  if (url === '/legacy-shell') {
+    const html = fs.readFileSync(path.join(__dirname, 'portal/index.html'), 'utf8')
+      .replace(/<button[^>]*id="tab-issues"[\s\S]*?<\/button>/, '')
+      .replace(/<section[^>]*id="view-issues"[\s\S]*?<\/section>/, '');
+    return send(200, html, types['.html']);
+  }
+  if (url === '/legacy-sw.js') return send(200, `
+    self.addEventListener('install', e => e.waitUntil((async () => {
+      const cache = await caches.open('fletchery-portal-legacy');
+      await cache.put('/', await fetch('/legacy-shell'));
+      await self.skipWaiting();
+    })()));
+    self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+    self.addEventListener('fetch', e => {
+      if (e.request.mode === 'navigate') e.respondWith(caches.match('/').then(hit => hit || fetch(e.request)));
+    });`, types['.js']);
   if (req.method === 'POST') {
     let body = '';
     req.on('data', c => { body += c; });
@@ -130,6 +147,37 @@ const server = http.createServer((req, res) => {
   };
   const lastPost = () => posts[posts.length - 1];
   try {
+    // An old cached four-tab document plus current scripts used to throw before any feed read.
+    const recovery = await browser.newContext();
+    const recovering = await recovery.newPage();
+    watch(recovering);
+    await recovering.goto(base + '/seed.html');
+    await recovering.evaluate(async () => {
+      localStorage.setItem('fletchery-theme', 'dark');
+      await caches.open('unrelated-cache');
+      await navigator.serviceWorker.register('/legacy-sw.js');
+      await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) await new Promise(resolve =>
+        navigator.serviceWorker.addEventListener('controllerchange', resolve, {once: true}));
+    });
+    await recovering.goto(base + '/');
+    await recovering.waitForURL('**/?shell-recovery=42');
+    await recovering.waitForSelector('#liveMachines .m-name');
+    // Activating the current worker reloads the page once more. Wait across that navigation.
+    await recovering.waitForFunction(async () =>
+      navigator.serviceWorker.controller?.scriptURL.endsWith('/sw.js') &&
+      document.querySelector('#liveMachines .m-name') && document.getElementById('tab-issues') &&
+      localStorage.getItem('fletchery-theme') === 'dark' &&
+      await caches.has('unrelated-cache') && !await caches.has('fletchery-portal-legacy'));
+    await recovery.close();
+    const retryContext = await browser.newContext();
+    const retryPage = await retryContext.newPage();
+    watch(retryPage);
+    await retryPage.goto(base + '/legacy-shell?shell-recovery=42');
+    assert.match(await retryPage.textContent('#freshText'), /saved page could not be updated/);
+    assert.ok(retryPage.url().includes('/legacy-shell?'), 'failed recovery must not reload forever');
+    await retryContext.close();
+    console.log('old cached page recovery passed');
     const phone = devices['iPhone 14'];
     const context = await browser.newContext({viewport: phone.viewport, deviceScaleFactor: shots ? phone.deviceScaleFactor : 1, isMobile: true, hasTouch: true, colorScheme: 'light'});
     const page = await context.newPage();
