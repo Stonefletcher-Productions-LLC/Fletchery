@@ -15,13 +15,17 @@ import os
 import subprocess
 
 CREATE_NO_WINDOW = 0x08000000
+BELOW_NORMAL_PRIORITY = 0x00004000
+_PRIORITY_FLAGS = 0x20 | 0x40 | 0x80 | 0x100 | 0x4000 | 0x8000
 _CONSOLE_FLAGS = 0x00000008 | 0x00000010   # DETACHED_PROCESS | CREATE_NEW_CONSOLE: the caller chose on purpose
 _installed = False
 
 
 def flags_for(creationflags: int) -> int:
-    """The creation flags a child really gets: CREATE_NO_WINDOW added unless the caller picked a console mode."""
+    """Keep work below normal even when the HTTP backend runs at normal priority."""
     creationflags = int(creationflags or 0)
+    if not creationflags & _PRIORITY_FLAGS:
+        creationflags |= BELOW_NORMAL_PRIORITY
     if creationflags & _CONSOLE_FLAGS:
         return creationflags
     return creationflags | CREATE_NO_WINDOW
