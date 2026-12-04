@@ -23,12 +23,13 @@ from app import App, BUSY_EXIT, Busy, take_lock  # noqa: E402
 from config import Config  # noqa: E402
 
 
-def lower_priority() -> None:
-    """Fletchery runs below normal: builds, games and everything else win the CPU."""
+def dashboard_priority() -> None:
+    """Keep HTTP requests responsive; nowindow keeps spawned work below normal."""
     if os.name == "nt":
         try:
             import ctypes
-            ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x00004000)
+            # Explicit HANDLE width matters on 64-bit Windows; an untyped -1 is truncated.
+            ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x00000020)
         except Exception:
             pass
     else:
@@ -54,7 +55,7 @@ def main(argv=None) -> int:
         w.poll()
         print(json.dumps(w.snapshot(), indent=1))
         return 0
-    lower_priority()
+    dashboard_priority()
     try:
         lock = take_lock(Path(cfg.state_dir))
     except Busy as e:

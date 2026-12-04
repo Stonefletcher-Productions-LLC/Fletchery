@@ -11,10 +11,29 @@ import nowindow
 
 class FlagTests(unittest.TestCase):
     def test_no_window_is_added_unless_a_console_was_asked_for(self):
-        self.assertEqual(nowindow.flags_for(0), nowindow.CREATE_NO_WINDOW)
+        self.assertEqual(nowindow.flags_for(0), nowindow.CREATE_NO_WINDOW | nowindow.BELOW_NORMAL_PRIORITY)
         self.assertEqual(nowindow.flags_for(0x00004000), 0x00004000 | nowindow.CREATE_NO_WINDOW)   # below normal kept
-        self.assertEqual(nowindow.flags_for(0x00000010), 0x00000010)   # CREATE_NEW_CONSOLE: on purpose
-        self.assertEqual(nowindow.flags_for(0x00000008 | 0x200), 0x00000008 | 0x200)   # detached: no console anyway
+        self.assertEqual(nowindow.flags_for(0x00000010), 0x00000010 | nowindow.BELOW_NORMAL_PRIORITY)
+        self.assertEqual(nowindow.flags_for(0x00000008 | 0x200), 0x00000008 | 0x200 | nowindow.BELOW_NORMAL_PRIORITY)
+
+    def test_explicit_child_priority_is_preserved(self):
+        for priority in (0x20, 0x40, 0x80, 0x100, 0x4000, 0x8000):
+            with self.subTest(priority=priority):
+                self.assertEqual(nowindow.flags_for(priority), priority | nowindow.CREATE_NO_WINDOW)
+
+    @unittest.skipUnless(os.name == "nt", "Windows only")
+    def test_backend_is_normal_but_its_children_stay_below_normal(self):
+        # Run in another process so this test does not change the test runner's priority.
+        code = (
+            "import cli, ctypes, subprocess, sys; cli.dashboard_priority(); "
+            "print(ctypes.windll.kernel32.GetPriorityClass(ctypes.c_void_p(-1))); "
+            "child = subprocess.run([sys.executable, '-c', "
+            "'import ctypes; print(ctypes.windll.kernel32.GetPriorityClass(ctypes.c_void_p(-1)))'], "
+            "capture_output=True, text=True, check=True); print(child.stdout.strip())"
+        )
+        result = subprocess.run([sys.executable, '-u', '-c', code], cwd=os.path.dirname(__file__),
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.split(), ['32', '16384'], result.stderr)
 
     @unittest.skipUnless(os.name == "nt", "Windows only")
     def test_install_patches_popen_and_children_still_run(self):

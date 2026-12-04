@@ -18,6 +18,8 @@ doing right now. It flags anything that stopped moving, and it starts, tracks an
 page opens in a desktop window on the PC and as an app on your phone (over Tailscale, never the public internet).
 
 The header shows your GitHub sign-in and selected project. Click the sign-in to switch the account Fletchery uses.
+If a phone opens an older saved page with newer scripts, Fletchery refreshes its saved page once instead of staying on Connecting.
+On Windows the dashboard backend runs at normal priority so busy background cores do not stall phone requests; its child jobs still run below normal.
 The open PR total follows the project selection. If GitHub times out, Live marks the total as partial and keeps
 the last confirmed count for each affected repository. Building now shows each running check's current GitHub step,
 elapsed time and completed steps, including checks that started before the most recent workflow runs.

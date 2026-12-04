@@ -3,6 +3,7 @@
 // is old, so a quiet screen never means "nothing is happening" when it really means "the feed stopped".
 (function () {
   'use strict';
+  if (window.fletcheryRecovering) return;
   const OPEN_MS = 5000, BACK_MS = 30000, RETRY_MS = 3000, WAIT_MS = 12000;
   const STALE_S = 45;          // the feed answered, but its own data is older than this: say so
   const UPLOAD_ETA_FRESH_S = 120;
