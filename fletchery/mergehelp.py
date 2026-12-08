@@ -568,7 +568,8 @@ class MergeHelper:
 
     def arm_merges(self) -> list:
         """In every repository taken: turn on auto-merge for each open, non-draft PR into its base that lacks it, and
-        merge a "clean" one now."""
+        merge a "clean" one now - including one that GitHub already calls armed and clean but never merged itself (it
+        has happened: #3674 in LifeShare waited 94 h, #3831 24 h), so an armed PR is not skipped forever."""
         done = []
         for repo in self.repos():
             if not self.opt(repo, "autoMerge"):
@@ -589,20 +590,24 @@ class MergeHelper:
         for p in sorted(prs, key=lambda p: p.get("number") or 0):
             head = p.get("head") or {}
             n, sha = p.get("number"), head.get("sha") or ""
-            if p.get("draft") or p.get("auto_merge") or not sha or \
+            if p.get("draft") or not sha or \
                     str((head.get("repo") or {}).get("full_name") or "").lower() != repo.lower():
                 continue
             if skip & {str(lb.get("name") or "").lower() for lb in p.get("labels") or []}:
                 continue
-            key = self._tkey(repo, n, sha, "merge")
+            armed = bool(p.get("auto_merge"))
+            key = self._tkey(repo, n, sha, "merge-armed" if armed else "merge")
             if not self.may_try(key):
                 continue
             full = self.gh.api(f"repos/{repo}/pulls/{n}") or {}
-            if (full.get("head") or {}).get("sha") != sha or full.get("state") != "open" or full.get("auto_merge"):
+            if (full.get("head") or {}).get("sha") != sha or full.get("state") != "open":
                 continue
             state = full.get("mergeable_state") or ""
             if state in ("unknown", ""):
                 continue                              # GitHub is still working it out; next pass
+            armed = armed or bool(full.get("auto_merge"))
+            if armed and state != "clean":
+                continue                              # GitHub holds it: nothing for us to add
             if state != "clean" and not self._auto_allowed(repo):
                 continue                              # auto-merge is off there: merged directly once it is clean
             if state == "clean" and self._pushed_min(repo, sha) < float(self.prof.get("quietMinutes") or 0):

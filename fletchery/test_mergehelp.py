@@ -400,6 +400,37 @@ class AutoMergeTests(unittest.TestCase):
         self.helper(gh).arm_merges()
         self.assertEqual(gh.posts, [])
 
+    def test_a_clean_pr_github_armed_but_never_merged_is_merged_here(self):
+        armed = dict(pr(4), auto_merge={"merge_method": "merge"})
+        gh = FakeGH([armed], {4: dict(self.full(4, "clean"), auto_merge={"merge_method": "merge"})})
+        self.helper(gh).arm_merges()
+        self.assertEqual(gh.posts, [("repos/o/r/pulls/4/merge", {"merge_method": "merge", "sha": "a" * 40})])
+
+    def test_an_armed_pr_that_stays_blocked_is_left_alone(self):
+        armed = dict(pr(5), auto_merge={"merge_method": "merge"})
+        gh = FakeGH([armed], {5: dict(self.full(5, "blocked"), auto_merge={"merge_method": "merge"})})
+        self.helper(gh).arm_merges()
+        self.assertEqual(gh.posts, [])
+
+    def test_an_armed_pr_pushed_minutes_ago_waits_for_github(self):
+        armed = dict(pr(6), auto_merge={"merge_method": "merge"})
+        gh = FakeGH([armed], {6: dict(self.full(6, "clean"), auto_merge={"merge_method": "merge"})},
+                    pushed=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        self.helper(gh).arm_merges()
+        self.assertEqual(gh.posts, [])
+
+    def test_arming_a_head_does_not_spend_the_try_of_merging_it_once_clean(self):
+        # The bug behind #3674: the head was armed while blocked, so a "merge" try was spent; when GitHub later
+        # called the same head clean and still did not merge it, nothing tried again for four days.
+        gh = FakeGH([pr(7)], {7: self.full(7, "blocked")})
+        h = self.helper(gh)
+        h.arm_merges()
+        self.assertEqual(len(gh.posts), 1)
+        gh.prs = [dict(pr(7), auto_merge={"merge_method": "merge"})]
+        gh.full = {7: dict(self.full(7, "clean"), auto_merge={"merge_method": "merge"})}
+        h.arm_merges()
+        self.assertEqual(gh.posts[-1], ("repos/o/r/pulls/7/merge", {"merge_method": "merge", "sha": "a" * 40}))
+
     def test_the_same_head_is_armed_once_and_a_new_head_again(self):
         gh = FakeGH([pr(1)], {1: self.full(1, "blocked")})
         h = self.helper(gh)
