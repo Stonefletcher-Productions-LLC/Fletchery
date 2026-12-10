@@ -101,6 +101,12 @@ class Feed(unittest.TestCase):
         self.assertEqual([r["full_name"] for r in w.repos], [REPO])     # old and archived ones are left out
         self.assertEqual(w.interval, w.fast)                             # something runs: ask often
 
+    def test_a_project_the_profile_names_stays_listed_while_it_is_quiet(self):
+        # Polis, 2026-12-10: a configured project with no open PR, issue or run vanished from the chips row.
+        w = devwatch.DevWatch({"projects": {"Polis": ["Owner/Polis"]}}, github=FakeGitHub(world()))
+        rows = w.projects_now([{"full_name": "Owner/LifeShare"}, {"full_name": "Owner/Polis"}])
+        self.assertEqual([(p["name"], p["configured"]) for p in rows], [("Polis", True), ("LifeShare", False)])
+
     def test_snapshot(self):
         s = self.watch().snapshot()
         run = s["runs"][0]

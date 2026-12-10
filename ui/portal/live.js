@@ -691,14 +691,15 @@
   });
   $('issuePrev').addEventListener('click', () => { issuePage -= 1; loadIssues(); });
   $('issueNext').addEventListener('click', () => { issuePage += 1; loadIssues(); });
-  // Projects: the profile's (several repositories each), else one per repository with something to show.
+  // Projects: the profile's (several repositories each), else one per repository with something to show. A project the
+  // profile names stays a chip even while it is quiet (Polis, 2026-12-10).
   let picked = new Set();       // the chosen project's repositories
   function repoChips(d) {
     const seen = new Set([...(d.runs || []), ...(d.prs || []), ...(d.issues || [])].map(x => x.repo).filter(Boolean));
     for (const [name, count] of Object.entries(d.open_pr_counts || {})) if (count || name === repo) seen.add(name);
     for (const name of Object.keys(d.pr_count_status?.stale || {})) seen.add(name);
     if (d.pr_count_status) for (const r of d.repos || []) if (!Object.hasOwn(d.open_pr_counts || {}, r.name)) seen.add(r.name);
-    const projects = (d.projects || []).filter(p => p.name === repo || (p.repos || []).some(r => seen.has(r)));
+    const projects = (d.projects || []).filter(p => p.configured || p.name === repo || (p.repos || []).some(r => seen.has(r)));
     const covered = new Set(projects.flatMap(p => p.repos));
     const list = [...projects, ...[...seen].filter(r => !covered.has(r)).sort().map(r => ({name: r.split('/')[1] || r, repos: [r]}))];
     const key = p => p.repos.length > 1 ? p.name : p.repos[0];
