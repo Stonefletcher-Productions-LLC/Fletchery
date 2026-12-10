@@ -707,6 +707,11 @@ const server = http.createServer((req, res) => {
     assert.deepEqual(await solo.$$eval('#liveRepos button', l => l.map(b => b.textContent)), ['All projects', 'Acme world']);
     assert.equal(await solo.isVisible('#liveRepos'), false);      // one project: nothing to choose
     delete live.projects;
+    // A project the profile names (configured) is a chip even while it has no PR, issue or run.
+    live.projects = [{name: 'Polis', repos: ['Acme/Polis'], configured: true}];
+    await solo.reload();
+    await solo.waitForSelector('#liveRepos button:has-text("Polis")', {state: 'attached'});
+    delete live.projects;
 
     // A failed read can retain a count, leave a repo uncounted, or affect discovery alone.
     const countTile = solo.locator('#liveStats .stat').nth(2);

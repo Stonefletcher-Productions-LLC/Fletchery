@@ -82,7 +82,8 @@ class ProfileTest(unittest.TestCase):
         w.poll()
         w.repos.append({"full_name": "Acme/Art", "url": ""})
         w.repos.append({"full_name": "Acme/Site", "url": ""})
-        self.assertEqual(w.projects_now(), [{"name": "Game", "repos": [REPO, "Acme/Art"]}, {"name": "Site", "repos": ["Acme/Site"]}])
+        self.assertEqual(w.projects_now(), [{"name": "Game", "repos": [REPO, "Acme/Art"], "configured": True},
+                                            {"name": "Site", "repos": ["Acme/Site"], "configured": False}])
         self.assertTrue(any("bad" in x for x in lines))
         snap = w.snapshot()
         self.assertEqual(snap["schema"], 2)
