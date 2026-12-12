@@ -23,6 +23,7 @@ On Windows the dashboard backend runs at normal priority so busy background core
 The open PR total follows the project selection. If GitHub times out, Live marks the total as partial and keeps
 the last confirmed count for each affected repository. Building now shows each running check's current GitHub step,
 elapsed time and completed steps, including checks that started before the most recent workflow runs.
+Live flags queued runs with no jobs and no updates for 24 hours under Stuck or blocked and excludes them from the machine queue.
 Flow shows how long PR compile jobs waited for a runner, including the oldest still queued, alongside the all-jobs figure.
 If a later GitHub request times out, the dashboard keeps the runs and job steps it already received.
 A job that could not be refreshed keeps its last known step for the same attempt. A rerun starts with its own steps.

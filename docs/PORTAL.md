@@ -1,5 +1,9 @@
 # Phone portal: Fletchery on your phone
 
+If a queued workflow goes a day without an update and GitHub returns a complete, empty job list, Live links it under
+**Stuck or blocked**. It leaves the queue until GitHub reports a job or a new update. A failed job lookup alone
+never removes a run from the queue.
+
 The portal is the same page as the desktop window, served by Fletchery itself for your phone. On an iPhone you add it
 to the Home Screen from Safari and it opens like an app: no App Store, no Apple developer account. It has the three
 tabs (Live, Builds, Activity), the same controls as the window (start, stop and repeat builds, pause machines, cancel
