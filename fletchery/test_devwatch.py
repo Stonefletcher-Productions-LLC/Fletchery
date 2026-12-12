@@ -490,6 +490,26 @@ class Feed(unittest.TestCase):
         w.poll()
         return w
 
+    def test_old_queue_entry_requires_confirmed_empty_jobs(self):
+        w = self.watch_first({f"repos/{REPO}/actions/runs/8/jobs": {"jobs": []}})
+        self.addCleanup(w.store.close)
+        run = next(r for r in w.runs[REPO] if r["id"] == 8)
+        run["created_at"] = ago(3000)
+        queued = w.snapshot()["counts"]["queued"]
+        self.assertGreater(queued, 0)  # recently updated, even though created days ago
+        run["updated_at"] = ago(2000)
+        s = w.snapshot()
+        self.assertEqual(s["counts"]["queued"], queued - 1)
+        self.assertNotIn(8, [r["id"] for r in s["runs"]])
+        self.assertIn(f"jobless:{REPO}:8", [b["key"] for b in s["blockers"]])
+        w.partial_jobs[REPO] = {(8, 1)}
+        self.assertEqual(w.snapshot()["counts"]["queued"], queued)
+        w.partial_jobs.clear()
+        del w.jobs[8]
+        self.assertEqual(w.snapshot()["counts"]["queued"], queued)
+        w.jobs[8] = [{"name": "Compile", "status": "queued"}]
+        self.assertEqual(w.snapshot()["counts"]["queued"], queued)
+
     def test_only_real_blockers(self):
         sha_bad = "b" * 40
         pr_labels = [{"name": "sev: blocker"}]

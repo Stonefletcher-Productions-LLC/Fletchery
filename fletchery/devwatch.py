@@ -1352,6 +1352,7 @@ class DevWatch:
         with self._lock:
             runs_by, jobs_by, prs_by, checks_by, issues_by, runners_by = (self.runs, self.jobs, self.prs, self.checks,
                                                                            self.issues, self.runners)
+            partial_jobs = self.partial_jobs
             repos, inventory_complete, stale = self.repos, self.inventory_complete, self.stale_counts
             counts = {repo: count for repo, (count, _) in self.pr_counts.items()}
             last_ok, error = self.last_ok, self.error
@@ -1400,6 +1401,16 @@ class DevWatch:
                     start = _ts(job.get("started_at"))
                     row["progress"] = {"eta": self.store.job_remaining(repo, job, r, max(0, at - start))
                                        if start else {}}
+                # GitHub can leave a workflow queued for days without creating a job.
+                # Keep a link for investigation, but no runner can pick up an empty job list.
+                if (row["status"] == "queued" and _age(row["updated"], at) >= 86400
+                        and jobs_by.get(r["id"]) == []
+                        and (r["id"], r.get("run_attempt") or 1) not in partial_jobs.get(repo, ())):
+                    block("stuck", f"{row['name']}: GitHub lists no jobs",
+                          f"{repo} reports this run as queued without an update for at least a day. "
+                          "There is no job for a runner to pick up.", row["url"], row["updated"],
+                          f"jobless:{repo}:{row['id']}", repo)
+                    continue
                 heads = open_heads.get(repo)
                 row["pr_closed"] = bool(row["status"] in ACTIVE and row["event"].startswith("pull_request") and heads is not None
                                         and (f"#{prn}" not in heads if prn else row["branch"] and row["branch"] not in heads))
