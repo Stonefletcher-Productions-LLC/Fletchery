@@ -160,6 +160,15 @@ class Served(unittest.TestCase):
         code, body, _ = self.ask("/api/summary")
         self.assertEqual((code, json.loads(body)["project"]), (200, "Harbor"))
 
+    def test_only_authorized_static_assets_revalidate(self):
+        code, body, headers = self.ask("/portal.js", self.remote(**{"Accept-Encoding": "gzip"}))
+        self.assertEqual(code, 200)
+        conditional = {"If-None-Match": headers["ETag"]}
+        self.assertEqual(self.ask("/portal.js", self.remote(**conditional))[:2], (304, b""))
+        self.assertEqual(self.ask("/portal.css", self.remote(**conditional))[0], 200)
+        self.assertEqual(self.ask("/api/summary", self.remote(**conditional))[0], 200)
+        self.assertEqual(self.ask("/portal.js", self.remote(**conditional, **{"Tailscale-User-Login": "other"}))[0], 403)
+
     def test_text_is_sent_compressed_when_asked(self):
         import gzip
         for path in ("/", "/portal.js"):

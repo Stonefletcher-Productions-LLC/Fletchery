@@ -69,6 +69,33 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             h.set({"model": "gpt; rm -rf"})
 
+    def test_saved_opencode_model_uses_its_own_cli(self):
+        model = "opencode-go/deepseek-v4.1-flash"
+        self.helper().set({"backend": "opencode", "model": model})
+        h = self.helper()
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append((cmd, kwargs["input"]))
+            return SimpleNamespace(returncode=0, stdout='{"type":"text","part":{"text":"ok"}}\n{"type":"step_finish"}')
+
+        h._run = run
+        self.assertEqual(h.claude("test", self.dir)["summary"], "ok")
+        self.assertEqual(Path(calls[0][0][0]).stem.lower(), "opencode")
+        self.assertEqual(calls[0][0][1:], ["run", "--model", model, "--format", "json"])
+        self.assertEqual(calls[0][1], "test")
+        h._run = lambda *a, **kw: SimpleNamespace(returncode=0, stdout='{"type":"error"}')
+        with self.assertRaises(RuntimeError):
+            h.claude("test", self.dir)
+
+    def test_invalid_model_does_not_partially_change_settings(self):
+        h = self.helper()
+        with self.assertRaises(ValueError):
+            h.set({"enabled": False, "backend": "opencode", "model": "claude-opus-5-5"})
+        self.assertTrue(h.setting("enabled"))
+        self.assertEqual(h.backend(), "api")
+        self.assertIn("opencode-go/deepseek-v4.1-flash", h.view()["models"])
+
     def test_after_the_credit_expires_it_uses_the_subscription(self):
         h = self.helper(budgetUntil=(date.today() - timedelta(days=1)).isoformat())
         self.assertEqual(h.backend(), "subscription")
@@ -131,6 +158,18 @@ class PickTests(unittest.TestCase):
         self.assertEqual((job["number"], job["kind"], job["check"]["id"]), (1, "fix", 9))
         h.tried["1:" + "1" * 40 + ":fix"] = "x"
         self.assertIsNone(h.next_job())
+
+    def test_tried_conflict_does_not_become_a_check_repair(self):
+        gh = FakeGH(prs=[pr(1)], full={1: {"mergeable_state": "dirty"}})
+        h = mergehelp.MergeHelper(cfg(self.dir, autoMerge=False), gh, lambda *_: None, key_reader=lambda: "k")
+        h.tried["1:" + "a" * 40 + ":conflict"] = "x"
+        h._pushed_min = lambda *args: self.fail("already tried, should not fetch commit")
+        h._pass()
+        self.assertIn("already attempted", h.last_note)
+        self.assertFalse(h.error)
+        gh.api = lambda *a, **kw: 1 / 0
+        h._pass()
+        self.assertIn("Could not finish", h.error)
 
     def test_any_failed_check_is_taken_unless_limited_to_named_ones(self):
         checks = {"5" * 40: {"check_runs": [
@@ -260,6 +299,23 @@ class ConflictTests(unittest.TestCase):
         self.assertEqual((run["cache_read_tokens"], run["cache_write_tokens"], run["cache_write_1h_tokens"]), (900, 120, 0))
         self.assertIn("resolved the conflicts", self.gh.posts[0][1]["body"])
         self.assertFalse((self.state / "merge-helper" / "pr-7").exists())
+
+    def test_quota_failure_pauses_repairs_without_burning_the_head_or_commenting(self):
+        h = self.helper(resolve=True)
+        fake = h._run
+        def quota(cmd, **kw):
+            if cmd[0] == "claude":
+                return subprocess.CompletedProcess(cmd, 1, json.dumps({"is_error": True, "subtype": "success",
+                    "result": "You have hit your weekly limit", "num_turns": 1}), "")
+            return fake(cmd, **kw)
+        h._run = quota
+        self.assertEqual(h.do(self.job()), "paused")
+        self.assertEqual(self.gh.posts, [])
+        again = self.helper(resolve=True)
+        self.assertTrue(again.may_try(f"7:{self.sha}:conflict"))
+        self.assertIn("quota", again.why_not())
+        again.set({"backend": "opencode", "model": "opencode-go/deepseek-v4.1-flash"})
+        self.assertEqual(again.why_not(), "")
 
     def test_a_conflict_left_pushes_nothing(self):
         h = self.helper(resolve=False)

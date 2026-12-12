@@ -80,7 +80,8 @@ from pathlib import Path
 KEY_TARGET = "Fletchery:anthropic-api-key"
 KEY_ENV = "FLETCHERY_ANTHROPIC_API_KEY"
 MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2")
-BACKENDS = ("api", "subscription")
+OPENCODE_MODELS = ("opencode-go/deepseek-v4.1-flash", "opencode-go/deepseek-v4.1-pro")
+BACKENDS = ("api", "subscription", "opencode")
 DEFAULTS = {"enabled": True, "backend": "api", "model": "claude-opus-5-5", "base": "", "fixChecks": True,
             "fixCheckNames": ["Cheap checks"], "fixAllChecks": True, "budgetUsd": 230.0, "budgetFrom": "", "budgetUntil": "2026-12-01",
             "afterBudget": "subscription", "dailyUsd": 40.0, "perRunUsd": 6.0, "everyMinutes": 10, "quietMinutes": 20,
@@ -247,6 +248,22 @@ Rules:
 End with one short paragraph: the cause and what you changed."""
 
 
+class ProviderUnavailable(RuntimeError):
+    """The provider could not start a repair. Do not charge it to this PR."""
+
+
+def provider_failure(message):
+    # Never echo arbitrary CLI output (it can contain source or account details).
+    for pattern, reason in (
+        (r"weekly limit|usage limit|quota|rate.limit|too many requests|low credit|credit balance", "quota or rate limit"),
+        (r"selected model|model not found|unknown model|invalid model|model.*not available", "model unavailable"),
+        (r"unauthorized|not logged in|authentication|invalid api key", "sign-in required"),
+    ):
+        if re.search(pattern, message, re.I):
+            return reason
+    return ""
+
+
 class MergeHelper:
     def __init__(self, cfg, gh, log, run=subprocess.run, key_reader=read_key, repos=None):
         """`repos()` lists the "owner/name" repositories Live watches (app.py), taken with `repos: "watched"`."""
@@ -272,11 +289,15 @@ class MergeHelper:
         # Tries that broke on this PC (an exception, not Claude's answer): key -> {"n": count, "at": last time}.
         self.errors: dict[str, dict] = self.page.pop("_errors", {}) if isinstance(self.page.get("_errors"), dict) else {}
         self.busy = ""            # what runs now
+        self._skipped_heads = self._scan_errors = 0
         self.last_pass = ""
         self.last_note = ""
         self.error = ""
         self._next = 0.0
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._ledger_stamp = None
+        self._ledger_rows = []
+        self._pass_prs = None
         self._thread = None
 
     # ---- settings ----
@@ -288,6 +309,10 @@ class MergeHelper:
             return {}
 
     def _save_page(self) -> None:
+        with self._lock:
+            self._write_page()
+
+    def _write_page(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         tmp = self.settings_path.with_suffix(".tmp")
         tmp.write_text(json.dumps({**self.page, "_tried": dict(list(self.tried.items())[-2000:]),
@@ -298,7 +323,12 @@ class MergeHelper:
         return self.page[name] if name in PAGE_KEYS and name in self.page else self.prof[name]
 
     def set(self, data: dict) -> dict:
+        with self._lock:
+            return self._set(data)
+
+    def _set(self, data: dict) -> dict:
         changed = []
+        pending = {}
         for k in PAGE_KEYS:
             if k not in data:
                 continue
@@ -306,12 +336,19 @@ class MergeHelper:
             if k in ("enabled", "fixChecks"):
                 v = bool(v)
             elif k == "backend" and v not in BACKENDS:
-                raise ValueError("Backend is api or subscription.")
-            elif k == "model" and (not isinstance(v, str) or not re.fullmatch(r"claude-[a-z0-9-]{3,40}", v)):
+                raise ValueError("Backend is api, subscription or opencode.")
+            elif k == "model" and (not isinstance(v, str) or not re.fullmatch(r"claude-[a-z0-9-]{3,40}|[a-z0-9][a-z0-9-]*/[A-Za-z0-9._-]+", v)):
                 raise ValueError("Unknown model name.")
             if self.setting(k) != v:
                 changed.append(f"{k} {v}")
-            self.page[k] = v
+            pending[k] = v
+        backend = pending.get("backend", self.setting("backend"))
+        model = pending.get("model", self.setting("model"))
+        if (backend == "opencode") != ("/" in model):
+            raise ValueError("Choose a model for the selected backend.")
+        if backend != self.setting("backend") or model != self.setting("model"):
+            self.page.pop("_provider_pause", None)
+        self.page.update(pending)
         self._save_page()
         self._next = 0.0
         return {"changed": changed}
@@ -326,28 +363,36 @@ class MergeHelper:
 
     # ---- spend ----
     def runs(self, limit: int = 0) -> list:
-        rows = []
-        try:
-            with open(self.ledger_path, encoding="utf-8") as f:
-                for line in f:
-                    try:
-                        rows.append(json.loads(line))
-                    except ValueError:
-                        pass
-        except OSError:
-            pass
-        return rows[-limit:] if limit else rows
+        with self._lock:
+            try:
+                stat = self.ledger_path.stat()
+                stamp = (stat.st_mtime_ns, stat.st_size)
+                if stamp != self._ledger_stamp:
+                    rows = []
+                    with open(self.ledger_path, encoding="utf-8") as f:
+                        for line in f:
+                            try:
+                                row = json.loads(line)
+                                if isinstance(row, dict):
+                                    rows.append(row)
+                            except ValueError:
+                                continue
+                    self._ledger_stamp, self._ledger_rows = stamp, rows
+                return self._ledger_rows[-limit:]
+            except OSError:
+                return []
 
     def _record(self, row: dict) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
-        with open(self.ledger_path, "a", encoding="utf-8") as f:
+        with self._lock, open(self.ledger_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(row) + "\n")
 
     def spend(self) -> dict:
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         frm = str(self.prof.get("budgetFrom") or "")
-        api = [r for r in self.runs() if r.get("backend") == "api" and _day(r.get("at")) >= frm]
-        sub = [r for r in self.runs() if r.get("backend") == "subscription"]
+        rows = self.runs()
+        api = [r for r in rows if r.get("backend") == "api" and _day(r.get("at")) >= frm]
+        sub = [r for r in rows if r.get("backend") == "subscription"]
         total = round(sum(float(r.get("cost_usd") or 0) for r in api), 2)
         day = round(sum(float(r.get("cost_usd") or 0) for r in api if _day(r.get("at")) == today), 2)
         budget = float(self.prof.get("budgetUsd") or 0)
@@ -363,12 +408,16 @@ class MergeHelper:
                 "daily_cap_usd": float(self.prof.get("dailyUsd") or 0), "per_run_cap_usd": float(self.prof.get("perRunUsd") or 0),
                 "subscription_runs": len(sub),
                 "subscription_equiv_usd": round(sum(float(r.get("cost_usd") or 0) for r in sub), 2),
-                "runs_today": sum(1 for r in self.runs() if _day(r.get("at")) == today)}
+                "runs_today": sum(1 for r in rows if _day(r.get("at")) == today)}
 
     def why_not(self) -> str:
         """Why no run may start now, or ""."""
         if not self.setting("enabled"):
             return "Off."
+        pause = self.page.get("_provider_pause") or {}
+        if pause.get("backend") == self.backend() and pause.get("model") == self.setting("model") and pause.get("until", 0) > time.time():
+            return pause.get("reason", "Provider unavailable") + " Repairs paused until " + datetime.fromtimestamp(
+                pause["until"], timezone.utc).strftime("%H:%M UTC") + "."
         if self.backend() == "api":
             if not self._key():
                 return "Waiting for the API key (Credential Manager: Fletchery:anthropic-api-key)."
@@ -399,6 +448,7 @@ class MergeHelper:
     def _pass(self) -> None:
         try:
             self.error = ""
+            self._pass_prs = {}
             self.last_pass = now_iso()
             try:
                 self.arm_merges()
@@ -410,13 +460,18 @@ class MergeHelper:
                 return
             job = self.next_job()
             if not job:
-                self.last_note = "Nothing to do: no open PR conflicts with the base or has a failed check."
+                self.last_note = "No new conflict or failed check is eligible for repair."
+                if self._skipped_heads:
+                    self.last_note += f" Current revisions already attempted or waiting to retry: {self._skipped_heads}."
+                if self._scan_errors:
+                    self.error = f"Could not finish checking all repositories ({self._scan_errors} failed). See the activity log."
                 return
             self.do(job)
         except Exception as e:
             self.error = f"{type(e).__name__}: {e}"[:300]
             self.log(f"merge helper: {self.error}")
         finally:
+            self._pass_prs = None
             self.busy = ""
 
     # ---- which repositories ----
@@ -517,7 +572,13 @@ class MergeHelper:
 
     def _open_prs(self, repo: str, base: str) -> list:
         q = urllib.parse.quote(base, safe="/")
-        return self.gh.api(f"repos/{repo}/pulls?state=open&base={q}&per_page=100", paginate=True) or []
+        path = f"repos/{repo}/pulls?state=open&base={q}&per_page=100"
+        if self._pass_prs is not None and path in self._pass_prs:
+            return self._pass_prs[path]
+        prs = self.gh.api(path, paginate=True) or []
+        if self._pass_prs is not None:
+            self._pass_prs[path] = prs
+        return prs
 
     def _pushed_min(self, repo: str, sha: str) -> float:
         commit = self.gh.api(f"repos/{repo}/commits/{sha}") or {}
@@ -525,11 +586,13 @@ class MergeHelper:
 
     # ---- what to work on ----
     def next_job(self) -> dict | None:
+        self._skipped_heads = self._scan_errors = 0
         fixes = []
         for repo in self.repos():
             try:
                 job = self._next_in(repo, fixes)
             except Exception as e:          # one repository GitHub can't answer for must not stop the others
+                self._scan_errors += 1
                 self.log(f"merge helper: {repo}: {type(e).__name__}: {e}"[:300])
                 continue
             if job:
@@ -556,14 +619,23 @@ class MergeHelper:
             full = self.gh.api(f"repos/{repo}/pulls/{pr['number']}") or {}
             if (full.get("head") or {}).get("sha") not in (None, pr["sha"]):
                 continue                              # pushed while we looked
+            if full.get("state", "open") != "open" or full.get("draft"):
+                continue
+            # A conflicted head cannot be tested until the conflict is resolved.
+            dirty = full.get("mergeable_state") == "dirty"
+            if not dirty and not self.opt(repo, "fixChecks"):
+                continue
+            kind = "conflict" if dirty else "fix"
+            if not self.may_try(self._tkey(repo, pr["number"], pr["sha"], kind)):
+                self._skipped_heads += 1
+                continue
             if self._pushed_min(repo, pr["sha"]) < float(self.prof.get("quietMinutes") or 0):
-                continue                              # someone is working on it
-            if full.get("mergeable_state") == "dirty" and self.may_try(self._tkey(repo, pr["number"], pr["sha"], "conflict")):
+                continue
+            if dirty:
                 return {**pr, "kind": "conflict"}
-            if self.opt(repo, "fixChecks") and self.may_try(self._tkey(repo, pr["number"], pr["sha"], "fix")):
-                failed = self._failed_check(repo, pr["sha"])
-                if failed:
-                    fixes.append({**pr, "kind": "fix", "check": failed})
+            failed = self._failed_check(repo, pr["sha"])
+            if failed:
+                fixes.append({**pr, "kind": "fix", "check": failed})
         return None
 
     def arm_merges(self) -> list:
@@ -765,9 +837,68 @@ class MergeHelper:
         self._git(["worktree", "remove", "--force", str(wt)], repo_dir, check=False)
         shutil.rmtree(wt, ignore_errors=True)
 
-    # ---- Claude ----
+    # ---- model providers ----
+    def opencode_run(self, prompt: str, cwd: Path) -> dict:
+        """One OpenCode CLI run (`opencode run`) on the chosen model, prompt on stdin, below-normal priority.
+        OpenCode prints JSON events: text parts, and one step-finish per turn carrying tokens and cost."""
+        model = str(self.setting("model"))
+        exe = str(self.prof.get("opencode") or "opencode")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*/[A-Za-z0-9._-]+", model):
+            raise ValueError("OpenCode requires a provider/model name.")
+        executable = shutil.which(exe) or exe
+        if os.name == "nt" and executable.lower().endswith(".cmd"):
+            # The npm shim leaves a second process alive past subprocess.run's timeout.
+            native = Path(executable).parent / "node_modules" / "@opencode" / "cli" / "bin" / "opencode.exe"
+            if native.is_file():
+                executable = str(native)
+        cmd = [executable, "run", "--model", model, "--format", "json"]
+        kw = {"creationflags": BELOW_NORMAL} if os.name == "nt" else {}
+        started = time.monotonic()
+        try:
+            p = self._run(cmd, cwd=str(cwd), input=prompt, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=60 * float(self.prof.get("runMinutes") or 40), **kw)
+            out, code = p.stdout, p.returncode
+        except subprocess.TimeoutExpired as e:
+            out, code = (e.stdout or "") if isinstance(e.stdout, str) else "", -1
+        texts, cost, turns, error = [], 0.0, 0, ""
+        tin = tout = cread = cwrite = 0
+        for line in (out or "").splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            kind = ev.get("type")
+            part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+            if kind == "text":
+                texts.append(str(part.get("text") or ""))
+            elif kind == "step_finish":
+                turns += 1
+                cost += float(part.get("cost") or 0)
+                tok = part.get("tokens") or {}
+                tin += int(tok.get("input") or 0)
+                tout += int(tok.get("output") or 0)
+                cache = tok.get("cache") or {}
+                cread += int(cache.get("read") or 0)
+                cwrite += int(cache.get("write") or 0)
+            elif kind == "error":
+                error = str(part.get("message") or ev.get("error") or "opencode error")[:300]
+        if code or error or not turns:
+            reason = provider_failure(error + " " + str(getattr(p, "stderr", "") if code != -1 else ""))
+            if reason or (not turns and code != -1):
+                raise ProviderUnavailable("OpenCode: " + (reason or "no completed steps"))
+            raise RuntimeError(f"OpenCode run failed (exit {code}, {turns} completed steps)")
+        return {"backend": "opencode", "model": model, "exit": code, "seconds": round(time.monotonic() - started),
+                "cost_usd": round(cost, 4), "turns": turns, "is_error": False,
+                "subtype": "success", "input_tokens": tin, "output_tokens": tout,
+                "cache_read_tokens": cread, "cache_write_tokens": cwrite, "cache_write_1h_tokens": 0,
+                "summary": "\n".join(texts)[-1500:]}
+
     def claude(self, prompt: str, cwd: Path) -> dict:
         backend = self.backend()
+        if backend == "opencode":
+            return self.opencode_run(prompt, cwd)
         key = self._key() if backend == "api" else ""
         if backend == "api" and not key:
             raise RuntimeError("no API key")
@@ -798,6 +929,14 @@ class MergeHelper:
                 res = json.loads(out)
             except (ValueError, TypeError):
                 res = {}
+        if not isinstance(res, dict):
+            res = {}
+        if res.get("is_error") or code != 0 or not res:
+            reason = provider_failure(str(res.get("result") or ""))
+            if reason or (not res.get("num_turns") and code != -1):
+                raise ProviderUnavailable("Claude: " + (reason or "no completed turns"))
+            if code == -1:
+                raise RuntimeError("Claude timed out")
         u = res.get("usage") or {}
         cc = u.get("cache_creation") or {}
         return {"backend": backend, "model": self.setting("model"), "exit": code, "seconds": round(time.monotonic() - started),
@@ -839,6 +978,13 @@ class MergeHelper:
             repo_dir = self.clone(repo)
             wt = self._worktree(repo_dir, job)
             result, detail, r = (self._conflict(job, wt) if kind == "conflict" else self._fix(job, wt))
+        except ProviderUnavailable as e:
+            result, detail, r = "paused", str(e), {}
+            with self._lock:
+                self.tried.pop(key, None)
+                self.page["_provider_pause"] = {"backend": self.backend(), "model": self.setting("model"),
+                                                "reason": detail, "until": time.time() + 60 * max(1, float(self.prof["retryMinutes"]))}
+                self._save_page()
         except Exception as e:
             result, detail, r = "error", f"{type(e).__name__}: {e}"[:300], {}
         finally:
@@ -859,7 +1005,7 @@ class MergeHelper:
                 self.error = detail
                 detail += f" (try {self.errors[key]['n']} of {int(self.prof.get('maxErrors') or 1)}; again in " \
                           f"{float(self.prof.get('retryMinutes') or 0):g} min)"
-        elif key in self.errors:
+        elif result != "paused" and key in self.errors:
             self.errors.pop(key, None)
             self._save_page()
         row.update({"backend": self.backend(), "model": self.setting("model"), **r, "result": result, "detail": detail[:400]})
@@ -887,7 +1033,7 @@ class MergeHelper:
         marked = [f for f in files if self._has_markers(wt / f)]
         if r["is_error"] or left or marked:
             self._git(["merge", "--abort"], wt, check=False)
-            why = ("Claude stopped: " + (r["subtype"] or r["summary"][:200])) if r["is_error"] else \
+            why = ("Claude stopped: " + (r["summary"][:200] or r["subtype"])) if r["is_error"] else \
                   f"still conflicted: {', '.join((left or marked)[:8])}"
             return "gave up", why + (". " + r["summary"][-600:] if r["summary"] and not r["is_error"] else ""), r
         self._git(["add", "-A"], wt)
@@ -930,7 +1076,7 @@ class MergeHelper:
         r = self.claude(fix_prompt(job, check["name"], tail), wt)
         changed = self._git(["status", "--porcelain"], wt).stdout.strip()
         if r["is_error"]:
-            return "gave up", "Claude stopped: " + (r["subtype"] or r["summary"][:200]), r
+            return "gave up", "Claude stopped: " + (r["summary"][:200] or r["subtype"]), r
         if not changed:
             return "no change", r["summary"][-600:] or "Claude found nothing in this PR to fix.", r
         touched = [line[3:] for line in changed.splitlines()]
@@ -978,7 +1124,7 @@ class MergeHelper:
     def view(self) -> dict:
         runs = self.runs(12)
         return {"enabled": bool(self.setting("enabled")), "backend": self.backend(), "chosen": self.setting("backend"),
-                "model": self.setting("model"), "models": list(MODELS), "fix_checks": bool(self.setting("fixChecks")),
+                "model": self.setting("model"), "models": list(dict.fromkeys((*MODELS, *OPENCODE_MODELS, self.setting("model")))), "fix_checks": bool(self.setting("fixChecks")),
                 "base": self.setting("base"), "repos": self.covered(), "key_set": bool(self._key()), "busy": self.busy,
                 "waiting": self.why_not(), "note": self.last_note, "error": self.error, "last_pass": self.last_pass,
                 "spend": self.spend(),

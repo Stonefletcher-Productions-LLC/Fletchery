@@ -183,6 +183,16 @@ class HelpersTest(unittest.TestCase):
 
 
 class CausesTest(unittest.TestCase):
+    def test_unconfirmed_matches_keep_different_import_failures_separate(self):
+        def failure(n, text):
+            return dict(repo=REPO, base=BASE, number=n, title="PR", url="u", check="Build",
+                        cause="unconfirmed", tests=[text] if text else [])
+        groups = rules.problems([failure(1, "Furniture failed after 8s"), failure(2, "Furniture failed after 23s"),
+                                 failure(3, "Characters failed after 3s"), failure(4, "")])
+        self.assertEqual([len(g["prs"]) for g in groups], [2, 1, 1])
+        self.assertIn("Furniture failed", groups[0]["title"])
+        self.assertEqual(rules.summary(groups)["unconfirmed"], 4)
+
     def test_classify_order(self):
         c = lambda concl="failure", **k: {"name": "PR check / Compile and test", "conclusion": concl, **k}
         base = {"compile and test": ["LifeShare.Town.Fishing"]}
@@ -194,7 +204,8 @@ class CausesTest(unittest.TestCase):
         self.assertEqual(rules.classify(c(), failed_step="Checkout"), "machine")
         self.assertEqual(rules.classify(c(), text="Error: No space left on device"), "machine")
         self.assertEqual(rules.classify(c(), text="ShaderCompileWorker crashed", machine_patterns=(r"shadercompileworker crashed",)), "machine")
-        self.assertEqual(rules.classify(c(), base_failing=base), "base")                      # no tests to compare: the check
+        self.assertEqual(rules.classify(c(), base_failing=base), "unconfirmed")
+        self.assertEqual(rules.classify(c(), tests=["Hair"], base_failing={"compile and test": []}), "unconfirmed")
         self.assertEqual(rules.classify(c(), tests=["LifeShare.Town.Fishing"], base_failing=base), "base")
         self.assertEqual(rules.classify(c(), tests=["LifeShare.Folk.Hair"], base_failing=base), "own")   # a different test
         self.assertEqual(rules.classify(c(), retried_ok=True), "flaky")
@@ -218,7 +229,7 @@ class CausesTest(unittest.TestCase):
         self.assertEqual([(g["cause"], len(g["prs"])) for g in ps],
                          [("own", 2), ("own", 1), ("base", 3), ("machine", 2), ("machine", 1)])
         self.assertEqual(ps[0]["title"], "2 PRs fail Compile and test (Folk.Hair LOD 3, Folk.Hair LOD 4)")
-        self.assertEqual(ps[2]["title"], "3 PRs fail Compile and test because Test-Staging is red")
+        self.assertEqual(ps[2]["title"], "3 PRs fail Compile and test as on Test-Staging")
         sm = rules.summary(ps)
         self.assertEqual((sm["red"], sm["own"], sm["base"], sm["machine"], sm["problems_own"]), (8, 3, 3, 2, 2))
 

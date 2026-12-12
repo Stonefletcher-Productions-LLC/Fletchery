@@ -1352,6 +1352,7 @@ class DevWatch:
         with self._lock:
             runs_by, jobs_by, prs_by, checks_by, issues_by, runners_by = (self.runs, self.jobs, self.prs, self.checks,
                                                                            self.issues, self.runners)
+            partial_jobs = self.partial_jobs
             repos, inventory_complete, stale = self.repos, self.inventory_complete, self.stale_counts
             counts = {repo: count for repo, (count, _) in self.pr_counts.items()}
             last_ok, error = self.last_ok, self.error
@@ -1400,6 +1401,16 @@ class DevWatch:
                     start = _ts(job.get("started_at"))
                     row["progress"] = {"eta": self.store.job_remaining(repo, job, r, max(0, at - start))
                                        if start else {}}
+                # GitHub can leave a workflow queued for days without creating a job.
+                # Keep a link for investigation, but no runner can pick up an empty job list.
+                if (row["status"] == "queued" and _age(row["updated"], at) >= 86400
+                        and jobs_by.get(r["id"]) == []
+                        and (r["id"], r.get("run_attempt") or 1) not in partial_jobs.get(repo, ())):
+                    block("stuck", f"{row['name']}: GitHub lists no jobs",
+                          f"{repo} reports this run as queued without an update for at least a day. "
+                          "There is no job for a runner to pick up.", row["url"], row["updated"],
+                          f"jobless:{repo}:{row['id']}", repo)
+                    continue
                 heads = open_heads.get(repo)
                 row["pr_closed"] = bool(row["status"] in ACTIVE and row["event"].startswith("pull_request") and heads is not None
                                         and (f"#{prn}" not in heads if prn else row["branch"] and row["branch"] not in heads))
@@ -1543,7 +1554,7 @@ class DevWatch:
         bases_out = self.base_now(prs_out, prs_by, issues_out, at)
         problems = self._problems(red_checks, bases_out, prs_out)
         for g in problems:
-            if g["cause"] == "own":       # only a real bug in a PR needs someone; the rest is shown, not counted
+            if g["cause"] == "own":       # other categories are shown separately; the rest is shown, not counted
                 first = g["prs"][0]
                 block("check", g["title"], f"{g['repo']} · " + "; ".join(f"#{p['number']} {p['title']}" for p in g["prs"][:3]),
                       first["url"], g["since"], f"problem:{g['key']}", g["repo"])
@@ -1552,7 +1563,7 @@ class DevWatch:
                 fix = ", ".join(f"#{f['number']}" for f in h.get("fixes") or [])
                 block("base", f"{h['branch']} is red: {', '.join(x['name'] for x in h.get('failing') or [])[:120]}",
                       f"{h['repo']} · " + (f"fix in line: {fix}" if fix else "no fix in line yet") +
-                      (f" · {h['held']} PRs held red by it" if h.get("held") else ""), "", h.get("since") or "",
+                      (f" · {h['held']} PRs with a matching check name" if h.get("held") else ""), "", h.get("since") or "",
                       f"base:{h['repo']}:{h['branch']}", h["repo"])
         flow_out = self.flow_now(prs_out, at)
         for repo, f in ((flow_out or {}).get("repos") or {}).items():

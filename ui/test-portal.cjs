@@ -40,7 +40,7 @@ const data = {
   jobs: [job(7, 'running'), job(6, 'failed', {recipe: 'checkout-only', finished: ago(40), summary: 'git fetch failed', steps: []})],
   scratch: {checked_at: ago(20), mode: 'trim', freed_gb: 3.2},
   log: [{at: ago(5), line: 'builds: 0.4.6: job 7 queued'}, {at: ago(1), line: '<script>window.hacked = 1</script>'}],
-  merge: {enabled: true, backend: 'api', chosen: 'api', model: 'claude-opus-5-5', models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'],
+  merge: {enabled: true, backend: 'api', chosen: 'api', model: 'claude-opus-5-5', models: ['opencode-go/deepseek-v4.1-flash', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'],
     fix_checks: true, base: 'Test-Staging', key_set: true, busy: '', waiting: '', note: '#41 conflict: pushed', error: '', last_pass: ago(3),
     spend: {api_total_usd: 12.4, api_today_usd: 3.1, budget_usd: 230, budget_left_usd: 217.6, budget_until: '2026-12-01', days_left: 11,
       per_day_to_use_it: 19.78, daily_cap_usd: 40, per_run_cap_usd: 6, subscription_runs: 0, subscription_equiv_usd: 0, runs_today: 4},
@@ -115,6 +115,7 @@ const server = http.createServer((req, res) => {
       }
       posts.push([url, parsed]);
       if (mode === 'readonly') return send(403, JSON.stringify({error: 'Do this in the Fletchery window on the PC.'}), 'application/json');
+      if (url === '/api/merge/settings') Object.assign(data.merge, parsed, {chosen: parsed.backend, fix_checks: parsed.fixChecks});
       if (parsed.id === 'nope') return send(400, JSON.stringify({error: 'Build not found.'}), 'application/json');
       send(200, JSON.stringify(url === '/api/builds/add' ? {...parsed, id: 'b9'} : {ok: true}), 'application/json');
     });
@@ -228,12 +229,12 @@ const server = http.createServer((req, res) => {
     assert.match(await page.textContent('#liveFoot'), /^1 repositories watched · GitHub read [0-9]/);
     // Base health: a red base branch on top, with what fails, the first bad merge, the fix in line and what it holds red.
     assert.equal(await page.$$eval('#baseBanner .base-red', l => l.length), 1, 'only the red base shows');
-    assert.match(await page.textContent('#baseBanner'), /Test-Staging is red · for \d+ (h|d)[\s\S]*a new commit is being checked[\s\S]*Failing: PR check \/ Compile and test \(LifeShare.Town.Fishing, RouteScale\)[\s\S]*First bad: #9 Folk greetings \(Claude\)[\s\S]*Fix in line: #12 Bus lines \(checks running, merges by itself\) · tracked in #42[\s\S]*3 open PRs fail the same checks because of this; fixing Test-Staging clears them/);
+    assert.match(await page.textContent('#baseBanner'), /Test-Staging is red · for \d+ (h|d)[\s\S]*a new commit is being checked[\s\S]*Failing: PR check \/ Compile and test \(LifeShare.Town.Fishing, RouteScale\)[\s\S]*First failing revision: #9 Folk greetings \(Claude\)[\s\S]*Fix in line: #12 Bus lines \(checks running, merges by itself\) · tracked in #42[\s\S]*3 open PRs fail a check with the same name\. The causes may differ/);
     assert.equal(await page.getAttribute('#baseBanner a[href$="/pull/9"]', 'href'), 'https://github.com/Acme/Game/pull/9');
     // Why PRs are red: problems by cause; only own bugs count as stuck; machine problems can be re-run.
-    assert.match(await page.textContent('#liveCauses'), /^4 red PRs: 1 own bug · 2 inherited from a red base · 1 machine problem\. Only own bugs count as stuck\.$/);
-    assert.match(await page.textContent('#liveProblems'), /Own bug\s*PR #13 fails Compile and test \(LifeShare.Folk.Hair LOD 3\)[\s\S]*Base is red\s*2 PRs fail[\s\S]*#20 Lots · #21 Roads[\s\S]*Machine\s*PR #22/);
-    assert.match(await page.textContent('#livePrs'), /#13\s*Weather[\s\S]*Failing\s*Own bug/);
+    assert.match(await page.textContent('#liveCauses'), /^4 red PRs: 1 needs review · 2 match base · 1 machine problem\. Only review groups count as stuck\.$/);
+    assert.match(await page.textContent('#liveProblems'), /Needs review\s*PR #13 fails Compile and test \(LifeShare.Folk.Hair LOD 3\)[\s\S]*Matches base\s*2 PRs fail[\s\S]*#20 Lots · #21 Roads[\s\S]*Machine\s*PR #22/);
+    assert.match(await page.textContent('#livePrs'), /#13\s*Weather[\s\S]*Failing\s*Needs review/);
     // Queue tab: pools with what runs and waits in order, estimated start and finish, and who cancelled what.
     await page.click('#tab-queue');
     await page.waitForSelector('#queuePools .pool');
@@ -413,7 +414,7 @@ const server = http.createServer((req, res) => {
     assert.match(await page.innerText('#liveBuilding'), /Building the town[\s\S]*Last observed activity · 8 min ago[\s\S]*Machine held for 45 min[\s\S]*Job finish time unknown[\s\S]*PR #12 · Gaming PC/);
     assert.doesNotMatch(await page.innerText('#liveBuilding'), /PrCheckJob|GitHub steps/);
     assert.match(await page.innerText('#baseBanner'), /Merged before the failure/);
-    assert.doesNotMatch(await page.innerText('#baseBanner'), /First bad/);
+    assert.doesNotMatch(await page.innerText('#baseBanner'), /First failing revision/);
     suspect.first_bad = true;
     const rawUpload = output => ({...rawJob, last_output: output});
     live.building[0] = rawUpload({...uploadOutput, at: ago(3)});
@@ -446,6 +447,13 @@ const server = http.createServer((req, res) => {
     await page.selectOption('#mBackend', 'subscription');
     await page.waitForFunction(() => document.querySelector('#toast') && !document.querySelector('#toast').hidden);
     assert.deepEqual(posts[posts.length - 1], ['/api/merge/settings', {enabled: true, backend: 'subscription', model: 'claude-opus-5-5', fixChecks: true}]);
+    const savedProvider = page.waitForResponse(r => r.url().endsWith('/api/merge/settings') && r.request().postDataJSON().backend === 'opencode');
+    await page.selectOption('#mBackend', 'opencode');
+    await savedProvider;
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'provider settings fit on the phone');
+    await page.waitForFunction(() => document.querySelector('#mModel').value === 'opencode-go/deepseek-v4.1-flash');
+    assert.equal(await page.locator('#mModel option').count(), 1);
+    assert.deepEqual(posts.at(-1), ['/api/merge/settings', {enabled: true, backend: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', fixChecks: true}]);
     if (shots) await page.locator('#mergeCard').screenshot({path: path.join(shots, 'portal-merge.png')});
 
     // Builds on the phone: running and coming up first (with the running one's steps), start a build, finished ones.
@@ -587,6 +595,22 @@ const server = http.createServer((req, res) => {
       await tab.locator('#liveBuildingCard').evaluate(card => card.scrollIntoView({block: 'center'}));
       await tab.screenshot({path: path.join(shots, 'portal-live-dark.png')});
     }
+
+    // A 2880x1800 remote laptop at 200% should use both columns without desktop privileges.
+    mode = 'readonly';
+    const laptop = await browser.newContext({viewport: {width: 1440, height: 900}, deviceScaleFactor: 2});
+    const wide = await laptop.newPage();
+    watch(wide);
+    await wide.goto(base + '/#live');
+    await wide.waitForSelector('#livePrs > li', {state: 'attached'});
+    assert.ok(await wide.locator('main').evaluate(e => e.clientWidth >= 1200));
+    assert.equal(await wide.locator('#livePrs').evaluate(e => getComputedStyle(e.closest('.cols')).display), 'flex');
+    assert.equal(await wide.isVisible('#newBuildCard'), false);
+    assert.equal(await wide.isVisible('#mKeyBox'), false);
+    assert.equal(await wide.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await wide.setViewportSize({width: 820, height: 850});
+    assert.equal(await wide.locator('#livePrs').evaluate(e => getComputedStyle(e.closest('.cols')).display), 'block');
+    await laptop.close();
 
     // The desktop window: one row of tabs at the top, never the phone's bar at the bottom, at any width.
     mode = 'desktop';
