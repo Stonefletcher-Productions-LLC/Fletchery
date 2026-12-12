@@ -187,6 +187,7 @@ class Machines:
         self._partial: dict[int, str] = {}   # a job's last log line while it is still arriving
         self._steps_cache: dict[int, tuple] = {}
         with self._db() as db:
+            db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
             have = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
             for col, decl in (("pr", "INTEGER NOT NULL DEFAULT 0"), ("handled", "INTEGER NOT NULL DEFAULT 0")):  # columns added after the first release
@@ -196,7 +197,6 @@ class Machines:
     def _db(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=15, isolation_level=None)
         db.row_factory = sqlite3.Row
-        db.execute("PRAGMA journal_mode=WAL")
         return _Closing(db)
 
     # ---- the registry ----

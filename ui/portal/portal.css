@@ -182,7 +182,7 @@ dialog li { margin: 4px 0; }
 .pool li .sub { grid-column: 2; margin: 0; }
 /* Why PRs are red: one row per problem, its cause as a chip */
 .chip.c-own { background: var(--failed-bg); color: var(--failed); }
-.chip.c-base { background: var(--blocked-bg); color: var(--blocked); }
+.chip.c-unconfirmed, .chip.c-base { background: var(--blocked-bg); color: var(--blocked); }
 .chip.c-machine, .chip.c-cancelled { background: var(--hold-bg); color: var(--hold); }
 .chip.c-flaky { background: var(--queued-bg); color: var(--queued); }
 .prob .prs { margin: 2px 0 0; font-size: 13px; }
@@ -277,14 +277,14 @@ body.desktop .tabs button { flex-direction: row; gap: 7px; height: 46px; padding
 body.desktop .tabs button[aria-current="page"] { box-shadow: inset 0 -3px 0 var(--accent); }
 body.desktop .badge { position: static; }
 body.desktop .toast { bottom: 24px; }
-/* and two columns when it is wide enough */
+/* A wide remote screen has room for columns regardless of its permissions. */
 @media (min-width: 900px) {
-  body.desktop main { max-width: 1280px; padding-top: 16px; }
+  body main { max-width: 1280px; padding-top: 16px; }
   /* the person's columns (kit.js, Activity > Page layout): each fills top to bottom, so a short card leaves no gap */
-  body.desktop .cols { display: flex; align-items: flex-start; gap: 14px; }
-  body.desktop .col { flex: 1 1 0; min-width: 0; }
-  body.desktop .col:empty { display: none; }
-  body.desktop.arranging .col:empty { display: block; }
+  body .cols { display: flex; align-items: flex-start; gap: 14px; }
+  body .col { flex: 1 1 0; min-width: 0; }
+  body .col:empty { display: none; }
+  body.arranging .col:empty { display: block; }
 }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 4px 0 6px; }
 .toolbar .msg { margin: 0 0 0 6px; }
@@ -338,7 +338,8 @@ body.desktop .top { padding-top: 6px; padding-bottom: 6px; }
 body.desktop .top-row { gap: 6px; }
 body.desktop .fresh { margin-top: -4px; }
 .form-row > label { min-width: 0; }
-.form-row input { width: 100%; min-width: 0; }
+.form-row input, .form-row select { width: 100%; min-width: 0; }
+@media (max-width: 540px) { #mergeForm .form-row { grid-template-columns: minmax(0, 1fr); } }
 
 /* Changes: where each change is in the whole process (live.js changeRow, machineAct) */
 .lead { margin-bottom: 6px; }

@@ -1554,7 +1554,7 @@ class DevWatch:
         bases_out = self.base_now(prs_out, prs_by, issues_out, at)
         problems = self._problems(red_checks, bases_out, prs_out)
         for g in problems:
-            if g["cause"] == "own":       # only a real bug in a PR needs someone; the rest is shown, not counted
+            if g["cause"] == "own":       # other categories are shown separately; the rest is shown, not counted
                 first = g["prs"][0]
                 block("check", g["title"], f"{g['repo']} · " + "; ".join(f"#{p['number']} {p['title']}" for p in g["prs"][:3]),
                       first["url"], g["since"], f"problem:{g['key']}", g["repo"])
@@ -1563,7 +1563,7 @@ class DevWatch:
                 fix = ", ".join(f"#{f['number']}" for f in h.get("fixes") or [])
                 block("base", f"{h['branch']} is red: {', '.join(x['name'] for x in h.get('failing') or [])[:120]}",
                       f"{h['repo']} · " + (f"fix in line: {fix}" if fix else "no fix in line yet") +
-                      (f" · {h['held']} PRs held red by it" if h.get("held") else ""), "", h.get("since") or "",
+                      (f" · {h['held']} PRs with a matching check name" if h.get("held") else ""), "", h.get("since") or "",
                       f"base:{h['repo']}:{h['branch']}", h["repo"])
         flow_out = self.flow_now(prs_out, at)
         for repo, f in ((flow_out or {}).get("repos") or {}).items():

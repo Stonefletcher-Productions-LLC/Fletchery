@@ -171,17 +171,17 @@
         el('h2', null, name + ' is red · for ', since(h.since), h.checking && !waiting ? ' · a new commit is being checked' : ''),
         el('p', null, el('b', {text: 'Failing: '}), (h.failing || []).map(f => f.name + tests(f)).join(' · ') || 'a check'),
         pendingChecks,
-        first ? el('p', null, el('b', {text: first.first_bad ? 'First bad: ' : 'Merged before the failure: '}), prLink(first), ' ' + (first.title || '') + (first.agent ? ' (' + first.agent + ')' : ''),
+        first ? el('p', null, el('b', {text: first.first_bad ? 'First failing revision: ' : 'Merged before the failure: '}), prLink(first), ' ' + (first.title || '') + (first.agent ? ' (' + first.agent + ')' : ''),
           sus.length > 1 ? [' · also merged since the last green: ', ...sep(sus.filter(x => x !== first).map(prLink))] : '') : null,
         el('p', null, el('b', {text: 'Fix in line: '}), (h.fixes || []).length ? sep(h.fixes.map(f => [a(f.url, '', '#' + f.number), ' ' + (f.title || '') +
           ' (' + (CHK[f.state] || f.state || 'waiting') + (f.auto_merge ? ', merges by itself' : '') + ')'])) : 'none yet',
           (h.issues || []).length ? [' · tracked in ', ...sep(h.issues.map(i => a(i.url, '', '#' + i.number)))] : ''),
-        h.held ? el('p', {class: 'sub', text: h.held + ' open PR' + (h.held > 1 ? 's fail' : ' fails') + ' the same check' + (h.held > 1 ? 's' : '') + ' because of this; fixing ' + h.branch + ' clears ' + (h.held > 1 ? 'them' : 'it') + '.'}) : null);
+        h.held ? el('p', {class: 'sub', text: h.held + ' open PR' + (h.held > 1 ? 's fail' : ' fails') + ' a check with the same name. The causes may differ.'}) : null);
     }));
   }
   // ---- Why PRs are red: problems by cause (rules.py) ----
-  const CAUSE = {own: 'Own bug', base: 'Base is red', machine: 'Machine', flaky: 'Flaky', cancelled: 'Cancelled'};
-  const CAUSE_N = {own: ['own bug', 'own bugs'], base: ['inherited from a red base', 'inherited from a red base'],
+  const CAUSE = {own: 'Needs review', unconfirmed: 'Check name only', base: 'Matches base', machine: 'Machine', flaky: 'Flaky', cancelled: 'Cancelled'};
+  const CAUSE_N = {own: ['needs review', 'need review'], unconfirmed: ['unconfirmed', 'unconfirmed'], base: ['matches base', 'match base'],
                    machine: ['machine problem', 'machine problems'], flaky: ['flaky', 'flaky'], cancelled: ['cancelled', 'cancelled']};
   function problemRow(g) {
     const again = desk() && ['machine', 'cancelled', 'flaky'].includes(g.cause) ? g.prs.filter(p => p.job).slice(0, 4) : [];
@@ -198,7 +198,7 @@
     $('liveProblemsCard').classList.toggle('calm', !probs.length);
     const parts = repo ? [] : Object.keys(CAUSE).filter(k => c[k]).map(k => c[k] + ' ' + CAUSE_N[k][c[k] > 1 ? 1 : 0]);
     $('liveCauses').textContent = red ? red + ' red PR' + (red > 1 ? 's' : '') + (parts.length ? ': ' + parts.join(' · ') : '') +
-      '. Only own bugs count as stuck.' : '';
+      '. Only review groups count as stuck.' : '';
     $('liveCauses').hidden = !red;
     fill($('liveProblems'), probs.map(problemRow), 'No PR is red.');
   }
@@ -244,7 +244,7 @@
     const b = $('b-queue');
     if (b) { const w = q.waiting || 0; b.hidden = !w; b.textContent = w > 99 ? '99+' : String(w || ''); }
   }
-  // Whether a blocker reached the phone (alerts.py): waiting out its rule, alerted, snoozed, or never alerts.
+  // Alert rule state, independent of push delivery (alerts.py): waiting out its rule, alerted, snoozed, or never alerts.
   const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
   function snooze(body, hours, text) {
     const b = el('button', {type: 'button', class: 'small', text});
@@ -264,7 +264,7 @@
     if (x.snoozed_until) return el('p', {class: 'sub alarm'}, el('span', {class: 'chip', text: 'Snoozed'}), ' until ' + clock(x.snoozed_until),
       desk() ? el('span', {class: 'ctl'}, snooze(keyed, 0, 'Unsnooze'), snooze({group: x.group}, 0, 'Unsnooze group')) : null);
     if (x.state !== 'firing') return null;
-    return el('p', {class: 'sub alarm'}, el('span', {class: 'chip bad', text: 'Alerted'}),
+    return el('p', {class: 'sub alarm'}, el('span', {class: 'chip bad', text: 'Active alert'}),
       desk() ? el('span', {class: 'ctl'}, ' Snooze ', snooze(keyed, 1, '1 h'), snooze(keyed, 4, '4 h'), snooze(keyed, 24, '24 h'),
         x.group ? snooze({group: x.group}, 4, 'Group 4 h') : null) : null);
   }

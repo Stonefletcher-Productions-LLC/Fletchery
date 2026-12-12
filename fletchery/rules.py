@@ -238,11 +238,12 @@ def required_checks(branch_rules, protection) -> list:
 #   machine    the system broke, not the code (OpenTelemetry "error"): no verdict ("No result", unless the check says
 #              the PR no longer merges cleanly), a startup failure, a timeout with no failed step, a failed setup step
 #              (checkout, LFS, disk), or a known machine message
-#   base       the same check fails on the PR's base branch right now (and, where both name tests, the same tests)
-#   flaky      the same check failed and then passed on the same commit (Trunk's pass-on-retry)
-#   own        anything else: a real bug in this PR
-CAUSES = ("own", "base", "machine", "flaky", "cancelled")
-CAUSE_WORDS = {"own": "Own bug", "base": "Base is red", "machine": "Machine problem", "flaky": "Flaky", "cancelled": "Cancelled"}
+#   base       the same check and failure signature occur on both revisions
+#   unconfirmed  the same check fails, but one or both revisions lack failure details
+#   flaky      the same check has both passed and failed on the same commit (Trunk's pass-on-retry)
+#   own        anything else needs review on the PR
+CAUSES = ("own", "unconfirmed", "base", "machine", "flaky", "cancelled")
+CAUSE_WORDS = {"own": "Needs review", "unconfirmed": "Check name only", "base": "Matches base", "machine": "Machine problem", "flaky": "Flaky", "cancelled": "Cancelled"}
 SETUP_STEP = re.compile(r"^(set up|check ?out|git |fetch|lfs|clean|free|disk|download|prepare|restore|cache|install|"
                         r"wait for (a )?(machine|lease|slot)|reserve|acquire)", re.I)
 MACHINE_TEXT = (r"no result", r"runner .*(lost|shut ?down|offline|stopped)", r"lost communication", r"no space left",
@@ -283,7 +284,9 @@ def classify(check: dict, *, failed_step: str = "", tests=(), text: str = "", ba
     if base_failing and _norm(check.get("name")) in base_failing:
         theirs = {_fp(t) for t in base_failing[_norm(check.get("name"))] or ()}
         mine = {_fp(t) for t in tests or ()}
-        if not theirs or not mine or theirs & mine:
+        if not theirs or not mine:
+            return "flaky" if retried_ok else "unconfirmed"
+        if theirs & mine:
             return "base"
     if retried_ok:
         return "flaky"
@@ -297,8 +300,8 @@ def problems(failures: list) -> list:
     groups: dict = {}
     for f in failures:
         cause = f["cause"]
-        if cause == "base":
-            key = f"base:{f['repo']}:{f['base']}:{_norm(f['check'])}"
+        if cause in ("base", "unconfirmed"):
+            key = f"{cause}:{f['repo']}:{f['base']}:{_norm(f['check'])}"
         elif cause == "machine":
             key = f"machine:{f.get('runner') or 'unknown'}:{_norm(f['check'])}"
         elif cause == "cancelled":
@@ -328,14 +331,16 @@ def _problem_title(g: dict) -> str:
     n = len(g["prs"])
     who = f"PR #{g['prs'][0]['number']}" if n == 1 else f"{n} PRs"
     test = f" ({', '.join(g['tests'][:2])})" if g["tests"] else ""
+    if g["cause"] == "unconfirmed":
+        return f"{who} and {g['base']} fail {g['check']}. Compare logs to confirm the cause."
     if g["cause"] == "base":
-        return f"{who} fail{'s' if n == 1 else ''} {g['check']}{test} because {g['base']} is red"
+        return f"{who} fail{'s' if n == 1 else ''} {g['check']}{test} as on {g['base']}"
     if g["cause"] == "machine":
         return f"{who}: {g['check']} gave no verdict on {g['runner'] or 'a machine'}; re-run"
     if g["cause"] == "cancelled":
         return f"{who}: a check was cancelled; re-run"
     if g["cause"] == "flaky":
-        return f"{who}: {g['check']} failed, then passed on the same commit"
+        return f"{who}: {g['check']} has both passed and failed on the same commit"
     return f"{who} fail{'s' if n == 1 else ''} {g['check']}{test}"
 
 

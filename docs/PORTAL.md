@@ -4,6 +4,10 @@ If a queued workflow goes a day without an update and GitHub returns a complete,
 **Stuck or blocked**. It leaves the queue until GitHub reports a job or a new update. A failed job lookup alone
 never removes a run from the queue.
 
+At 900 CSS pixels and wider, remote screens use the saved dashboard columns. A wider window grants no additional controls.
+An active alert means the rule fired. It does not confirm that a phone received a notification.
+A check name shared by a PR and its base is an unconfirmed match until failure details are available on both.
+
 The portal is the same page as the desktop window, served by Fletchery itself for your phone. On an iPhone you add it
 to the Home Screen from Safari and it opens like an app: no App Store, no Apple developer account. It has the three
 tabs (Live, Builds, Activity), the same controls as the window (start, stop and repeat builds, pause machines, cancel

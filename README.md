@@ -52,7 +52,7 @@ the top right.
 
 | Tab | What it shows |
 |---|---|
-| **Live** | A **red banner** over the build and activity views when a base branch (main, Test-Staging…) is red: which checks and tests fail, for how long, the first bad merge, the fix in line and how many PRs it holds red. **Why PRs are red** (each red PR's cause: its own bug, inherited from a red base branch, a machine problem, flaky, or cancelled; failures with the same cause, check and test are one problem, and only own bugs count as stuck), **Flow** at the top (is work moving: merges in the last hour and day, time since the last merge into each base branch, PR-to-merge time, wait for a machine, how often a base branch went red, and a plain verdict: Moving, Slow, Stopped or Idle), **Building now** (every build on every machine, whether Fletchery or a GitHub job started it), **Agents** (one row per Claude or Codex branch active in the last day: its PR or branch, what it waits on, when it last moved), **Stuck or blocked**, **Machines** (what each one is doing, CPU, RAM, disk), **Runners** (online, busy, idle, with the job and step), **GitHub Actions** runs with the current step, and **Open pull requests** with their checks. With several projects, chips under the numbers show one at a time. |
+| **Live** | A **red banner** over the build and activity views when a base branch (main, Test-Staging…) is red: which checks and tests fail, for how long, the first observed failing revision, proposed fixes and how many PRs fail a check with the same name. **Why PRs are red** (each red PR's cause: needs review, a matching failure on the base, an unconfirmed check-name match, a machine problem, flaky, or cancelled; failures with the same cause, check and test are one problem, and only groups needing review count as stuck), **Flow** at the top (is work moving: merges in the last hour and day, time since the last merge into each base branch, PR-to-merge time, wait for a machine, how often a base branch went red, and a plain verdict: Moving, Slow, Stopped or Idle), **Building now** (every build on every machine, whether Fletchery or a GitHub job started it), **Agents** (one row per Claude or Codex branch active in the last day: its PR or branch, what it waits on, when it last moved), **Stuck or blocked**, **Machines** (what each one is doing, CPU, RAM, disk), **Runners** (online, busy, idle, with the job and step), **GitHub Actions** runs with the current step, and **Open pull requests** with their checks. With several projects, chips under the numbers show one at a time. |
 | **Queue** | **Waiting for a machine**: one block per kind of machine (runners with the same labels) with how many are busy, offline and waiting, today's wait (median and p90) and how much of the last day they were in use; then what runs (with time left) and what waits, in order, each with an estimated start and finish learned from how long the same job took before ("still being learned" until it knows). **Waiting for a machine's hold**, and **Cancelled today** with who or what cancelled each run: a press in Fletchery, a person named by GitHub, a newer run of the same check, or "outside Fletchery" when GitHub does not say |
 | **Issues** | GitHub issues grouped by repository. Search titles, issue numbers, labels or assignees, and choose Open, Closed or All. Open an issue on GitHub or drill into one repository to page through its matching issues. |
 | **Builds** | **Running and coming up**, **Start a build** (version and branch; later, daily or with the Full tests under *Later, daily or with Full tests*), **Finished builds** with their download links, and the **Build machines** |
@@ -124,10 +124,10 @@ The window and the phone have the same controls. Anything that stops work asks f
 
 `workers.portal.controls: false` in the profile makes the phone read-only; the window always has the controls.
 
-## Claude merge helper
+## Merge helper
 
-The **Claude merge helper** card (Live tab) keeps pull requests landable. Every 10 minutes it looks at the open PRs into
-the base branch. A PR that conflicts with the base gets the base merged in, and Claude resolves the conflicted files.
+The **merge helper** card (Live tab) keeps pull requests landable. Every 10 minutes it looks at the open PRs into
+the base branch. A PR that conflicts with the base gets the base merged in, and the selected provider attempts to resolve conflicts.
 With "Also fix failed checks" on, a PR whose newest commit failed any check (Compile and test as well as Cheap checks) gets the
 smallest fix. A failure reported as a legacy commit status counts too: the PR check uses those for the generated-content
 commits it pushes with its own token, which start no workflow run. Fletchery checks the result, commits it and pushes
@@ -135,7 +135,7 @@ the PR's branch with a normal push (never forced), and
 comments on the PR once. It never approves, re-runs or skips a check. It does merge: every open, non-draft PR into
 the base gets auto-merge turned on (or is merged at once when its checks are already green), so the required checks
 decide when it lands. Label a PR `do-not-merge` to keep it out.
-One PR at a time, one try per commit, Claude running at below-normal priority with file tools and read-only git.
+The helper works on one PR at a time at below-normal priority. Provider quota, sign-in and model errors pause repairs without using up the attempt for that revision. Checks and auto-merge continue.
 A try that breaks on the PC itself (git, disk or network) does not count: it is tried again after 30 minutes, and
 only after the third break does the PR get a comment saying it needs a person.
 It takes every repository Live watches, not only the profile's: the profile's repository into its `baseBranch`,
@@ -149,6 +149,7 @@ repository's *Allow auto-merge* setting is off, its PRs are merged directly once
   to the `claude` process of each run. Or from a console: `cmdkey /generic:Fletchery:anthropic-api-key /user:anthropic
   /pass:<key>`. Limits: `perRunUsd` per run, `dailyUsd` a day, `budgetUsd` in all; after `budgetUntil` it moves to the
   subscription by itself.
+- **OpenCode** uses the local OpenCode CLI and a provider/model identifier. Its own permissions and account apply.
 - **Claude subscription**: the Claude Code sign-in on this PC. Any `ANTHROPIC_*` key is removed from the run.
 
 The card shows what the API credit has spent, today and in all, what is left, and every run with its cost. **Test the
@@ -223,7 +224,7 @@ A small JSON file. Only `name` and `repo` are required; everything else is optio
 In the starter profile, set `workers.portal.live.autoRerun` to `true` to retry machine failures automatically.
 `autoRequeue` restores cancelled, never-started jobs in repositories using the `pr-check.yml` workflow and
 `Compile and test` job names. `autoUnjam` permits idle build-machine restarts when the machine can sign itself
-back in. Set `workers.mergeHelper.enabled` to `true` to enable the Claude merge helper, and review its repository
+back in. Set `workers.mergeHelper.enabled` to `true` to enable the merge helper, and review its repository
 scope and auto-merge settings first.
 
 **GitHub issue coverage.** Issues reads repositories accessible to the selected GitHub account, including inactive

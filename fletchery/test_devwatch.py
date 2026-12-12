@@ -439,7 +439,7 @@ class Feed(unittest.TestCase):
         self.assertEqual(details(), {"main": ["Test 3"], "staging": ["Test 2"]})
 
     def test_red_checks_grouped_by_cause(self):
-        # PR #13 fails the same check as its red base (inherited); PR #12 fails in a setup step (the machine).
+        # PR #13 fails the same check as its red base without a matching test; PR #12 fails in a setup step (the machine).
         main, sha_ok, sha_bad = "c" * 40, "a" * 40, "b" * 40
         w = self.watch_first({
             f"repos/{REPO}/branches/main": base_branch(main),
@@ -453,10 +453,10 @@ class Feed(unittest.TestCase):
                 {"name": "Set up job", "conclusion": "success"}, {"name": "Checkout with LFS", "conclusion": "failure"}]}})
         s = w.snapshot()
         by = {(g["cause"], g["prs"][0]["number"]) for g in s["problems"]}
-        self.assertEqual(by, {("base", 13), ("machine", 12)})
-        self.assertEqual(s["causes"], {"own": 0, "base": 1, "machine": 1, "flaky": 0, "cancelled": 0, "red": 2, "problems_own": 0})
+        self.assertEqual(by, {("unconfirmed", 13), ("machine", 12)})
+        self.assertEqual(s["causes"], {"own": 0, "base": 0, "unconfirmed": 1, "machine": 1, "flaky": 0, "cancelled": 0, "red": 2, "problems_own": 0})
         self.assertNotIn("check", {b["kind"] for b in s["blockers"]})     # nothing of their own to fix
-        self.assertEqual({p["number"]: p["checks"].get("cause") for p in s["prs"]}, {12: "machine", 13: "base"})
+        self.assertEqual({p["number"]: p["checks"].get("cause") for p in s["prs"]}, {12: "machine", 13: "unconfirmed"})
         g = next(g for g in s["problems"] if g["cause"] == "machine")
         self.assertEqual(g["runner"], "ALEX-PC-unreal-light")
 

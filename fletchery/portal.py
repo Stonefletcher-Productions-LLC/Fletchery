@@ -31,6 +31,7 @@ phone for finished builds and anything Live lists as stuck. See docs/PORTAL.md."
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import re
 import threading
@@ -358,7 +359,7 @@ class Portal:
             def log_message(self, *a):
                 pass
 
-            def _send(self, code: int, body: bytes, ctype: str = "application/json", cache: str = "no-store") -> None:
+            def _send(self, code: int, body: bytes, ctype: str = "application/json", cache: str = "no-store", etag: str = "") -> None:
                 # Phones often reach the PC through a slow Tailscale relay, so text is sent compressed when asked.
                 squeeze = (len(body) > 1024 and not ctype.startswith("image/")
                            and "gzip" in (self.headers.get("Accept-Encoding") or "").lower())
@@ -368,12 +369,15 @@ class Portal:
                 self.send_header("Content-Type", ctype)
                 if squeeze:
                     self.send_header("Content-Encoding", "gzip")
+                if etag:
+                    self.send_header("ETag", etag)
                 self.send_header("Vary", "Accept-Encoding")
                 self.send_header("Cache-Control", cache)
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("Content-Security-Policy", CSP)
-                self.send_header("Content-Length", str(len(body)))
+                if code != 304:
+                    self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(body)
@@ -396,7 +400,12 @@ class Portal:
                 if path in STATIC:
                     name, ctype = STATIC[path]
                     try:
-                        return self._send(200, (UI / name).read_bytes(), ctype, "no-cache")
+                        body = (UI / name).read_bytes()
+                        # One weak validator for both compressed and identity responses. Never cache API data.
+                        tag = '"' + hashlib.sha256(body).hexdigest() + '"'
+                        candidates = {x.strip().removeprefix("W/") for x in self.headers.get("If-None-Match", "").split(",")}
+                        fresh = tag in candidates or "*" in candidates
+                        return self._send(304 if fresh else 200, b"" if fresh else body, ctype, "no-cache", "W/" + tag)
                     except OSError:
                         return self._json(404, {"error": "not found"})
                 if path == "/api/status" and desktop:   # the window's "is the backend up?"; nothing more
