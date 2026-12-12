@@ -80,7 +80,7 @@ from pathlib import Path
 KEY_TARGET = "Fletchery:anthropic-api-key"
 KEY_ENV = "FLETCHERY_ANTHROPIC_API_KEY"
 MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2")
-BACKENDS = ("api", "subscription")
+BACKENDS = ("api", "subscription", "opencode")
 DEFAULTS = {"enabled": True, "backend": "api", "model": "claude-opus-5-5", "base": "", "fixChecks": True,
             "fixCheckNames": ["Cheap checks"], "fixAllChecks": True, "budgetUsd": 230.0, "budgetFrom": "", "budgetUntil": "2026-12-01",
             "afterBudget": "subscription", "dailyUsd": 40.0, "perRunUsd": 6.0, "everyMinutes": 10, "quietMinutes": 20,
@@ -306,8 +306,8 @@ class MergeHelper:
             if k in ("enabled", "fixChecks"):
                 v = bool(v)
             elif k == "backend" and v not in BACKENDS:
-                raise ValueError("Backend is api or subscription.")
-            elif k == "model" and (not isinstance(v, str) or not re.fullmatch(r"claude-[a-z0-9-]{3,40}", v)):
+                raise ValueError("Backend is api, subscription or opencode.")
+            elif k == "model" and (not isinstance(v, str) or not re.fullmatch(r"claude-[a-z0-9-]{3,40}|[a-z0-9][a-z0-9-]*/[A-Za-z0-9._-]+", v)):
                 raise ValueError("Unknown model name.")
             if self.setting(k) != v:
                 changed.append(f"{k} {v}")
@@ -765,9 +765,59 @@ class MergeHelper:
         self._git(["worktree", "remove", "--force", str(wt)], repo_dir, check=False)
         shutil.rmtree(wt, ignore_errors=True)
 
-    # ---- Claude ----
+    # ---- model providers ----
+    def opencode_run(self, prompt: str, cwd: Path) -> dict:
+        """One OpenCode CLI run (`opencode run`) on the chosen model, prompt on stdin, below-normal priority.
+        OpenCode prints JSON events: text parts, and one step-finish per turn carrying tokens and cost."""
+        model = str(self.setting("model"))
+        exe = str(self.prof.get("opencode") or "opencode")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*/[A-Za-z0-9._-]+", model):
+            raise ValueError("OpenCode requires a provider/model name.")
+        cmd = [shutil.which(exe) or exe, "run", "--model", model, "--format", "json"]
+        kw = {"creationflags": BELOW_NORMAL} if os.name == "nt" else {}
+        started = time.monotonic()
+        try:
+            p = self._run(cmd, cwd=str(cwd), input=prompt, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=60 * float(self.prof.get("runMinutes") or 40), **kw)
+            out, code = p.stdout, p.returncode
+        except subprocess.TimeoutExpired as e:
+            out, code = (e.stdout or "") if isinstance(e.stdout, str) else "", -1
+        texts, cost, turns, error = [], 0.0, 0, ""
+        tin = tout = cread = cwrite = 0
+        for line in (out or "").splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            kind = ev.get("type")
+            part = ev.get("part") if isinstance(ev.get("part"), dict) else {}
+            if kind == "text":
+                texts.append(str(part.get("text") or ""))
+            elif kind == "step_finish":
+                turns += 1
+                cost += float(part.get("cost") or 0)
+                tok = part.get("tokens") or {}
+                tin += int(tok.get("input") or 0)
+                tout += int(tok.get("output") or 0)
+                cache = tok.get("cache") or {}
+                cread += int(cache.get("read") or 0)
+                cwrite += int(cache.get("write") or 0)
+            elif kind == "error":
+                error = str(part.get("message") or ev.get("error") or "opencode error")[:300]
+        if code or error or not turns:
+            raise RuntimeError(f"OpenCode run failed (exit {code}, {turns} completed steps)")
+        return {"backend": "opencode", "model": model, "exit": code, "seconds": round(time.monotonic() - started),
+                "cost_usd": round(cost, 4), "turns": turns, "is_error": False,
+                "subtype": "success", "input_tokens": tin, "output_tokens": tout,
+                "cache_read_tokens": cread, "cache_write_tokens": cwrite, "cache_write_1h_tokens": 0,
+                "summary": "\n".join(texts)[-1500:]}
+
     def claude(self, prompt: str, cwd: Path) -> dict:
         backend = self.backend()
+        if backend == "opencode":
+            return self.opencode_run(prompt, cwd)
         key = self._key() if backend == "api" else ""
         if backend == "api" and not key:
             raise RuntimeError("no API key")

@@ -69,6 +69,23 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             h.set({"model": "gpt; rm -rf"})
 
+    def test_saved_opencode_model_uses_its_own_cli(self):
+        model = "opencode-go/deepseek-v4.1-flash"
+        self.helper().set({"backend": "opencode", "model": model})
+        h = self.helper()
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append((cmd, kwargs["input"]))
+            return SimpleNamespace(returncode=0, stdout='{"type":"text","part":{"text":"ok"}}\n{"type":"step_finish"}')
+
+        h._run = run
+        self.assertEqual(h.claude("test", self.dir)["summary"], "ok")
+        self.assertEqual(calls, [([mergehelp.shutil.which("opencode") or "opencode", "run", "--model", model, "--format", "json"], "test")])
+        h._run = lambda *a, **kw: SimpleNamespace(returncode=0, stdout='{"type":"error"}')
+        with self.assertRaises(RuntimeError):
+            h.claude("test", self.dir)
+
     def test_after_the_credit_expires_it_uses_the_subscription(self):
         h = self.helper(budgetUntil=(date.today() - timedelta(days=1)).isoformat())
         self.assertEqual(h.backend(), "subscription")
