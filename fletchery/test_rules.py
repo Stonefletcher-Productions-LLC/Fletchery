@@ -183,6 +183,16 @@ class HelpersTest(unittest.TestCase):
 
 
 class CausesTest(unittest.TestCase):
+    def test_unconfirmed_matches_keep_different_import_failures_separate(self):
+        def failure(n, text):
+            return dict(repo=REPO, base=BASE, number=n, title="PR", url="u", check="Build",
+                        cause="unconfirmed", tests=[text] if text else [])
+        groups = rules.problems([failure(1, "Furniture failed after 8s"), failure(2, "Furniture failed after 23s"),
+                                 failure(3, "Characters failed after 3s"), failure(4, "")])
+        self.assertEqual([len(g["prs"]) for g in groups], [2, 1, 1])
+        self.assertIn("Furniture failed", groups[0]["title"])
+        self.assertEqual(rules.summary(groups)["unconfirmed"], 4)
+
     def test_classify_order(self):
         c = lambda concl="failure", **k: {"name": "PR check / Compile and test", "conclusion": concl, **k}
         base = {"compile and test": ["LifeShare.Town.Fishing"]}

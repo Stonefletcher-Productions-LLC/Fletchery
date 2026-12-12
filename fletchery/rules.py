@@ -302,6 +302,8 @@ def problems(failures: list) -> list:
         cause = f["cause"]
         if cause in ("base", "unconfirmed"):
             key = f"{cause}:{f['repo']}:{f['base']}:{_norm(f['check'])}"
+            if cause == "unconfirmed":
+                key += ":" + _fp((f.get("tests") or [""])[0])
         elif cause == "machine":
             key = f"machine:{f.get('runner') or 'unknown'}:{_norm(f['check'])}"
         elif cause == "cancelled":
@@ -332,7 +334,8 @@ def _problem_title(g: dict) -> str:
     who = f"PR #{g['prs'][0]['number']}" if n == 1 else f"{n} PRs"
     test = f" ({', '.join(g['tests'][:2])})" if g["tests"] else ""
     if g["cause"] == "unconfirmed":
-        return f"{who} and {g['base']} fail {g['check']}. Compare logs to confirm the cause."
+        detail = (" (" + g["tests"][0] + ")") if g["tests"] else ""
+        return f"{who} fail{'s' if n == 1 else ''} {g['check']}{detail}. The same check failed on {g['base']}. Compare logs."
     if g["cause"] == "base":
         return f"{who} fail{'s' if n == 1 else ''} {g['check']}{test} as on {g['base']}"
     if g["cause"] == "machine":
