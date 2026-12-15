@@ -176,6 +176,28 @@ class RecheckTest(unittest.TestCase):
         r.tick()
         self.assertEqual(len(self.gh.calls), 2)
 
+    def test_reruns_machine_failed_base_branch_when_machine_is_healthy(self):
+        s = snap([])
+        s["bases"] = [{"repo": REPO, "branch": "Test-Staging", "state": "red", "required": True, "checking": False,
+                       "failing": [{"name": "PR check / Compile and test", "tests": []}],
+                       "machine_failures": [{"name": "PR check / Compile and test", "job": 901, "runner": "NODE-unreal-pr",
+                                             "cause": "machine", "tests": ["Check out failed"]}]}]
+        state = {"snap": s}
+        r = self.make(state)
+        out = r.round()
+        self.assertEqual([(d.get("branch"), d["job"]) for d in out], [("Test-Staging", 901)])
+        self.assertEqual(self.gh.calls, [("POST", f"repos/{REPO}/actions/jobs/901/rerun")])
+        self.assertEqual(r.round(), [])
+        # Already checking: leave alone
+        s["bases"][0]["checking"] = True
+        s["bases"][0]["machine_failures"][0]["job"] = 902
+        self.assertEqual(r.round(), [])
+        # Machine in trouble: wait until healthy
+        s["bases"][0]["checking"] = False
+        s["blockers"] = [{"key": "jam:node:77", "title": "NODE jammed"}]
+        self.assertEqual(r.round(), [])
+        self.assertRegex(r.view()["waiting"][0]["why"], "NODE is in trouble")
+
 
 class FlowFreshTest(unittest.TestCase):
     def test_untouched_prs_do_not_count_as_waiting(self):

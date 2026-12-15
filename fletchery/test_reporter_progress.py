@@ -120,3 +120,74 @@ class RunnerUpload(unittest.TestCase):
         self.assertEqual(self.latest()["label"], "Generated asset upload failed")
         self.lease["acquiredUtc"] = self.iso(-4)
         self.assertIsNone(self.latest())
+
+
+class PipelineProgress(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.now = int(time.time())
+        self.acquired = self.now - 3600
+        self.lease = {"workspaces": [str(self.root)], "acquiredUtc": CheckObservations.iso(self.acquired),
+                      "purpose": "PR check 6afd070300f (GitHub run 49312173903): Tools\\CI\\PrCheckJob.ps1"}
+
+    def write(self, rel, stamp, text):
+        path = self.root / "Saved" / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        os.utime(path, (stamp, stamp))
+
+    def test_mesh_counts_are_distinct_finished_and_scoped_to_newest_import(self):
+        def marker(delta, text):
+            stamp = datetime.fromtimestamp(self.now + delta, timezone.utc).strftime("%Y.%m.%d-%H.%M.%S:000")
+            return f"[{stamp}][  2]LogPython: {text}\n"
+        hair = marker(-10, "HAIR_LOD1 Hair_A lods=4 triangles=123")
+        self.write("Logs/ImportHair-" + "a"*32 + ".log", self.now - 8, hair + hair +
+                   marker(-3601, "HAIR_LOD1 Hair_B lods=4 triangles=456") +
+                   marker(-8, "HAIR_LOD1 Hair_C lods=4 triangles=90").rstrip())
+        result = reporter.pipeline_progress(self.lease, self.now)
+        self.assertEqual(result["meshes"], {"label": "Hair import", "done": 1, "total": 0,
+                                           "at": reporter._iso_utc(self.now - 10)})
+        self.write("Logs/BuildSilhouetteLods.log", self.now - 3, marker(-6, "SILHOUETTE_LOD_TOTAL meshes=7") +
+                   marker(-4, "SILHOUETTE_LOD SKM_Shirt ok=True verts=[]") +
+                   marker(-3, "SILHOUETTE_LOD SKM_Pants ok=False verts=[]"))
+        mesh = reporter.pipeline_progress(self.lease, self.now)["meshes"]
+        self.assertEqual((mesh["done"], mesh["total"]), (1, 7))
+        lod = marker(-2, "SILHOUETTE_LOD SKM_Style ok=True verts=[]")
+        self.write("Logs/BuildHairLods.log", self.now - 2, lod)
+        self.assertEqual(reporter.pipeline_progress(self.lease, self.now)["meshes"]["label"], "Hair detail levels")
+        self.write("Logs/BuildHairLods.log", self.now - 1, lod + "]Log file closed, ...\n")
+        self.assertIsNone(reporter.pipeline_progress(self.lease, self.now))
+        self.write("Logs/ImportSilhouetteWardrobe.log", self.now, "starting\n")
+        self.assertIsNone(reporter.pipeline_progress(self.lease, self.now))
+
+    def test_parses_checks_log_and_specs_early_failure_and_real_stall(self):
+        t_build = CheckObservations.iso(self.now - 1800)
+        t_val = CheckObservations.iso(self.now - 900)
+        self.write("Logs/checks.log", self.now - 900,
+                   f"[{t_build}] PEAK  Build LifeShareEditor Development: step working set 8718 MB, step commit 6485 MB (its own processes); system commit peak 74846 MB (whole machine)\n"
+                   f"[{t_val}] PEAK  ValidateData: step working set 11973 MB, step commit 15882 MB (its own processes); system commit peak 88157 MB (whole machine)\n")
+        ue = lambda delta: datetime.fromtimestamp(self.now + delta, timezone.utc).strftime("%Y.%m.%d-%H.%M.%S:000")
+        specs_text = (
+            f"[{ue(-600)}][ 15]LogAutomationCommandLine: Display: Found 3223 automation tests based on 'LifeShare'\n"
+            f"[{ue(-580)}][ 20]LogAutomationController: Display: Test Started. Name={{FastSpec}} Path={{LifeShare.FastSpec}}\n"
+            f"[{ue(-579)}][ 21]LogAutomationController: Display: Test Completed. Result={{Success}} Name={{FastSpec}} Path={{LifeShare.FastSpec}}\n"
+            f"[{ue(-550)}][ 42]LogAutomationController: Display: Test Started. Name={{TerrainStrokePreview}} Path={{LifeShare.Perf.TerrainStrokePreview}}\n"
+            f"[{ue(-548)}][ 42]LogAutomationController: Error: Test Completed. Result={{Fail}} Name={{TerrainStrokePreview}} Path={{LifeShare.Perf.TerrainStrokePreview}}\n"
+            f"[{ue(-548)}][ 42]LogAutomationController: Error: height commit rebuilds collision [E:\\lifeshare-scratch\\Source\\LSTests\\Private\\LSTerrainStrokePreviewSpec.cpp(57)]\n"
+            f"[{ue(-420)}][947]LogAutomationController: Display: Test Started. Name={{LotLayout}} Path={{LifeShare.Town.LotLayout}}\n"
+            f"[{ue(-5)}][947]LogAudioMixer: Display: Audio Buffer Underrun (starvation) detected. InstanceID=1\n"
+        )
+        self.write("Logs/Specs.log", self.now - 5, specs_text)
+        pipe = reporter.pipeline_progress(self.lease, self.now)
+        self.assertIsNotNone(pipe)
+        self.assertEqual([p["name"] for p in pipe["phases"]], ["Build LifeShareEditor Development", "ValidateData"])
+        self.assertEqual(pipe["phases"][1]["sys_gb"], 86.1)
+        sp = pipe["specs"]
+        self.assertEqual((sp["total"], sp["passed"], sp["failed"]), (3223, 1, 1))
+        self.assertEqual(sp["current"], "LotLayout")
+        self.assertGreaterEqual(sp["stalled_s"], 400)
+        self.assertEqual(sp["failures"][0]["name"], "TerrainStrokePreview")
+        self.assertIn("Source\\LSTests\\Private\\LSTerrainStrokePreviewSpec.cpp(57)", sp["failures"][0]["error"])
+        self.assertIsNotNone(reporter._PR_RUN.search(self.lease["purpose"]))

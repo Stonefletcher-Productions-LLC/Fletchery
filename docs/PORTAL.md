@@ -181,6 +181,14 @@ machine, no admin:
 pythonw <Fletchery>\fletchery\reporter.py install --config <path to reporter.json>
 ```
 
+**Queued** measures the current job from creation until GitHub assigns a runner. **On runner** includes
+setup and any local machine reservation wait. When only step timestamps are available, **Since first step**
+starts at the first reported step. Workflow age can include other jobs and previous attempts.
+
+For supported Unreal imports, the reporter counts distinct successful meshes in the newest matching log
+in the active reservation. It sends counts and the last completion time without mesh names or log text.
+A new invocation or a closed log clears the counter. Only an explicit tool total enables a denominator.
+
 A build script can report the phase inside the GitHub **Build and test** step using the same activity folder.
 Write a record with `kind` set to `pr-phase`, `title` set to `owner/repository@run_id/attempt`, a short
 human-readable `detail`, and the phase's UTC start time in `since`. Refresh the file while the phase is active

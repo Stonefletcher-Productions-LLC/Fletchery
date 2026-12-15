@@ -401,6 +401,7 @@ def retain(roots, keep=(), mode: str = "trim", trim_hours: float = 24.0, remove_
     purge_dry = dry_run
     now = time.time() if now is None else now
     trim_after = min(float(trim_hours), URGENT_TRIM_HOURS) if urgent else float(trim_hours)
+    lines_given = lines
     try:
         if lines is None:
             try:
@@ -493,7 +494,7 @@ def retain(roots, keep=(), mode: str = "trim", trim_hours: float = 24.0, remove_
                                     summary["quarantined"].append({**entry, "branch": branch, "why": "would be moved"})
                                     block = "would be quarantined now"
                                 else:
-                                    if named_by(resolved, command_lines() if os.name == "nt" else lines):
+                                    if named_by(resolved, command_lines() if (os.name == "nt" and lines_given is None) else lines):
                                         raise RuntimeError("Became busy during cleanup")
                                     qroot = Path(quarantine_dir) if quarantine_dir else _quarantine_beside(root)
                                     try:

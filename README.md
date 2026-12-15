@@ -29,6 +29,14 @@ If a later GitHub request times out, the dashboard keeps the runs and job steps 
 A job that could not be refreshed keeps its last known step for the same attempt. A rerun starts with its own steps.
 During Build and test, the GitHub step has its own clock. A phase start appears when the machine reports it.
 Whole-job time estimates use finished attempts for the same revision, event and runner that ran at least this long.
+Live separates time queued from time on the runner using the current job's timestamps. Older machines
+can show time since the first step. During supported Unreal imports, counts reflect distinct finished meshes.
+A total appears only when the tool reports one, and the last mesh time shows how recent the count is.
+Machine cards lead with the active change and current step. Expand **Inspect steps** or **Build details**
+for timelines and estimates, or **Machine details** for resource usage and runner names. Failures, stalls
+and resource warnings stay visible when collapsed. Expanded sections stay open across live refreshes.
+The time bars are estimates. When a running check outlasts its estimate, the card shows the current GitHub step,
+elapsed time and “Finish time unknown”. A queue watchdog completing does not mark staging green.
 The live check card leads with what the machine is doing. Between phase reports, the latest observed tool
 activity and its timestamp stay visible for the current reservation.
 During a Git LFS upload, the card shows how many files have uploaded and estimates the time left in the upload from recent batches.

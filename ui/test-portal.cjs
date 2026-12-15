@@ -39,6 +39,11 @@ const data = {
              {name: 'MY-PC', online: true, last_seen: ago(0), labels: ['os:windows', 'role:cook'], builds: false, paused: ['builds'], job: null}],
   jobs: [job(7, 'running'), job(6, 'failed', {recipe: 'checkout-only', finished: ago(40), summary: 'git fetch failed', steps: []})],
   scratch: {checked_at: ago(20), mode: 'trim', freed_gb: 3.2},
+  automation: {
+    recheck: {enabled: true, every: 300, error: '', note: 'nothing failed for a machine\'s reasons', done_n: 1, waiting_n: 0},
+    unjam: {enabled: true, every: 120, error: '', note: 'no machine is jammed', jams_n: 0},
+    requeue: {enabled: true, every: 300, error: '', note: 'no waiting PR has a cancelled check', done_n: 0, waiting_n: 0},
+  },
   log: [{at: ago(5), line: 'builds: 0.4.6: job 7 queued'}, {at: ago(1), line: '<script>window.hacked = 1</script>'}],
   merge: {enabled: true, backend: 'api', chosen: 'api', model: 'claude-opus-5-5', models: ['opencode-go/deepseek-v4.1-flash', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'],
     fix_checks: true, base: 'Test-Staging', key_set: true, busy: '', waiting: '', note: '#41 conflict: pushed', error: '', last_pass: ago(3),
@@ -71,6 +76,10 @@ function issueFixture(params) {
   return {repositories: issueRepos, groups, total: groups.reduce((sum, g) => sum + g.total, 0),
     loading: false, pending: 0, failed_sources: [], failed_repos: []};
 }
+// An older server can keep returning 99% for hours while checkout is still running.
+const overdue = live.changes.find(c => c.number === 9);
+Object.assign(overdue.overall, {pct: 99, left: 0});
+Object.assign(overdue.step, {avg: 60, elapsed: 14400, left: 0, late: true, pct: 99, part_elapsed: 1080});
 const uploadOutput = {label: 'Uploading generated assets', at: ago(0), upload: {done: 2160, total: 11391, eta_seconds: 1080}};
 Object.assign(live.building[0], {change: 'Acme/Game#12', job_name: 'Compile and test', step: 'Build editor',
   step_started: new Date(Date.now() - 60000).toISOString(), steps_done: 2, steps_total: 5,
@@ -196,9 +205,25 @@ const server = http.createServer((req, res) => {
     assert.match(await page.textContent('#liveBlockers'), /Build editor" has run 75 min/);
     // B: a machine says in plain words what it does for which change, with its parts, badges, two bars and why
     const machinesText = await page.textContent('#liveMachines');
-    assert.match(machinesText, /Gaming PC[\s\S]*Testing #12 Bus lines before it can merge[\s\S]*Specs[\s\S]*Running[\s\S]*~12 min left[\s\S]*Town change[\s\S]*Overall[\s\S]*48%[\s\S]*This step[\s\S]*31 min of ~43 min[\s\S]*Why:/);
-    assert.match(machinesText, /SF-NODE-01[\s\S]*Building Test-Staging with #9 Folk greetings and everything merged before it[\s\S]*Hand merge batch 7/);
+    assert.match(machinesText, /Gaming PC[\s\S]*#12 Bus lines[\s\S]*Specs[\s\S]*~12 min left[\s\S]*Overall[\s\S]*48%[\s\S]*This step[\s\S]*31 min of ~43 min[\s\S]*Why:/);
+    assert.match(machinesText, /SF-NODE-01[\s\S]*Test-Staging through #9 Folk greetings[\s\S]*Hand merge batch 7/);
+    const brief = await page.innerText('#liveMachines');
+    assert.doesNotMatch(brief, /Biggest:|Processes:|Runners:|Why:|31 min of ~43 min/);
+    assert.match(brief, /Under 50 GB/);
+    assert.match(brief, /18 min.*Finish time unknown/);
+    const firstDetails = page.locator('#liveMachines .mact .live-more').first();
+    await firstDetails.locator('summary').click();
+    assert.match(await firstDetails.innerText(), /31 min of ~43 min/);
+    const oldPanel = await firstDetails.elementHandle();
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent('fletchery-tab', {detail: 'live'})));
+    await page.waitForFunction(old => !old.isConnected, oldPanel);
+    assert.equal(await firstDetails.evaluate(box => box.open), true);
+    await firstDetails.locator('summary').click();
     assert.doesNotMatch(machinesText, /PR check #12 \(GitHub run 7\)/);          // the same work is not listed twice
+    const lateCard = page.locator('#liveMachines .mact').filter({hasText: 'Folk greetings'}).first();
+    assert.match(await lateCard.textContent(), /Step 2 of 4.*Build.*18 min in this step.*4 h 0 min elapsed.*Finish time unknown/);
+    assert.doesNotMatch(await lateCard.textContent(), /99%|of ~1 min|~1 min left/);
+    assert.equal(await lateCard.locator('.pb .meter').count(), 0);
     // A: every change with its six steps, the current one marked, and the bars
     const changesText = await page.textContent('#liveChanges');
     assert.match(changesText, /#12[\s\S]*Bus lines[\s\S]*Written[\s\S]*Quick checks[\s\S]*Build & test[\s\S]*Into Test-Staging[\s\S]*Staging build[\s\S]*In a release/);
@@ -220,7 +245,7 @@ const server = http.createServer((req, res) => {
     assert.doesNotMatch(await page.textContent('#liveMachines'), /Claude: \d+ session/);
     assert.match(await page.textContent('#liveAgentsCard'), /12 more agents were active earlier today, but not in the last 15 minutes/);
     // the disk guard's drive: free/total, a warning under warnGB, the biggest folders; not listed twice in the stats
-    assert.match(await page.textContent('#liveMachines'), /SF-NODE-01[\s\S]*C: 88\/230 GB free[\s\S]*Under 50 GB[\s\S]*E: 31\/250 GB free[\s\S]*Biggest: lifeshare-scratch\\wt-bus-lines 61 GB/);
+    assert.match(await page.textContent('#liveMachines'), /SF-NODE-01[\s\S]*Under 50 GB[\s\S]*E: 31\/250 GB free[\s\S]*Biggest: lifeshare-scratch\\wt-bus-lines 61 GB/);
     assert.doesNotMatch(await page.textContent('#liveMachines'), /E: 31\/250 GB free[\s\S]*E: 31\/250 GB free/);
     assert.match(await page.textContent('#liveRunners'), /MY-PC-unreal-pr[\s\S]*Busy[\s\S]*NODE-unreal-light[\s\S]*Offline/);
     assert.match(await page.textContent('#liveRuns'), /PR check · PR #12/);
@@ -440,6 +465,67 @@ const server = http.createServer((req, res) => {
     assert.doesNotMatch(await page.innerText('#liveBuilding'), /Building the town|GitHub steps/);
     live.building[0] = activeJob;
 
+    // Machines 3-level drill-down tracker: phase strip, early failure banner, commit/throttle pills, queued-behind strip,
+    // and user collapse persistence across live polls on phone viewport.
+    const savedMachine0 = JSON.parse(JSON.stringify(live.machines[0]));
+    live.machines[0].stats = {...(live.machines[0].stats || {}), commit_used_gb: 84.5, commit_total_gb: 96.0};
+    live.machines[0].presence = {attended: true, input_idle: 20, games: ['Wow']};
+    live.machines[0].queued = [{repo: 'Acme/Game', run: 99, title: 'PR check #99', name: 'PR check', pr: 99,
+      url: gh + '/actions/runs/99', since: ago(4), labels: ['unreal-pr-32gb'], exclusive: true}];
+    live.machines[0].activities[0] = {
+      ...live.machines[0].activities[0],
+      repo: 'Acme/Game', run: 7, url: gh + '/actions/runs/7',
+      clock: {started: ago(30), queued_seconds: 27480},
+      steps: [
+        {name: 'Checkout', status: 'completed', conclusion: 'success', started: ago(30), completed: ago(29)},
+        {name: 'Build and test', status: 'in_progress', conclusion: '', started: ago(29), completed: ''},
+      ],
+      pipeline: {
+        phases: [
+          {name: 'BuildTown', state: 'passed', at: ago(14), step_gb: 11.2, sys_gb: 62.0},
+          {name: 'ValidateData', state: 'passed', at: ago(8), step_gb: 6.4, sys_gb: 58.1},
+        ],
+        specs: {
+          total: 3223, passed: 2410, failed: 1,
+          current: 'LotLayout.Spawn', current_path: 'LifeShare.Town.LotLayout.Spawn',
+          current_since: ago(1), last_progress_at: ago(0),
+          failures: [{name: 'TerrainStrokePreview', path: 'LifeShare.Terrain.TerrainStrokePreview',
+            error: 'Source\\LSGame\\Tests\\TerrainSpec.cpp(84): expected collision GUID to change', at: ago(3)}],
+        },
+      },
+    };
+    await refreshLive();
+    await page.waitForSelector('#liveMachines .j-alert');
+    const drillText = await page.innerText('#liveMachines');
+    assert.match(drillText, /Commit 84\.5\/96 GB \(88%\)/);
+    assert.match(drillText, /Game throttle · Wow/);
+    assert.match(drillText, /Early failure: LifeShare\.Terrain\.TerrainStrokePreview/);
+    assert.match(drillText, /Waiting specifically for Gaming PC[\s\S]*#99[\s\S]*Only this machine/i);
+    await page.click('#liveMachines .j-alert button:has-text("Inspect failure")');
+    await page.waitForSelector('#liveMachines .j-fail-card');
+    assert.match(await page.innerText('#liveMachines .j-body'), /BuildTown[\s\S]*ValidateData[\s\S]*2,411 \/ 3,223 specs[\s\S]*TerrainSpec\.cpp\(84\)[\s\S]*LotLayout\.Spawn/);
+    assert.ok(await fits(), 'Machines 3-level drill-down fits the phone');
+    // Collapsing RunSpecs stays collapsed across a refresh tick even while a failure is present.
+    await page.click('#liveMachines .j-step.bad .j-step-btn');
+    assert.equal(await page.isVisible('#liveMachines .j-fail-card'), false);
+    await refreshLive();
+    assert.equal(await page.isVisible('#liveMachines .j-fail-card'), false, 'user collapse persists across polls');
+    assert.match(drillText, /Queued 7 h 38 min.*On runner 30 min/);
+    const importing = live.machines[0].activities[0];
+    delete importing.clock;
+    delete importing.pipeline.specs;
+    importing.pipeline.meshes = {label: 'Hair import', done: 47, total: 0, at: ago(0)};
+    await refreshLive();
+    await page.waitForSelector('#liveMachines .now-line:has-text("47 meshes")');
+    assert.match(await page.innerText('#liveMachines'), /Since first step 30 min[\s\S]*Hair import.*47 meshes completed/);
+    importing.pipeline.meshes.total = 70;
+    await refreshLive();
+    await page.waitForSelector('#liveMachines .now-line:has-text("47/70 meshes")');
+    assert.match(await page.innerText('#liveMachines'), /47\/70 meshes completed/);
+    assert.ok(await fits(), 'mesh counts fit the phone');
+    live.machines[0] = savedMachine0;
+    await refreshLive();
+
     // The Claude merge helper: who pays, what it spent, what it did; the key box only in the window on the PC.
     assert.match(await page.textContent('#mergeStatus'), /\$12\.40 spent of \$230\.00, \$217\.60 left[\s\S]*Key saved[\s\S]*credit ends 2026-12-01/);
     assert.match(await page.textContent('#mergeRuns'), /#41 conflicts[\s\S]*pushed[\s\S]*\$1\.37/);
@@ -511,6 +597,7 @@ const server = http.createServer((req, res) => {
     await page.waitForSelector('#health .title');
     assert.match(await page.textContent('#health'), /Backend[\s\S]*Running[\s\S]*Up 3 h[\s\S]*code abc12345/);
     assert.match(await page.textContent('#health'), /Build machines[\s\S]*Taking jobs[\s\S]*2 of 2 online · 1 running, 0 queued/);
+    assert.match(await page.textContent('#health'), /Auto re-run \(machine failures\)[\s\S]*1 re-run today[\s\S]*Auto unjam[\s\S]*Watching[\s\S]*Auto re-queue/);
     assert.match(await page.textContent('#log'), /<script>window\.hacked = 1<\/script>/);
     assert.equal(await page.evaluate(() => window.hacked), undefined);
     await page.click('#checkNow');

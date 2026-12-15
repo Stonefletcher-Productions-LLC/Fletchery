@@ -167,7 +167,28 @@ def summary(status: dict) -> dict:
                         if k in ("checked_at", "mode", "error", "waiting", "freed_gb", "trimmed", "quarantined", "removed")},
             "log": [{"at": _text(r.get("at"), 40), "line": _text(_scrub(r.get("line")), 300)}
                     for r in (s.get("log") or [])[-120:] if isinstance(r, dict)],
-            "merge": _merge(s.get("merge"))}
+            "merge": _merge(s.get("merge")),
+            "automation": _automation(s)}
+
+
+def _automation(s: dict) -> dict | None:
+    """Self-repair helpers (recheck, unjam, requeue), sanitized for the page so the user can see what Fletchery is
+    healing automatically and why anything is waiting."""
+    out = {}
+    for key in ("recheck", "unjam", "requeue"):
+        v = s.get(key)
+        if not isinstance(v, dict):
+            continue
+        item = {"enabled": bool(v.get("enabled")), "every": int(v.get("every") or 0),
+                "error": _text(_scrub(v.get("error")), 220), "note": _text(_scrub(v.get("note")), 240)}
+        if isinstance(v.get("done"), list):
+            item["done_n"] = len(v["done"])
+        if isinstance(v.get("waiting"), list):
+            item["waiting_n"] = len(v["waiting"])
+        if isinstance(v.get("jams"), list):
+            item["jams_n"] = len(v["jams"])
+        out[key] = item
+    return out or None
 
 
 def _merge(m) -> dict | None:
@@ -226,7 +247,8 @@ class Portal:
         self.servers: list[ThreadingHTTPServer] = []
         self.errors: dict[str, str] = {}
         self._cache: tuple[float, bytes] = (0.0, b"")
-        self._lock = threading.Lock()
+        self._summary_lock = threading.Lock()
+        self._live_lock = threading.Lock()
         self._live_cache: tuple[float, bytes] = (0.0, b"")
         self.live = None
         self.issues = None
@@ -270,7 +292,7 @@ class Portal:
 
     def summary_bytes(self) -> bytes:
         """One read serves every screen that asks within two seconds."""
-        with self._lock:
+        with self._summary_lock:
             at, body = self._cache
             if time.monotonic() - at > 2 or not body:
                 body = json.dumps(self.summary()).encode("utf-8")
@@ -278,7 +300,7 @@ class Portal:
             return body
 
     def live_bytes(self) -> bytes:
-        with self._lock:
+        with self._live_lock:
             at, body = self._live_cache
             if time.monotonic() - at > 2 or not body:
                 snapshot = self.live.snapshot()
@@ -523,7 +545,7 @@ class Portal:
                     data["_from"] = who
                     try:
                         out = portal.actions[self.path](data)
-                        with portal._lock:
+                        with portal._summary_lock:
                             portal._cache = (0.0, b"")   # the next read shows the change
                         return self._json(200, out if isinstance(out, dict) else {"ok": True})
                     except ValueError as e:

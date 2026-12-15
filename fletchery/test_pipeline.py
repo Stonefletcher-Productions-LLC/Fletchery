@@ -184,7 +184,18 @@ class OpenChanges(unittest.TestCase):
             path = Path(d) / "step-times.json"
             path.write_text(json.dumps({"version": 1, "samples": {"quick|r|Change": [[30, "a"]], "staging|r|all": [[900, "b"]]}}))
             h = pipeline.History(path)
-            self.assertEqual(sorted(h.samples), ["staging|r|all"])
+            self.assertEqual(h.samples, {})
+
+    def test_pre_v4_staging_samples_are_relearned_separately(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "step-times.json"
+            path.write_text(json.dumps({"version": 3, "samples": {"build|r": [[300, "a"]], "staging|r": [[20, "b"]],
+                                                                   "staging|r|all": [[20, "b"]]}}))
+            h = pipeline.History(path)
+            self.assertEqual(sorted(h.samples), ["build|r"])
+            h.add(("staging", "r", "all"), 500, "g")
+            h.save()
+            self.assertEqual(pipeline.History(path).estimate(("staging", "r", "all")), (500, 1))
 
     def test_draft_no_checks_and_still_learning(self):
         self.assertEqual(self.change(pr(draft=True), [])["stage"], "written")
@@ -220,6 +231,54 @@ class MergedChanges(unittest.TestCase):
                               releases=[{"name": "0.4.6", "published_at": iso(T0 - 100)}])
         self.assertEqual((shipped["status"], states(shipped)["release"], shipped["note"]), ("done", "done", "In 0.4.6."))
 
+    def test_watchdog_and_cancelled_staging_cannot_certify_a_merge(self):
+        watchdog = dict(self.push_run(1, "completed", "success"), path=".github/workflows/queue-watchdog.yml@main")
+        cancelled = dict(self.push_run(2, "completed", "cancelled"), path=".github/workflows/pr-check.yml")
+        replacement = dict(self.push_run(3, "pending", created=T0 - 500), path=".github/workflows/pr-check.yml")
+        helper = dict(self.push_run(4, "completed", "success"), path=".github/workflows/notify.yml")
+        c = self.change([watchdog, helper, cancelled, replacement])
+        self.assertEqual((c["run"], c["status"], c["overall"]["pct"], c["overall"]["left"]), (3, "queued", None, None))
+        self.assertIsNone(self.change([dict(watchdog, path=None, name="Queue watchdog")])["run"])
+        self.assertEqual(self.change([dict(helper, path=".github/workflows/custom.yml")])["stage"], "release")
+        pipeline.learn_staging(self.h, REPO, watchdog, [dict(job(5, "completed"), started_at=iso(T0 - 45), completed_at=iso(T0))])
+        self.assertFalse(self.h.samples)
+
+    def test_shared_run_names_the_latest_merge_in_either_order(self):
+        run = self.push_run(6)
+        newer = self.change([run])
+        older = dict(self.change([run], merged=T0 - 3600), key=REPO + "#10", number=10)
+        for changes in ([newer, older], [older, newer]):
+            machine = {"activities": [{"run": 6}]}
+            devwatch.DevWatch._link_activities([machine], changes)
+            self.assertEqual(machine["activities"][0]["change"], newer["key"])
+
+    def test_staging_job_clock_excludes_queued_time_and_parallel_overlap(self):
+        run = self.push_run(6)
+        queued = job(1, "queued")
+        pending = self.change([run], jobs={6: [queued]})
+        self.assertEqual((pending["status"], pending["step"]), ("queued", None))
+        quick = dict(job(2, "completed"), started_at=iso(T0 - 900), completed_at=iso(T0 - 880))
+        active = dict(job(3), started_at=iso(T0 - 40))
+        parallel = dict(job(4, "completed"), started_at=iso(T0 - 35), completed_at=iso(T0 - 5))
+        c = self.change([run], jobs={6: [quick, active, parallel]})
+        self.assertEqual(c["step"]["elapsed"], 60)
+        green = dict(run, status="completed", conclusion="success", updated_at=iso(T0))
+        done = dict(active, status="completed", conclusion="success", completed_at=iso(T0))
+        pipeline.learn_staging(self.h, REPO, green, [quick, done, parallel])
+        self.assertEqual(self.h.estimate(("staging", REPO, "all")), (60, 1))
+        self.assertEqual(self.change([green])["overall"]["pct"], 100)
+
+    def test_expired_staging_is_indeterminate(self):
+        for phase in pipeline.TIMED:
+            self.h.add((phase, REPO, "all"), 60, phase)
+        for elapsed in (60, 4 * 3600):
+            c = self.change([self.push_run(6)], jobs={6: [dict(job(2), started_at=iso(T0 - elapsed))]})
+            self.assertTrue(c["step"]["late"])
+            self.assertTrue(c["overall"]["expired"])
+            for key in ("step", "overall"):
+                self.assertIsNone(c[key]["left"])
+                self.assertIsNone(c[key]["pct"])
+
     def test_leaves_when_finished_long_ago_or_never_built(self):
         old_green = self.push_run(6, status="completed", conclusion="success", updated=T0 - 3 * 3600, created=T0 - 4 * 3600)
         self.assertIsNone(self.change([old_green], merged=T0 - 5 * 3600))
@@ -244,7 +303,8 @@ class Learning(unittest.TestCase):
         pipeline.learn_checks(h, REPO, "Change", "b" * 40, [], running, {}, MACHINE)
         self.assertNotIn(h.key("build", REPO, "Change"), h.samples)                                  # nothing finished yet
         pipeline.learn_staging(h, REPO, {"id": 9, "status": "completed", "conclusion": "success", "run_started_at": iso(T0 - 2400),
-                                         "updated_at": iso(T0)}, [])
+                                         "updated_at": iso(T0)}, [dict(job(9, "completed"), started_at=iso(T0 - 2400),
+                                                                        completed_at=iso(T0))])
         pipeline.learn_staging(h, REPO, {"id": 10, "status": "completed", "conclusion": "failure", "run_started_at": iso(T0 - 60),
                                          "updated_at": iso(T0)}, [])
         self.assertEqual(h.estimate(("staging", REPO, "all")), (2400, 1))

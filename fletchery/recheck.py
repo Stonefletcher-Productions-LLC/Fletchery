@@ -30,7 +30,7 @@ PER_TICK = 3         # checks re-run in one round
 PR_READS = 10        # bound fresh PR lookups per round, even when there is nothing eligible to re-run
 PER_PR = 2           # automatic re-runs of one PR's checks in a day
 DAY = 86400
-TROUBLE = ("deadhold:", "idlehold:", "machine:", "restart:", "jam:")   # blocker keys that mean "this machine is not fit"
+TROUBLE = ("deadhold:", "idlehold:", "machine:", "restart:", "jam:", "specstall:", "diskfull:", "commit:")   # blocker keys that mean "this machine is not fit"
 
 
 class Recheck:
@@ -100,73 +100,122 @@ class Recheck:
             self._say("waiting: GitHub was not fully read this round")
             return []          # no repo to blame: decide next time
         with self._lock:
-            self.done = [d for d in self.done if at - d.get("at", 0) < DAY]
-            tried_jobs = {(d["repo"], d["job"]) for d in self.done}
-            per_pr: dict = {}
-            for d in self.done:
-                per_pr[(d["repo"], d["pr"])] = per_pr.get((d["repo"], d["pr"]), 0) + 1
-            unfit = self._unfit(snap)
-            red = {(str(h.get("repo")), str(h.get("branch"))) for h in snap.get("bases") or []
-                   if h.get("state") == "red" and h.get("required")}
-            out, waiting = [], []
-            confirmed: dict[tuple[str, int, str, str], str] = {}
-            for g in snap.get("problems") or []:
-                if g.get("cause") != "machine":
+            done = [d for d in self.done if at - d.get("at", 0) < DAY]
+        tried_jobs = {(d["repo"], d["job"]) for d in done}
+        per_pr: dict = {}
+        for d in done:
+            key = f"base:{d['branch']}" if d.get("branch") and not d.get("pr") else d["pr"]
+            per_pr[(d["repo"], key)] = per_pr.get((d["repo"], key), 0) + 1
+        unfit = self._unfit(snap)
+        red = {(str(h.get("repo")), str(h.get("branch"))) for h in snap.get("bases") or []
+               if h.get("state") == "red" and h.get("required")}
+        out, waiting = [], []
+        # Base branches that went red for a machine problem (checkout lock, reboot, runner lost) must be re-run
+        # first: otherwise PR re-runs stay paused behind a red base forever.
+        for h in snap.get("bases") or []:
+            if h.get("state") != "red" or not h.get("required") or h.get("checking"):
+                continue
+            repo, branch = str(h.get("repo") or ""), str(h.get("branch") or "")
+            if not repo or not branch or repo in unread:
+                continue
+            base_fails = h.get("machine_failures") or [f for f in h.get("failing") or [] if isinstance(f, dict) and f.get("cause") == "machine"]
+            for f in base_fails:
+                if not isinstance(f, dict) or f.get("cause") != "machine":
                     continue
-                machine = self._machine(snap, g.get("runner") or "")
-                for p in g.get("prs") or []:
-                    repo, job, number = str(p.get("repo") or g.get("repo") or ""), p.get("job"), p.get("number")
-                    if not repo or not isinstance(number, int) or number <= 0 \
-                            or not isinstance(job, int) or job <= 0 or (repo, job) in tried_jobs:
-                        continue
-                    row = {"repo": repo, "pr": number, "job": job, "check": str(p.get("check") or g.get("check") or "")[:80]}
-                    if repo in unread:
-                        waiting.append({**row, "why": f"GitHub did not fully read {repo} this round"})
-                        continue
-                    base, head = str(p.get("base") or ""), str(p.get("head_sha") or "")
-                    if (repo, base) in red:
-                        # the tip fix goes first; a re-run now would take the machine from it and may fail on the tip
-                        waiting.append({**row, "why": f"{base} is red; re-run once it is green"})
-                        continue
-                    if machine and machine.lower() in unfit:
-                        waiting.append({**row, "why": f"{machine} is in trouble: {unfit[machine.lower()]}"})
-                        continue
-                    if per_pr.get((repo, number), 0) >= PER_PR:
-                        waiting.append({**row, "why": f"already re-run {PER_PR} times today; it needs a look"})
-                        continue
-                    identity = (repo, number, base, head)
-                    if len(out) >= PER_TICK or (identity not in confirmed and len(confirmed) >= PR_READS):
-                        waiting.append({**row, "why": "next round"})
-                        continue
-                    if identity not in confirmed:
-                        confirmed[identity] = self._confirm_pr(*identity)
-                    if confirmed[identity]:
-                        waiting.append({**row, "why": confirmed[identity]})
-                        continue
-                    try:
-                        self.gh.api(f"repos/{repo}/actions/jobs/{job}/rerun", "POST", {})
-                    except Exception as e:
-                        self.log(f"re-run: GitHub refused #{number} job {job}: {type(e).__name__}: {e}"[:300])
-                        waiting.append({**row, "why": f"GitHub refused the re-run ({type(e).__name__})"})
-                        tried_jobs.add((repo, job))
-                        self.done.append({**row, "at": at, "why": "refused"})     # asked once: a refused job is not asked again
-                        continue
-                    why = "; ".join(str(t)[:90] for t in (g.get("tests") or [])[:1]) or "machine problem"
-                    rec = {**row, "at": at, "why": why}
-                    self.done.append(rec)
+                job = f.get("job")
+                if not isinstance(job, int) or job <= 0 or (repo, job) in tried_jobs:
+                    continue
+                key_pr = f"base:{branch}"
+                check_name = str(f.get("name") or "")[:80]
+                row = {"repo": repo, "pr": 0, "branch": branch, "job": job, "check": check_name}
+                machine = self._machine(snap, str(f.get("runner") or ""))
+                if machine and machine.lower() in unfit:
+                    waiting.append({**row, "why": f"{machine} is in trouble: {unfit[machine.lower()]}"})
+                    continue
+                if per_pr.get((repo, key_pr), 0) >= PER_PR:
+                    waiting.append({**row, "why": f"{branch} already re-run {PER_PR} times today; it needs a look"})
+                    continue
+                if len(out) >= PER_TICK:
+                    waiting.append({**row, "why": "next round"})
+                    continue
+                try:
+                    self.gh.api(f"repos/{repo}/actions/jobs/{job}/rerun", "POST", {})
+                except Exception as e:
+                    self.log(f"re-run: GitHub refused {branch} job {job}: {type(e).__name__}: {e}"[:300])
+                    waiting.append({**row, "why": f"GitHub refused the re-run ({type(e).__name__})"})
                     tried_jobs.add((repo, job))
-                    per_pr[(repo, number)] = per_pr.get((repo, number), 0) + 1
-                    out.append(rec)
-                    self.log(f"re-run: #{number} {row['check']} in {repo.split('/')[-1]} failed for the machine's reasons ({why}); re-run started")
+                    done.append({**row, "at": at, "why": "refused"})
+                    continue
+                why = "; ".join(str(t)[:90] for t in (f.get("tests") or [])[:1]) or "machine problem"
+                rec = {**row, "at": at, "why": why}
+                done.append(rec)
+                tried_jobs.add((repo, job))
+                per_pr[(repo, key_pr)] = per_pr.get((repo, key_pr), 0) + 1
+                out.append(rec)
+                self.log(f"re-run: {branch} {check_name} in {repo.split('/')[-1]} failed for the machine's reasons ({why}); re-run started")
+        confirmed: dict[tuple[str, int, str, str], str] = {}
+        for g in snap.get("problems") or []:
+            if g.get("cause") != "machine":
+                continue
+            machine = self._machine(snap, g.get("runner") or "")
+            for p in g.get("prs") or []:
+                repo, job, number = str(p.get("repo") or g.get("repo") or ""), p.get("job"), p.get("number")
+                if not repo or not isinstance(number, int) or number <= 0 \
+                        or not isinstance(job, int) or job <= 0 or (repo, job) in tried_jobs:
+                    continue
+                row = {"repo": repo, "pr": number, "job": job, "check": str(p.get("check") or g.get("check") or "")[:80]}
+                if repo in unread:
+                    waiting.append({**row, "why": f"GitHub did not fully read {repo} this round"})
+                    continue
+                base, head = str(p.get("base") or ""), str(p.get("head_sha") or "")
+                if (repo, base) in red:
+                    # the tip fix goes first; a re-run now would take the machine from it and may fail on the tip
+                    waiting.append({**row, "why": f"{base} is red; re-run once it is green"})
+                    continue
+                if machine and machine.lower() in unfit:
+                    waiting.append({**row, "why": f"{machine} is in trouble: {unfit[machine.lower()]}"})
+                    continue
+                if per_pr.get((repo, number), 0) >= PER_PR:
+                    waiting.append({**row, "why": f"already re-run {PER_PR} times today; it needs a look"})
+                    continue
+                identity = (repo, number, base, head)
+                if len(out) >= PER_TICK or (identity not in confirmed and len(confirmed) >= PR_READS):
+                    waiting.append({**row, "why": "next round"})
+                    continue
+                if identity not in confirmed:
+                    confirmed[identity] = self._confirm_pr(*identity)
+                if confirmed[identity]:
+                    waiting.append({**row, "why": confirmed[identity]})
+                    continue
+                try:
+                    self.gh.api(f"repos/{repo}/actions/jobs/{job}/rerun", "POST", {})
+                except Exception as e:
+                    self.log(f"re-run: GitHub refused #{number} job {job}: {type(e).__name__}: {e}"[:300])
+                    waiting.append({**row, "why": f"GitHub refused the re-run ({type(e).__name__})"})
+                    tried_jobs.add((repo, job))
+                    done.append({**row, "at": at, "why": "refused"})     # asked once: a refused job is not asked again
+                    continue
+                why = "; ".join(str(t)[:90] for t in (g.get("tests") or [])[:1]) or "machine problem"
+                rec = {**row, "at": at, "why": why}
+                done.append(rec)
+                tried_jobs.add((repo, job))
+                per_pr[(repo, number)] = per_pr.get((repo, number), 0) + 1
+                out.append(rec)
+                self.log(f"re-run: #{number} {row['check']} in {repo.split('/')[-1]} failed for the machine's reasons ({why}); re-run started")
+        with self._lock:
+            self.done = done[-400:]
             self.waiting = waiting[:40]
             self.error = ""
-            machine_rows = sum(len(g.get("prs") or []) for g in snap.get("problems") or [] if g.get("cause") == "machine")
+            machine_rows = sum(len(g.get("prs") or []) for g in snap.get("problems") or [] if g.get("cause") == "machine") + sum(
+                1 for h in snap.get("bases") or [] if h.get("state") == "red" and h.get("required") and not h.get("checking")
+                for f in (h.get("machine_failures") or h.get("failing") or [])
+                if isinstance(f, dict) and f.get("cause") == "machine" and isinstance(f.get("job"), int) and f["job"] > 0)
             whys: dict = {}
             for w in waiting:
                 whys[w["why"]] = whys.get(w["why"], 0) + 1
             self._say(f"{len(out)} re-run, {len(waiting)} left alone" + (" (" + "; ".join(f"{n}: {k}" for k, n in whys.items()) + ")" if whys else "")
                       if machine_rows else "nothing failed for a machine's reasons")
-            return out
+        return out
 
     def _confirm_pr(self, repo: str, number: int, base: str, head: str) -> str:
         if not base or not head:
@@ -219,5 +268,5 @@ class Recheck:
 
     def view(self) -> dict:
         with self._lock:
-            return {"enabled": self.enabled, "every": EVERY, "error": self.error,
+            return {"enabled": self.enabled, "every": EVERY, "error": self.error, "note": self.note,
                     "done": [dict(d) for d in self.done if d.get("why") != "refused"][-20:], "waiting": list(self.waiting)}

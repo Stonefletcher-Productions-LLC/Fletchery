@@ -223,6 +223,13 @@ dialog li { margin: 4px 0; }
 .state.on { background: var(--running); }
 .state.busy { background: var(--queued); }
 .state.off { background: var(--blocked); border-radius: 2px; }
+.live-more > summary { cursor: pointer; color: var(--accent); font-size: 14px; font-weight: 600; padding: 8px 0; }
+.live-more[open] { padding-bottom: 8px; }
+.live-more > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.mact .say a { color: var(--ink); text-decoration: none; font-weight: 600; }
+.mact .say a:hover { text-decoration: underline; }
+.mact .now-line { color: var(--ink); overflow-wrap: anywhere; }
+.build-context { padding: 4px 0; }
 .acts { margin-top: 6px; }
 .acts li { display: flex; gap: 8px; align-items: flex-start; padding: 5px 0; }
 .acts .chip { margin: 1px 0 0; flex: none; }
@@ -412,3 +419,96 @@ body.arranging .col:empty { min-height: 120px; margin-bottom: 10px; border: 2px 
 .layout-cols button[aria-pressed="true"] { background: var(--accent); color: var(--paper); border-color: var(--accent); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 body:not(.desktop) .desk-only { display: none; }
+
+
+/* Clickable top stat tiles */
+.stat.jump { cursor: pointer; transition: border-color .12s, background .12s; }
+.stat.jump:hover { border-color: var(--accent); background: var(--soft); }
+.stat.hot.jump:hover { border-color: var(--blocked); background: var(--blocked-bg); }
+
+/* Machine vitals pills & pressure badges */
+.m-vitals { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.m-vitals .chip { margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.state.bad { background: var(--failed); box-shadow: 0 0 0 3px var(--failed-bg); }
+
+/* 3-level drill-down job tracker inside Machines & Building now */
+.j-box { margin-top: 8px; border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; background: var(--panel); }
+.j-box.has-fail { border-color: var(--failed); }
+.j-box.has-stall { border-color: var(--blocked); }
+.j-head { width: 100%; text-align: left; border: 0; background: var(--soft); color: var(--ink); padding: 9px 11px; cursor: pointer;
+  display: flex; flex-direction: column; gap: 6px; }
+.j-head:hover { filter: brightness(0.97); }
+.j-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.j-head-lbl { font-size: 13px; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.j-chev { font-size: 12px; font-weight: 600; color: var(--accent); white-space: nowrap; }
+
+/* Segmented pipeline phase bar */
+.j-strip { display: flex; gap: 3px; width: 100%; }
+.j-seg { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.j-seg-bar { height: 6px; border-radius: 3px; background: var(--rule); overflow: hidden; }
+.j-seg-bar > i { display: block; height: 100%; border-radius: 3px; }
+.j-seg-bar.done > i { width: 100%; background: var(--running); }
+.j-seg-bar.run > i { width: 65%; background: var(--queued); }
+.j-seg-bar.fail > i { width: 100%; background: var(--failed); }
+.j-seg-bar.stall > i { width: 80%; background: var(--blocked); }
+.j-seg-bar.skip > i { width: 100%; background: var(--muted); opacity: .45; }
+.j-seg-bar.pend > i { width: 0%; }
+.j-seg-lbl { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.j-seg-lbl.now { color: var(--ink); font-weight: 700; }
+.j-seg-lbl.bad { color: var(--failed); font-weight: 700; }
+
+/* Early failure / stall alert banner visible at Level 0 */
+.j-alert { padding: 8px 11px; border-top: 1px solid var(--rule); font-size: 13px; display: flex; flex-wrap: wrap; align-items: center;
+  justify-content: space-between; gap: 6px 10px; background: var(--failed-bg); color: var(--failed); }
+.j-alert.stall { background: var(--blocked-bg); color: var(--blocked); }
+.j-alert .j-alert-txt { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.j-alert .ctl { margin: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.j-alert button.small { margin: 0; min-height: 28px; padding: 2px 9px; }
+
+/* Level 1: expandable step / phase list */
+.j-body { border-top: 1px solid var(--rule); padding: 9px 11px 11px; display: flex; flex-direction: column; gap: 6px; }
+.j-crumb { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--muted);
+  padding-bottom: 5px; border-bottom: 1px solid var(--rule); }
+.j-crumb strong { color: var(--ink); }
+.j-grp-lbl { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-top: 4px; }
+.j-step { border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; }
+.j-step.bad { border-color: var(--failed); }
+.j-step.stall { border-color: var(--blocked); }
+.j-step-btn { width: 100%; border: 0; background: transparent; color: var(--ink); padding: 7px 9px; display: flex; align-items: center;
+  justify-content: space-between; gap: 8px; text-align: left; cursor: pointer; }
+.j-step-btn:hover { background: var(--soft); }
+.j-step-row { padding: 7px 9px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.j-step-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.j-ico { width: 18px; height: 18px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 11px; font-weight: 700; flex: none; }
+.j-ico.done { background: var(--running-bg); color: var(--running); }
+.j-ico.run { background: var(--queued-bg); color: var(--queued); }
+.j-ico.bad { background: var(--failed-bg); color: var(--failed); }
+.j-ico.stall { background: var(--blocked-bg); color: var(--blocked); }
+.j-ico.pend, .j-ico.skip { background: var(--soft); color: var(--muted); }
+.j-sname { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.j-ssub { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.j-sright { display: flex; align-items: center; gap: 6px; flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* Level 2: sub-level detail drawer (Specs progress, failures, current test) */
+.j-sub { border-top: 1px solid var(--rule); background: var(--soft); padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; }
+.j-prog-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+.j-prog-track { width: 100%; height: 8px; border-radius: 4px; background: var(--rule); overflow: hidden; display: flex; }
+.j-prog-pass { height: 100%; background: var(--running); }
+.j-prog-fail { height: 100%; background: var(--failed); }
+.j-fail-card { background: var(--failed-bg); border: 1px solid var(--failed); border-radius: 7px; padding: 7px 9px; display: flex; flex-direction: column; gap: 3px; }
+.j-fail-name { font-size: 12.5px; font-weight: 700; color: var(--failed); display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.j-fail-err { font-family: var(--mono); font-size: 11.5px; color: var(--ink); background: var(--panel); border-radius: 4px; padding: 4px 7px; overflow-wrap: anywhere; }
+.j-now-spec { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 6px 8px; border-radius: 7px;
+  background: var(--panel); border: 1px solid var(--rule); font-size: 12.5px; }
+.j-now-spec.stall { border-color: var(--blocked); background: var(--blocked-bg); }
+
+/* Per-machine queued-behind strip & compact footer */
+.m-queue { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.m-q-lbl { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+.m-q-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 6px 9px;
+  border-radius: 8px; background: var(--soft); border: 1px dashed var(--rule); font-size: 13px; }
+.m-q-row a { font-weight: 600; color: var(--ink); text-decoration: none; }
+.m-q-row a:hover { text-decoration: underline; }
+.m-meta { margin-top: 6px; font-size: 12px; opacity: .88; }
+.blk-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.blk-actions button.small { margin: 0; min-height: 28px; padding: 2px 9px; }

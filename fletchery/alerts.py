@@ -53,7 +53,8 @@ def group_of(b: dict) -> str:
         return str(b["repo"])
     key = str(b.get("key") or "")
     parts = key.split(":")
-    if len(parts) >= 2 and parts[0] in ("machine", "disk", "disklow", "diskfull", "diskfc", "lease", "idle", "longhold", "queue", "runner"):
+    if len(parts) >= 2 and parts[0] in ("machine", "disk", "disklow", "diskfull", "diskfc", "lease", "idle", "longhold",
+                                        "queue", "runner", "commit", "specstall", "deadhold", "idlehold", "jam", "restart"):
         return "machine:" + parts[1]
     return str(b.get("kind") or "other")
 

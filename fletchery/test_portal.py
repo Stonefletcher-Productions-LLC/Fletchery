@@ -36,6 +36,9 @@ STATUS = {
                   "requested_by": r"build 0.4.6 in C:\Users\you", "log_bytes": 10}]},
     "scratch": {"checked_at": "2026-11-16T03:30:00+00:00", "mode": "trim", "freed_gb": 3, "roots": [r"E:\lifeshare-scratch"]},
     "log": [{"at": "2026-11-16T04:00:00+00:00", "line": r"job 7 uses C:\Users\you\wt\slot-1"}],
+    "recheck": {"enabled": True, "every": 300, "error": "", "note": "nothing failed for a machine's reasons", "done": [], "waiting": []},
+    "unjam": {"enabled": True, "every": 120, "error": "", "note": r"no machine is jammed in E:\lifeshare-scratch", "jams": []},
+    "requeue": {"enabled": True, "every": 300, "error": "", "note": "no waiting PR has a cancelled check", "done": [], "waiting": []},
 }
 
 

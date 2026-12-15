@@ -258,8 +258,60 @@ def _stuck(x) -> dict | None:
     if not isinstance(x, dict):
         return None
     n = lambda k: int(x[k]) if isinstance(x.get(k), (int, float)) and x[k] >= 0 else 0   # noqa: E731
-    return {"locked": n("locked"), "files": n("files"), "unknown": n("unknown"), "sample": _text(x.get("sample"), 200),
-            "folders": [_text(f, 200) for f in (x.get("folders") or [])[:8] if isinstance(f, str)]}
+    out = {"locked": n("locked"), "files": n("files"), "unknown": n("unknown"), "sample": _text(x.get("sample"), 200),
+           "folders": [_text(f, 200) for f in (x.get("folders") or [])[:8] if isinstance(f, str)]}
+    if n("zombies"):
+        out["zombies"] = n("zombies")
+    return out
+
+
+def _pipeline(raw) -> dict | None:
+    """Sanitize structured internal pipeline phases and live spec counters from reporter.py."""
+    if not isinstance(raw, dict):
+        return None
+    out: dict = {}
+    phases = []
+    for p in (raw.get("phases") or [])[:24]:
+        if not isinstance(p, dict) or not p.get("name"):
+            continue
+        item = {"name": _scrub(p.get("name"), 80), "state": _text(p.get("state") or "passed", 16),
+                "at": _text(p.get("at"), 30)}
+        if isinstance(p.get("step_gb"), (int, float)):
+            item["step_gb"] = round(float(p["step_gb"]), 1)
+        if isinstance(p.get("sys_gb"), (int, float)):
+            item["sys_gb"] = round(float(p["sys_gb"]), 1)
+        phases.append(item)
+    if phases:
+        out["phases"] = phases
+    act = raw.get("active")
+    if isinstance(act, dict) and act.get("label"):
+        out["active"] = {"label": _scrub(act.get("label"), 80), "at": _text(act.get("at"), 30)}
+    mesh = raw.get("meshes")
+    if isinstance(mesh, dict) and type(mesh.get("done")) is int and 0 < mesh["done"] <= 999999 and _ts(mesh.get("at")):
+        count = mesh.get("total")
+        out["meshes"] = {"label": _scrub(mesh.get("label"), 60), "at": _text(mesh["at"], 30),
+                         "done": mesh["done"], "total": count if type(count) is int and mesh["done"] <= count <= 999999 else 0}
+    sp = raw.get("specs")
+    if isinstance(sp, dict):
+        num = lambda k: int(sp[k]) if isinstance(sp.get(k), (int, float)) and sp[k] >= 0 else 0   # noqa: E731
+        fails = []
+        for f in (sp.get("failures") or [])[:8]:
+            if not isinstance(f, dict) or not (f.get("name") or f.get("path")):
+                continue
+            fails.append({"name": _scrub(f.get("name"), 100), "path": _scrub(f.get("path"), 160),
+                          "error": _scrub(f.get("error"), 220), "at": _text(f.get("at"), 30)})
+        s_out = {"total": num("total"), "passed": num("passed"), "failed": num("failed"), "failures": fails}
+        if sp.get("current"):
+            s_out["current"] = _scrub(sp.get("current"), 100)
+            s_out["current_path"] = _scrub(sp.get("current_path"), 160)
+            if sp.get("current_since"):
+                s_out["current_since"] = _text(sp.get("current_since"), 30)
+        if sp.get("last_progress_at"):
+            s_out["last_progress_at"] = _text(sp.get("last_progress_at"), 30)
+        if num("stalled_s"):
+            s_out["stalled_s"] = num("stalled_s")
+        out["specs"] = s_out
+    return out or None
 
 
 def _presence(x) -> dict | None:
@@ -324,15 +376,16 @@ def tls_context() -> ssl.SSLContext:
         return ssl.create_default_context()
 
 
-HTTPS_RETRY = 3600      # after falling back to gh, try direct HTTPS again this often (a fault can clear itself)
+HTTPS_RETRY = 300       # after falling back to gh, try direct HTTPS again this often (a transient fault clears fast)
 TIMEOUT_BACKOFF = 2.0   # a timed-out direct request is tried once more after this many seconds
 TIMEOUTS_BEFORE_GH = 3  # this many requests in a row timing out twice each: treat it as blocked and use gh
 
 
 _TRANSIENT = (TimeoutError,                 # socket.timeout is TimeoutError since 3.10
               http.client.IncompleteRead,   # the answer was cut short
-              ConnectionResetError)         # includes http.client.RemoteDisconnected: GitHub closed a kept-alive
-                                            # connection without answering (Gaming PC, 2026-11-22 22:46Z)
+              ConnectionResetError,         # includes http.client.RemoteDisconnected: GitHub closed a kept-alive
+              ConnectionAbortedError,       # connection without answering (Gaming PC, 2026-11-22 22:46Z)
+              ssl.SSLEOFError)              # sudden TLS EOF on a kept-alive or congested socket (2026-12-14)
 
 
 def _timed_out(e: BaseException) -> bool:
@@ -342,7 +395,8 @@ def _timed_out(e: BaseException) -> bool:
     if isinstance(e, _TRANSIENT) or isinstance(reason, _TRANSIENT):
         return True
     text = str(reason or e).lower()
-    return "timed out" in text or "remote end closed connection" in text
+    return ("timed out" in text or "remote end closed connection" in text
+            or "eof occurred in violation of protocol" in text)
 
 
 class GitHub:
@@ -407,8 +461,11 @@ class GitHub:
                     # program) or can't verify GitHub's certificate, while `gh` can: 2026-11-18 the Gaming PC backend
                     # got URLError on every call. Use gh from then on (tried again HTTPS_RETRY later). Timeouts that
                     # keep coming (TIMEOUTS_BEFORE_GH requests in a row) are read as blocked too.
-                    self.via, self.via_since, self.timeouts = "gh", time.time(), 0
-                    self.log(f"live: direct HTTPS failed ({e}); reading GitHub through gh from now on")
+                    with self._lock:
+                        switched = self.via != "gh"
+                        self.via, self.via_since, self.timeouts = "gh", time.time(), 0
+                    if switched:
+                        self.log(f"live: direct HTTPS failed ({e}); reading GitHub through gh from now on")
                     code, headers, body = self._gh(url, etag)
         self._limits(headers)
         if code == 304 and kept is not None:
@@ -531,12 +588,16 @@ def gh_token() -> str:
     for name in ("FLETCHERY_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"):
         if os.environ.get(name):
             return os.environ[name].strip()
-    try:
-        out = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=20,
-                             creationflags=0x08000000 if os.name == "nt" else 0)
-        return out.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    for attempt in range(2):
+        try:
+            out = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, timeout=30,
+                                 creationflags=0x08000000 if os.name == "nt" else 0)
+            tok = out.stdout.strip()
+            if tok:
+                return tok
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return ""
 
 
 # ---- the watcher ----
@@ -580,7 +641,10 @@ def _runner_job(run: dict) -> dict:
             "step": run["step"], "step_started": run["step_started"], "url": run["url"], "started": run["started"],
             "status": run["status"], "pr_closed": bool(run.get("pr_closed")), "pr": run["pr"],
             "steps_done": run["steps_done"], "steps_total": run["steps_total"], "name": run["job"],
-            "attempt": run.get("attempt", 1), **({"progress": run["progress"]} if "progress" in run else {})}
+            "attempt": run.get("attempt", 1),
+            **({"clock": run["clock"]} if run.get("clock") else {}),
+            **({"steps": run["steps"]} if run.get("steps") else {}),
+            **({"progress": run["progress"]} if "progress" in run else {})}
 
 
 class DevWatch:
@@ -1291,16 +1355,31 @@ class DevWatch:
         if not reason:
             self.store.base_checks(repo, branch, sha, checks, complete=True, required_sources=sources)
         notes = {}
+        failed_meta = {}
         for c in checks:
-            if c.get("conclusion") in FAILED and c.get("source") != "status" and isinstance(c.get("id"), int) \
-                    and (c.get("output") or {}).get("annotations_count"):
-                if c["id"] not in self.notes:
-                    found = self._base_get(f"repos/{repo}/check-runs/{c['id']}/annotations?per_page=50")
+            if c.get("conclusion") in FAILED and c.get("source") != "status" and isinstance(c.get("id"), int):
+                cid = c["id"]
+                if (c.get("output") or {}).get("annotations_count") and cid not in self.notes:
+                    found = self._base_get(f"repos/{repo}/check-runs/{cid}/annotations?per_page=50")
                     if found is not None:
-                        self.notes[c["id"]] = rules.test_names(found)
-                notes[c.get("name")] = self.notes.get(c["id"], [])
+                        self.notes[cid] = rules.test_names(found)
+                        self.fail_notes[cid] = (self.notes[cid], " ".join(str(a.get("message") or "")[:160] for a in found[:5]))
+                notes[c.get("name")] = self.notes.get(cid, [])
+                if cid not in self.fail_jobs:
+                    jdata = self._base_get(f"repos/{repo}/actions/jobs/{cid}")
+                    if isinstance(jdata, dict):
+                        fstep = next((s.get("name") for s in jdata.get("steps") or [] if s.get("conclusion") in FAILED), "")
+                        self.fail_jobs[cid] = {"runner": _text(jdata.get("runner_name"), 80), "step": _text(fstep, 120)}
+                jinfo = self.fail_jobs.get(cid) or {}
+                ann_text = (self.fail_notes.get(cid) or ([], ""))[1]
+                out_text = " ".join(str((c.get("output") or {}).get(k) or "")[:200] for k in ("title", "summary"))
+                cause = rules.classify({"name": c.get("name"), "conclusion": c.get("conclusion"),
+                                        "no_result": self.no_result.get(cid)},
+                                       failed_step=jinfo.get("step", ""), tests=notes.get(c.get("name")) or (),
+                                       text=(ann_text + " " + out_text).strip(), machine_patterns=self.machine_patterns)
+                failed_meta[c.get("name")] = {"job": cid, "runner": jinfo.get("runner", ""), "cause": cause}
         return {"sha": sha, "checks": checks, "required": list(sources), "sources": sources, "known_rules": known_rules, "reason": reason,
-                "checking": any(c.get("status") != "completed" for c in checks), "notes": notes}
+                "checking": any(c.get("status") != "completed" for c in checks), "notes": notes, "failed_meta": failed_meta}
 
     def _read_status_issue(self, repo: str) -> None:
         """Cloud agents' heartbeats: comments on the repository's status issue edited in the last day. `since` is
@@ -1388,6 +1467,10 @@ class DevWatch:
                 steps = job.get("steps") or []
                 cur = next((s for s in steps if s.get("status") == "in_progress"), None)
                 done = sum(1 for s in steps if s.get("status") == "completed")
+                gh_steps = [{"name": _text(s.get("name"), 120), "status": _text(s.get("status"), 20),
+                             "conclusion": _text(s.get("conclusion"), 20), "started": _text(s.get("started_at"), 30),
+                             "completed": _text(s.get("completed_at"), 30)}
+                            for s in steps[:25] if isinstance(s, dict)]
                 row = {"repo": repo, "id": r["id"], "name": _text(r.get("name"), 120), "title": _text(r.get("display_title"), 200),
                        "event": _text(r.get("event"), 30), "status": _text(r.get("status"), 20), "conclusion": _text(r.get("conclusion"), 20),
                        "branch": _text(r.get("head_branch"), 120), "pr": prn, "url": _web(r.get("html_url")),
@@ -1395,10 +1478,19 @@ class DevWatch:
                        "updated": _text(r.get("updated_at"), 30), "runner": _text(job.get("runner_name"), 80),
                        "job": _text(job.get("name"), 120), "step": _text((cur or {}).get("name"), 120),
                        "step_started": _text((cur or {}).get("started_at"), 30), "steps_done": done, "steps_total": len(steps),
+                       "steps": gh_steps,
                        "labels": [_text(x, 60) for x in job.get("labels") or [] if isinstance(x, str)][:8]}
+                # GitHub can fill started_at on a queued job before assigning a runner.
+                # Workflow creation includes earlier jobs and, on retries, earlier attempts.
+                created, start = _ts(job.get("created_at")), _ts(job.get("started_at"))
+                if job.get("status") == "in_progress" and 0 < start <= at + 5:
+                    row["clock"] = {"started": _text(job["started_at"], 30)}
+                    if 0 < created <= start:
+                        row["clock"]["queued_seconds"] = int(start - created)
+                elif job.get("status") in ACTIVE and job["status"] != "in_progress" and 0 < created <= at + 5:
+                    row["clock"] = {"queued": _text(job["created_at"], 30)}
                 if job.get("status") == "in_progress" and re.match(r"^Build and test(?:\s*\(|$)", row["step"], re.I):
                     row["attempt"] = r.get("run_attempt") or 1
-                    start = _ts(job.get("started_at"))
                     row["progress"] = {"eta": self.store.job_remaining(repo, job, r, max(0, at - start))
                                        if start else {}}
                 # GitHub can leave a workflow queued for days without creating a job.
@@ -1420,13 +1512,14 @@ class DevWatch:
                     block("stuck", f"{label} is still {'running' if row['status'] == 'in_progress' else 'queued'}, but its pull "
                           "request is closed", f"{repo}{' on ' + row['runner'] if row['runner'] else ''}: nothing needs this run. "
                           "Cancel it to free the runner.", row["url"], row["started"], f"closed:{repo}:{row['id']}", repo)
-                if row["status"] == "queued" and _age(row["created"], at) > LIMITS["queued_run"]:
-                    waiting.append((row, label))
+                queued = row.get("clock", {}).get("queued", row["created"])
+                if row["status"] == "queued" and _age(queued, at) > LIMITS["queued_run"]:
+                    waiting.append((row, label, queued))
                 if row["step"] and _age(row["step_started"], at) > LIMITS["step"]:
                     block("stuck", f"{label}: step \"{row['step']}\" has run {int(_age(row['step_started'], at) // 60)} min",
                           f"{repo} on {row['runner'] or 'a runner'}", row["url"], row["step_started"], f"step:{repo}:{row['id']}:{row['step']}", repo)
-                elif row["status"] == "in_progress" and _age(row["started"], at) > LIMITS["job"]:
-                    block("stuck", f"{label} has run {int(_age(row['started'], at) // 3600)} h", repo, row["url"], row["started"], f"long:{repo}:{row['id']}", repo)
+                elif row["status"] == "in_progress" and row.get("clock", {}).get("started") and at - start > LIMITS["job"]:
+                    block("stuck", f"{label} has run {int((at - start) // 3600)} h", repo, row["url"], row["clock"]["started"], f"long:{repo}:{row['id']}", repo)
         runs_out.sort(key=lambda x: (x["status"] not in ACTIVE, -_ts(x["updated"])))
 
         running_by_runner = {r["runner"].lower(): r for r in runs_out if r["status"] in ACTIVE and r["runner"]}
@@ -1457,23 +1550,47 @@ class DevWatch:
                                     "online": True, "busy": True, "job": _runner_job(job)})
         runners_out.sort(key=lambda r: (r["machine"].lower(), r["name"].lower()))
 
-        for row, label in waiting:
-            repo, mins = row["repo"], int(_age(row["created"], at) // 60)
+        for row, label, queued in waiting:
+            repo, mins = row["repo"], int(_age(queued, at) // 60)
             want = {x.lower() for x in row["labels"]} - GENERIC_LABELS
             fits = [r for r in runners_out if want and want <= {x.lower() for x in r["labels"]}]
             if not runners_out or not want:      # nothing to compare with: the old rule
                 block("stuck", f"{label} has waited {mins} min for a runner", f"{repo}: no runner picked it up.",
-                      row["url"], row["created"], f"queued:{repo}:{row['id']}", repo)
+                      row["url"], queued, f"queued:{repo}:{row['id']}", repo)
             elif not any(r["online"] for r in fits):
                 block("stuck", f"{label} has waited {mins} min: no runner with its labels is online",
-                      f"{repo} · needs {', '.join(sorted(want))}", row["url"], row["created"], f"queued:{repo}:{row['id']}", repo)
+                      f"{repo} · needs {', '.join(sorted(want))}", row["url"], queued, f"queued:{repo}:{row['id']}", repo)
             elif any(r["online"] and not r["busy"] and not r["job"] for r in fits):
                 block("stuck", f"{label} has waited {mins} min although a runner with its labels is idle",
                       f"{repo} · idle: {', '.join(r['name'] for r in fits if r['online'] and not r['busy'] and not r['job'])}",
-                      row["url"], row["created"], f"queued:{repo}:{row['id']}", repo)
+                      row["url"], queued, f"queued:{repo}:{row['id']}", repo)
             # else every runner that could take it is busy: a queue, shown with the runs, not stuck
 
         machines_out = self._machines(at, runners_out, block)
+        # Attach queued runs eligible for each machine so the Machines card shows what waits behind it.
+        q_runs = [r for r in runs_out if r["status"] in ("queued", "waiting", "pending", "requested")]
+        if q_runs:
+            online_by_m = {}
+            for r in runners_out:
+                if r["online"]:
+                    online_by_m.setdefault(r["machine"].lower(), set()).update(x.lower() for x in r["labels"])
+            for r in q_runs:
+                want = {x.lower() for x in r.get("labels") or []} - GENERIC_LABELS
+                if not want:
+                    continue
+                eligible = [mk for mk, labs in online_by_m.items() if want <= labs]
+                if not eligible:
+                    continue
+                exclusive = len(eligible) == 1
+                item = {"repo": r["repo"], "run": r["id"], "title": r["title"] or r["name"], "name": r["name"],
+                        "job": r["job"], "pr": r["pr"], "branch": r["branch"], "url": r["url"],
+                        "since": r["created"], "labels": sorted(want), "exclusive": exclusive}
+                for m in machines_out:
+                    if m["name"].lower() in eligible:
+                        m.setdefault("queued", []).append(item)
+            for m in machines_out:
+                if m.get("queued"):
+                    m["queued"] = sorted(m["queued"], key=lambda x: _ts(x.get("since")))[:10]
         try:
             notes = self.machine_notes() if self.machine_notes else {}
             for m in machines_out:
@@ -1782,6 +1899,16 @@ class DevWatch:
                 if info.get("reason") and (not h or h["state"] != "red" or not (info.get("known_rules") or info["required"])):
                     h = {"repo": repo, "branch": branch, "sha": info["sha"][:12], "state": "checking", "checking": True,
                          "required": bool(info["required"]), "waiting": (h or {}).get("waiting", []), "reason": info["reason"]}
+                if h and h.get("state") == "red" and info.get("failed_meta"):
+                    meta = info["failed_meta"]
+                    mf = []
+                    for f in h.get("failing") or []:
+                        fm = meta.get(f.get("name"))
+                        if fm and fm.get("cause") == "machine":
+                            mf.append({"name": f.get("name"), "tests": list(f.get("tests") or []),
+                                       "job": fm["job"], "runner": fm["runner"], "cause": "machine"})
+                    if mf:
+                        h["machine_failures"] = mf
                 if h:
                     out.append(h)
         out.sort(key=lambda h: (h["state"] != "red", -(h.get("for") or 0), h["repo"], h["branch"]))
@@ -1846,9 +1973,10 @@ class DevWatch:
                     and r.get("conclusion") in ("success", "failure")]
             bases = set((self.bases.get(repo) or {}).keys())
             learned = 0
+            staging_ids = {r["id"] for base in bases for r in pipeline.staging_runs(runs, base)}
             for r in runs:
                 pr_run = str(r.get("event") or "").startswith("pull_request")
-                staging = r.get("event") == "push" and r.get("head_branch") in bases
+                staging = r["id"] in staging_ids
                 if not (pr_run or staging) or learned >= BACKFILL_RUNS:
                     continue
                 jobs = [j for j in (self.gh.get(f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=50") or {}).get("jobs") or []
@@ -1888,8 +2016,8 @@ class DevWatch:
                                       [c for c in cr if not self.rules.is_quick(c.get("name"))], jobs, self._runner_machine,
                                       p.get("number"))
             bases = {str((p.get("base") or {}).get("ref") or "") for p in list(prs) + list(merged_by.get(repo, []))} - {""}
-            for r in runs_by.get(repo, []):
-                if r.get("event") == "push" and r.get("head_branch") in bases:
+            for base in bases:
+                for r in pipeline.staging_runs(runs_by.get(repo, []), base):
                     pipeline.learn_staging(self.history, repo, r, jobs_by.get(r.get("id")) or [])
         self.history.save()
 
@@ -1917,9 +2045,13 @@ class DevWatch:
     def _link_activities(machines: list, changes: list) -> None:
         """Tie what a machine does to the change it is for: its runner's PR or staging run, or "#123" in a lease's name."""
         by_key = {c["key"]: c for c in changes}
-        by_run = {c["run"]: c for c in changes if c.get("run")}
+        by_run: dict = {}
         by_num: dict = {}
         for c in changes:
+            # Several merges can share a staging run. For merged changes, updated is merged_at.
+            rid = c.get("run")
+            if rid and (rid not in by_run or _ts(c.get("updated")) > _ts(by_run[rid].get("updated"))):
+                by_run[rid] = c
             by_num.setdefault(c["number"], []).append(c)
         for m in machines:
             for a in m["activities"]:
@@ -2166,6 +2298,15 @@ class DevWatch:
                     upload = _upload_progress(output.get("upload"), at - _ts(output["at"]))
                     if upload is not None:
                         acts[-1]["last_output"]["upload"] = upload
+                pipe = _pipeline(lease.get("pipeline")) if age <= REPORT_STALE and lease.get("alive") else None
+                if pipe:
+                    acts[-1]["pipeline"] = pipe
+                    sp = pipe.get("specs") or {}
+                    if sp.get("stalled_s", 0) >= 300:
+                        who_test = sp.get("current") or "automation specs"
+                        block("stuck", f"{self.display(host)}: Automation specs stalled on {who_test} ({int(sp['stalled_s'] // 60)} min)",
+                              f"{sp.get('passed', 0)} passed, {sp.get('failed', 0)} failed — no test progress (audio/log noise ignored).",
+                              since=sp.get("last_progress_at") or lease.get("since") or "", key=f"specstall:{host}:{lease.get('since')}")
                 held = _age(lease.get("since"), at)
                 if lease.get("alive") is False:
                     block("stuck", f"{self.display(host)}: \"{purpose}\" holds the machine but its process is gone",
@@ -2237,9 +2378,16 @@ class DevWatch:
                 block("machine", f"{self.display(host)} stopped reporting",
                       f"Last report {_ago_text(age)} ago. Its reporter task may have stopped, or the machine is off.",
                       since=rep["at"], key=f"machine:{host}")
+            c_used, c_tot = stats.get("commit_used_gb"), stats.get("commit_total_gb")
+            if not silent and isinstance(c_used, (int, float)) and isinstance(c_tot, (int, float)) and c_tot > 0 and c_used / c_tot >= 0.92:
+                pct = int(round(100 * c_used / c_tot))
+                block("machine", f"{self.display(host)}: commit memory is {pct}% full ({c_used:.1f}/{c_tot:.1f} GB)",
+                      "Builds and tests will thrash the pagefile until other memory-heavy work stops.",
+                      since=rep["at"], key=f"commit:{host}")
             by[host.lower()] = {"name": self.display(host), "host": host, "online": not silent, "last_report": rep["at"],
                                 "busy": bool(acts and any(a["kind"] not in ("queued",) for a in acts)) or bool(procs.get("runner")),
-                                "stats": {k: stats.get(k) for k in ("cpu", "ram_used_gb", "ram_total_gb") if isinstance(stats.get(k), (int, float))},
+                                "stats": {k: stats.get(k) for k in ("cpu", "ram_used_gb", "ram_total_gb", "commit_used_gb", "commit_total_gb")
+                                          if isinstance(stats.get(k), (int, float))},
                                 "disks": [{"name": _text(x.get("name"), 8), "free_gb": x.get("free_gb"),
                                            **({"total_gb": x["total_gb"]} if isinstance(x.get("total_gb"), (int, float)) else {}),
                                            **({"full_in": forecasts[_text(x.get("name"), 8)]} if _text(x.get("name"), 8) in forecasts else {})}
@@ -2278,6 +2426,10 @@ class DevWatch:
                     lease = m["activities"][0]
                 lease.update(job_name=job["name"], step=job["step"], step_started=job["step_started"],
                              steps_done=job["steps_done"], steps_total=job["steps_total"])
+                if job.get("clock"):
+                    lease["clock"] = job["clock"]
+                if job.get("steps"):
+                    lease["steps"] = job["steps"]
                 if "progress" in job:
                     key = f"{job['repo']}@{job['id']}/{job['attempt']}".lower()
                     phase = phases.get((m["host"].lower(), key))
@@ -2292,6 +2444,8 @@ class DevWatch:
                             observed_since = _ts(phase["since"])
                         if lease.get("last_output") and 0 < observed_since <= _ts(lease["last_output"]["at"]):
                             job["progress"]["last_output"] = lease["last_output"]
+                    if lease.get("pipeline"):
+                        job["progress"]["pipeline"] = lease["pipeline"]
                     lease["progress"] = job["progress"]
         if self.own_builds is not None:
             try:

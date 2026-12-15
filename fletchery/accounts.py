@@ -14,7 +14,7 @@ TOKEN_VARS = ("FLETCHERY_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 def _gh(args, env):
     try:
         result = subprocess.run(["gh", *args], capture_output=True, text=True, encoding="utf-8",
-                                timeout=12, env=env, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+                                timeout=25, env=env, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     except (OSError, subprocess.SubprocessError):
         raise ValueError("GitHub sign-in is unavailable.") from None
     if result.returncode:
@@ -58,7 +58,12 @@ class Accounts:
             return gh_token()
         with self.lock:
             if time.monotonic() >= self._until:
-                self._secret = stored_token(self.selected)
+                try:
+                    self._secret = stored_token(self.selected)
+                except ValueError:
+                    if self._secret:
+                        return self._secret
+                    raise
                 self._until = time.monotonic() + 60
             return self._secret
 

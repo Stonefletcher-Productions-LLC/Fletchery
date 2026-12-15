@@ -919,6 +919,12 @@ class WorkerApi:
         class Handler(JsonRequestHandler):
             server_version = "Fletchery-Machines"
 
+            def handle(self):
+                try:
+                    super().handle()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
+                    self.close_connection = True
+
             def log_message(self, *a):
                 pass
 
