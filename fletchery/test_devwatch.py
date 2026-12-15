@@ -161,10 +161,17 @@ class Feed(unittest.TestCase):
             w.poll()
         self.assertIsNone(w.pr_build_queues[REPO])
 
+    def test_job_clock_never_counts_queue_time_as_runtime(self):
+        created, started = ago(30), ago(31)
+        for status, expected in (("queued", {"queued": created}), ("in_progress", {"started": started})):
+            job = {"id": 80, "name": "Compile and test", "status": status, "created_at": created, "started_at": started}
+            w = self.watch_first({f"repos/{REPO}/actions/runs/7/jobs": {"jobs": [job]}})
+            self.assertEqual(w.snapshot()["runs"][0]["clock"], expected)
+
     def test_inner_phase_is_for_the_current_run_attempt_and_machine(self):
         run = world()[f"repos/{REPO}/actions/runs"]["workflow_runs"][0]
         job = {"id": 80, "name": "Compile and test", "runner_name": "ALEX-PC-unreal-pr", "status": "in_progress",
-               "started_at": ago(20), "steps": [{"name": "Build and test", "status": "in_progress", "started_at": ago(15)}]}
+               "created_at": ago(80), "started_at": ago(20), "steps": [{"name": "Build and test", "status": "in_progress", "started_at": ago(15)}]}
         w = self.watch_first({f"repos/{REPO}/actions/runs/7/jobs": {"jobs": [job]},
                               f"repos/{REPO}/actions/runs?": {"workflow_runs": [{**run, "run_attempt": 2}]}})
         phase = {"kind": "pr-phase", "title": REPO + "@7/2", "detail": "Running specs", "since": ago(4)}
@@ -172,6 +179,7 @@ class Feed(unittest.TestCase):
                                      (phase["title"], ago(25), False), (phase["title"], ago(4), True)):
             w.report("pc", {"host": "ALEX-PC", "activities": [{**phase, "title": title, "since": since}]})
             s = w.snapshot()
+            self.assertEqual(s["building"][0]["clock"], {"started": job["started_at"], "queued_seconds": 3600})
             self.assertEqual("phase" in s["runs"][0]["progress"], expect)
             self.assertEqual(len(s["building"]), 1)
             self.assertEqual(s["building"][0]["progress"], s["runs"][0]["progress"])
@@ -1071,7 +1079,9 @@ class Feed(unittest.TestCase):
         self.assertEqual((c["kind"], c["stage"]), ("Town change", "build"))
         self.assertGreaterEqual(c["step"]["avg"], 10 * 60)
         self.assertEqual(c["step"]["scope"], "kind")
-        self.assertFalse(c["step"]["late"])
+        # At 39 minutes the 33.5 minute estimate has expired. Don't display a zero-minute ETA.
+        self.assertTrue(c["step"]["late"])
+        self.assertIsNone(c["step"]["left"])
 
     def test_old_green_only_build_times_are_dropped(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
@@ -1079,7 +1089,7 @@ class Feed(unittest.TestCase):
             f.write_text(json.dumps({"version": 2, "samples": {"build|Acme/Game": [[129, "a"]], "own|Acme/Game|7|build": [[129, "b"]],
                                                                 "quick|Acme/Game": [[300, "c"]], "staging|Acme/Game|all": [[900, "d"]]}}), encoding="utf-8")
             h = pipeline.History(f)
-            self.assertEqual(sorted(h.samples), ["quick|Acme/Game", "staging|Acme/Game|all"])
+            self.assertEqual(sorted(h.samples), ["quick|Acme/Game"])
 
     def test_nothing_merging_is_a_signal(self):
         w = self.watch()

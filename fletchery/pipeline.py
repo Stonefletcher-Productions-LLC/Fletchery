@@ -8,7 +8,7 @@ Every pull request walks the same six steps:
 - **Quick checks** and **Build & test** are the PR's check runs, split by name: `pipeline.quick` lists the quick ones
   (regular expressions; by default anything named like cheap, quick, lint or format); every other check is Build & test.
 - **Into <base>** is the merge (by itself when auto-merge is on).
-- **Staging build** is the first push run on the base branch after the merge (LifeShare: Test-Staging, "Build and test").
+- **Staging build** is the first non-cancelled build on the base branch after the merge (LifeShare: Test-Staging, "Build and test").
 - **In a release** is a GitHub release published after that.
 
 How long each step takes is learned from what already happened (`History`): every successful quick-check set, build,
@@ -38,7 +38,6 @@ TIMED = ("quick", "build", "staging")      # the steps the overall bar and "time
 KEEP = 20                                  # samples kept per key
 MIN_SAMPLES = 3                            # an estimate needs this many, at the most specific level that has them
 MAX_KEYS = 3000
-LATE = 1.5                                 # a step past 1.5x its usual time is "taking longer than usual"
 MERGED_HOURS = 24                          # merged changes followed through staging for this long
 DONE_SHOWN = 2 * 3600                      # a change that reached its last step stays on the card this long
 QUICK_DEFAULT = (r"cheap", r"quick", r"lint", r"format", r"\bstyle\b")
@@ -188,7 +187,7 @@ class History:
             if not self._dirty or not self.path:
                 return
             self._dirty = False
-            data = json.dumps({"version": 3, "samples": self.samples})
+            data = json.dumps({"version": 4, "samples": self.samples})
         tmp = self.path.with_name(self.path.name + ".tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -212,6 +211,10 @@ class History:
         # that skips the build for tooling changes are mostly those 2-minute skips: its build times go too.
         version = data.get("version", 1) if isinstance(data, dict) else 1
         stale = ("quick|", "build|") if version < 2 else ("build|",) if version < 3 else ()
+        # Before v4, staging pooled all push workflows, including seconds-long watchdog jobs.
+        # Their sample IDs do not identify the workflow. Relearn staging, keeping other timings.
+        if version < 4:
+            stale += ("staging|",)
         for k, got in ((data.get("samples") or {}) if isinstance(data, dict) else {}).items():
             if stale and isinstance(k, str) and (k.startswith(stale) or (k.startswith("own|") and k.endswith("|build")
                                                                        and "build|" in stale)):
@@ -287,12 +290,50 @@ def learn_job(h: History, repo: str, kind: str, job: dict | None) -> None:
                   f"{job.get('id')}:{s['name']}")
 
 
+def _staging_workflow(run: dict) -> str:
+    """Use the workflow file because run names can include a SHA or PR title."""
+    path = str(run.get("path") or "").split("@", 1)[0].lower()
+    name = str(run.get("name") or "").strip().lower()
+    if path in (".github/workflows/queue-watchdog.yml", ".github/workflows/queue-watchdog.yaml") or (
+            not path and name == "queue watchdog"):
+        return "helper"
+    if path in (".github/workflows/pr-check.yml", ".github/workflows/pr-check.yaml") or (not path and name == "pr check"):
+        return "build"
+    return "other"
+
+
+def staging_runs(runs: list, base: str) -> list:
+    """Follow the PR build workflow on branches using it, preserving other repositories' push builds."""
+    pushes = [r for r in runs if r.get("event") == "push" and r.get("head_branch") == base]
+    builds = [r for r in pushes if _staging_workflow(r) == "build"]
+    return builds or [r for r in pushes if _staging_workflow(r) != "helper"]
+
+
+def _staging_seconds(jobs: list, at: float) -> float:
+    """Count time on a runner, excluding the wait before/between jobs and counting parallel spans once."""
+    spans = []
+    for job in jobs:
+        if job.get("status") not in ("in_progress", "completed") or job.get("conclusion") in ("neutral", "skipped"):
+            continue
+        start = ts(job.get("started_at")) or min((ts(s["started_at"]) for s in job.get("steps") or []
+                                                  if s.get("started_at")), default=0)
+        end = ts(job.get("completed_at")) if job.get("status") == "completed" else at
+        if start and end > start:
+            spans.append((start, end))
+    total = last = 0.0
+    for start, end in sorted(spans):
+        total += max(0, end - max(last, start))
+        last = max(last, end)
+    return total
+
+
 def learn_staging(h: History, repo: str, run: dict, jobs: list) -> None:
-    if run.get("status") != "completed" or run.get("conclusion") != "success":
+    if _staging_workflow(run) == "helper" or run.get("status") != "completed" or run.get("conclusion") != "success":
         return
-    start, end = ts(run.get("run_started_at") or run.get("created_at")), ts(run.get("updated_at"))
-    if start and end:
-        h.add(("staging", repo, "all"), end - start, f"run:{run.get('id')}")
+    # GitHub can mark a run started well before a runner accepts it. Missing jobs give no timing sample.
+    seconds = _staging_seconds(jobs or [], ts(run.get("updated_at")))
+    if seconds:
+        h.add(("staging", repo, "all"), seconds, f"run:{run.get('id')}")
     for job in jobs or []:
         learn_job(h, repo, "staging", job)
 
@@ -314,7 +355,7 @@ def own_estimate(h: History, repo: str, number, stage: str) -> tuple[float | Non
 
 
 def _step(h: History, repo: str, kind: str, stage: str, started: str, at: float, machine: str = "", job: dict | None = None,
-          number=None) -> dict:
+          number=None, active_seconds=None) -> dict:
     """The current step's own bar: how long it has run against how long it usually takes, and its parts."""
     avg, n = own_estimate(h, repo, number, stage)
     own = avg is not None
@@ -322,13 +363,15 @@ def _step(h: History, repo: str, kind: str, stage: str, started: str, at: float,
     if not own:
         avg, n, level = h.estimate_at((stage, repo, "all" if stage == "staging" else kind, machine), own_from=3)
         scope = "kind" if level >= 3 else "all"
-    elapsed = max(0.0, at - ts(started)) if started else 0.0
+    elapsed = active_seconds if active_seconds is not None else max(0.0, at - ts(started)) if started else 0.0
     out = {"elapsed": round(elapsed), "avg": round(avg) if avg else None, "samples": n, "machine": machine, "parts": [],
            "own": own, "scope": scope}
     if avg:
-        out["pct"] = min(99, int(100 * elapsed / avg))
-        out["left"] = round(max(0.0, avg - elapsed))
-        out["late"] = elapsed > LATE * avg
+        # Time spent is not work completed. Once the forecast expires, only elapsed time is known.
+        late = round(avg - elapsed) <= 0
+        out["pct"] = None if late else int(100 * elapsed / avg)
+        out["left"] = None if late else round(avg - elapsed)
+        out["late"] = late
     parts = steps_of(job)
     for p in parts:
         pa, _ = h.estimate(("step", repo, _text((job or {}).get("name"), 80), p["name"], kind))
@@ -347,9 +390,18 @@ def _step(h: History, repo: str, kind: str, stage: str, started: str, at: float,
 
 def _overall(h: History, repo: str, kind: str, states: dict, cur: str, step: dict | None) -> dict:
     """The whole road from the first check to a green staging build, weighted by how long each step usually takes."""
+    if cur == "release":
+        return {"pct": 100, "left": None, "learning": False}
+    if step and step.get("late"):
+        return {"pct": None, "left": None, "learning": False, "expired": True}
+    if cur in TIMED and (not step or step.get("stopped") or step.get("queued")):
+        return {"pct": None, "left": None, "learning": False}
     avgs = {}
     for s in TIMED:
         avgs[s], _ = h.estimate((s, repo, "all" if s == "staging" else kind), own_from=3)
+    # The current step can have a more specific (machine or PR) estimate than the pooled history.
+    if step and step.get("avg"):
+        avgs[cur] = step["avg"]
     if any(v is None for v in avgs.values()):
         return {"pct": None, "left": None, "learning": True}
     total = sum(avgs.values())
@@ -359,9 +411,7 @@ def _overall(h: History, repo: str, kind: str, states: dict, cur: str, step: dic
         inside = min(step.get("elapsed") or 0, avgs[cur])
         done += inside
         left += max(0.0, avgs[cur] - (step.get("elapsed") or 0))
-    if cur in ("release",):
-        done, left = total, 0.0
-    return {"pct": max(1, min(99, int(100 * done / total))) if total else None, "left": round(left), "learning": False}
+    return {"pct": max(1, int(100 * done / total)) if total else None, "left": round(left) or None, "learning": False}
 
 
 def open_change(h: History, rules: Rules, repo: str, pr: dict, checks: list, jobs: dict, machine_of, at: float) -> dict:
@@ -412,7 +462,7 @@ def open_change(h: History, rules: Rules, repo: str, pr: dict, checks: list, job
         avg, _ = own_estimate(h, repo, pr.get("number"), cur)
         if avg is None:
             avg, _ = h.estimate((cur, repo, kind), own_from=3)
-        step = {"elapsed": 0, "avg": round(avg) if avg else None, "pct": 0 if avg else None, "left": round(avg) if avg else None,
+        step = {"elapsed": 0, "avg": round(avg) if avg else None, "pct": None, "left": None, "queued": True,
                 "late": False, "machine": "", "parts": []}
     return {"key": f"{repo}#{pr.get('number')}", "repo": repo, "number": pr.get("number"), "title": _text(pr.get("title")),
             "url": _text(pr.get("html_url"), 300), "kind": kind, "base": base, "merged": False,
@@ -432,8 +482,8 @@ def merged_change(h: History, rules: Rules, repo: str, pr: dict, runs: list, job
     kind = rules.kind(pr.get("title"), [x.get("name") for x in pr.get("labels") or [] if isinstance(x, dict)],
                       (pr.get("head") or {}).get("ref"))
     states = {s: "done" for s in ("written", "quick", "build", "merge")}
-    pushes = sorted((r for r in runs if r.get("event") == "push" and r.get("head_branch") == base
-                     and ts(r.get("created_at")) >= merged - 5 and r.get("conclusion") != "cancelled"),
+    pushes = sorted((r for r in staging_runs(runs, base)
+                     if ts(r.get("created_at")) >= merged - 5 and r.get("conclusion") != "cancelled"),
                     key=lambda r: ts(r.get("created_at")))
     run = pushes[0] if pushes else None
     note, step, status, cur, since = "", None, "", "", ""
@@ -445,11 +495,14 @@ def merged_change(h: History, rules: Rules, repo: str, pr: dict, runs: list, job
         cur = "staging"
         status = "running" if run.get("status") == "in_progress" else "queued"
         jobs = jobs_by_run.get(run.get("id")) or []
-        job = next((j for j in jobs if j.get("status") == "in_progress"), jobs[0] if jobs else None)
+        job = next((j for j in jobs if j.get("status") == "in_progress"), None)
+        if not job:
+            status = "queued"
         machine = machine_of(job["runner_name"]) if job and job.get("runner_name") else ""
-        step = _step(h, repo, "staging", "staging", run.get("run_started_at") or run.get("created_at"), at, machine, job) \
-            if status == "running" else None
-        note = f"Building {base} with this change and everything merged before it."
+        if status == "running":
+            step = _step(h, repo, "staging", "staging", "", at, machine, job, active_seconds=_staging_seconds(jobs, at))
+        note = (f"Building {base} with this change and everything merged before it." if status == "running"
+                else f"Waiting for a runner to build {base}.")
     elif run.get("conclusion") != "success":
         cur, status, note = "staging", "failed", f"The staging build failed ({_text(run.get('conclusion'), 20)})."
         since = run.get("updated_at") or ""

@@ -52,7 +52,7 @@ QUIET = 600          # a finished run may hold the machine this long (its own cl
 AGAIN = 2 * 3600     # one automatic restart per machine in this time
 STALE = 300          # a Live snapshot whose last good GitHub read is older than this says nothing about runners now
 AWAY = 1800          # an attended PC is restarted only after this long without keyboard or mouse input
-_RUN = re.compile(r"PR check #(\d+) \(GitHub run (\d+)\)", re.I)
+_RUN = re.compile(r"PR check (?:#(\d+)|([0-9a-f]{6,40})) \(GitHub run (\d+)\)", re.I)
 
 
 def _ts(text) -> float:
@@ -160,13 +160,15 @@ class Unjam:
             hit = _RUN.search(str((holder or {}).get("title") or ""))
             if not name or not hit or m.get("online") is False:
                 continue
-            done = self._latest_attempt(hit.group(2))
+            done = self._latest_attempt(hit.group(3))
             if not done or at - done["at"] < QUIET:
                 continue
             if _ts(holder.get("since")) > done["at"]:
                 continue                      # held since after that attempt ended: a newer one has the machine
             signs_in = (m.get("after_restart") or {}).get("signs_in")
-            seen[name.lower()] = {"machine": name, "kind": "finished-check", "pr": int(hit.group(1)), "run": hit.group(2),
+            pr_num = int(hit.group(1)) if hit.group(1) else 0
+            ref_lbl = f"#{hit.group(1)}" if hit.group(1) else hit.group(2)[:10]
+            seen[name.lower()] = {"machine": name, "kind": "finished-check", "pr": pr_num, "ref": ref_lbl, "run": hit.group(3),
                                   "repo": done["repo"], "attempt": done["attempt"], "finished": done["at"], "signs_in": signs_in,
                                   "restart": (m.get("restart") or {}).get("state") or "", "working": self._working(m, snap, at),
                                   "presence": m.get("presence"), "since": str(holder.get("since") or ""), "rounds": 1, "idle": 0,
@@ -175,7 +177,9 @@ class Unjam:
         for m in snap.get("machines") or []:
             name = str(m.get("name") or "")
             stuck = m.get("stuck") if isinstance(m.get("stuck"), dict) else {}
-            if not name or m.get("online") is False or not int(stuck.get("locked") or 0):
+            locked_n = int(stuck.get("locked") or 0)
+            zombies_n = int(stuck.get("zombies") or 0)
+            if not name or m.get("online") is False or not (locked_n or zombies_n):
                 continue
             key = name.lower()
             held.add(key)
@@ -183,7 +187,7 @@ class Unjam:
             if key in seen or at - first < QUIET:
                 continue
             seen[key] = {"machine": name, "kind": "stuck-files", "pr": 0, "run": "", "repo": "", "attempt": 0,
-                         "finished": first, "locked": int(stuck["locked"]), "sample": str(stuck.get("sample") or "")[:200],
+                         "finished": first, "locked": locked_n, "zombies": zombies_n, "sample": str(stuck.get("sample") or "")[:200],
                          "signs_in": (m.get("after_restart") or {}).get("signs_in"),
                          "restart": (m.get("restart") or {}).get("state") or "", "working": self._working(m, snap, at),
                          "presence": m.get("presence"), "since": datetime.fromtimestamp(first, timezone.utc).isoformat(),
@@ -224,9 +228,13 @@ class Unjam:
     @staticmethod
     def _why(jam: dict) -> str:
         if jam.get("kind") == "stuck-files":
+            if jam.get("zombies") and not jam.get("locked"):
+                return f"{jam['zombies']} terminating UnrealEditor-Cmd zombie process(es) still hold files open"
             return (f"{jam['locked']} file(s) of its PR checkout are still held by a process that cannot be ended "
                     "(Saved\\StuckFiles)")
-        return f"PR check #{jam['pr']} finished but still holds the machine"
+        if jam.get("pr"):
+            return f"PR check #{jam['pr']} finished but still holds the machine"
+        return f"Branch check {jam.get('ref') or jam.get('run')} finished but still holds the machine"
 
     def _act(self, key: str, jam: dict, at: float, before: str | None = None, was_in_use: str | None = None) -> str:
         """What happens to this jam now, as words for the page. `before`: what was working there last round;
@@ -236,8 +244,11 @@ class Unjam:
         if jam["rounds"] == 1:
             if jam.get("kind") == "stuck-files":
                 self.log(f"unjam: {jam['machine']}: {self._why(jam)}, for {int((at - jam['finished']) // 60)} min")
-            else:
+            elif jam.get("pr"):
                 self.log(f"unjam: {jam['machine']} is still held by PR check #{jam['pr']}, which finished "
+                         f"{int((at - jam['finished']) // 60)} min ago")
+            else:
+                self.log(f"unjam: {jam['machine']} is still held by branch check {jam.get('ref') or jam.get('run')}, which finished "
                          f"{int((at - jam['finished']) // 60)} min ago")
         if jam["restart"] in ("requested", "sent"):
             return "It is restarting."
@@ -281,14 +292,22 @@ class Unjam:
         out = []
         for j in jams:
             if j.get("kind") == "stuck-files":
-                out.append({"kind": "stuck", "since": j["since"], "key": f"jam:{j['machine'].lower()}:stuck", "repo": "", "url": "",
-                            "title": f"{j['machine']}: a process that cannot be ended has held {j['locked']} file(s) of its PR "
-                                     f"checkout for {int((at - j['finished']) // 60)} min",
-                            "detail": "The PR check moved them aside (Saved\\StuckFiles) and went on, but that process stays until "
-                                      "a restart and may lock the next build. " + j["action"]})
+                if j.get("zombies") and not j.get("locked"):
+                    out.append({"kind": "stuck", "since": j["since"], "key": f"jam:{j['machine'].lower()}:stuck", "repo": "", "url": "",
+                                "title": f"{j['machine']}: {j['zombies']} zombie UnrealEditor-Cmd process(es) stuck for "
+                                         f"{int((at - j['finished']) // 60)} min",
+                                "detail": "Windows accepted the kill but the process never exited; it keeps checkout files locked "
+                                          "until a restart. " + j["action"]})
+                else:
+                    out.append({"kind": "stuck", "since": j["since"], "key": f"jam:{j['machine'].lower()}:stuck", "repo": "", "url": "",
+                                "title": f"{j['machine']}: a process that cannot be ended has held {j['locked']} file(s) of its PR "
+                                         f"checkout for {int((at - j['finished']) // 60)} min",
+                                "detail": "The PR check moved them aside (Saved\\StuckFiles) and went on, but that process stays until "
+                                          "a restart and may lock the next build. " + j["action"]})
             else:
+                who = f"PR check #{j['pr']}" if j.get("pr") else f"Branch check {j.get('ref') or j.get('run')}"
                 out.append({"kind": "stuck",
-                            "title": f"{j['machine']}: PR check #{j['pr']} finished {int((at - j['finished']) // 60)} min ago but still holds the machine",
+                            "title": f"{j['machine']}: {who} finished {int((at - j['finished']) // 60)} min ago but still holds the machine",
                             "detail": "Something it left behind will not end, so every other check there fails at cleanup or waits. " + j["action"],
                             "url": f"https://github.com/{j['repo']}/actions/runs/{j['run']}", "since": j["since"],
                             "key": f"jam:{j['machine'].lower()}:{j['run']}", "repo": j["repo"]})
@@ -301,5 +320,12 @@ class Unjam:
 
     def view(self) -> dict:
         with self._lock:
-            return {"enabled": self.enabled, "every": EVERY, "error": self.error, "jams": [dict(j) for j in self.jams.values()],
+            jams = [dict(j) for j in self.jams.values()]
+            if not self.enabled:
+                note = "automatic restart is off (jams are still flagged)"
+            elif jams:
+                note = "; ".join(f"{j['machine']}: {j.get('action') or self._why(j)}" for j in jams[:3])
+            else:
+                note = "no machine is jammed"
+            return {"enabled": self.enabled, "every": EVERY, "error": self.error, "note": note, "jams": jams,
                     "restarted": dict(self.restarted)}

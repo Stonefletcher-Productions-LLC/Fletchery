@@ -1,0 +1,13 @@
+# Working in Fletchery
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before making changes. Fletchery is deliberately small: one Python standard-library backend (`fletchery/`), one no-build portal with strict CSP (`ui/portal/`), and one Windows tray/window shell (`shell/Fletchery.cs`). Keep the repository public-safe (no keys, tokens, live profiles, private IPs, tailnet names, emails, or real machine/user names).
+
+## Engineering workflow — Reframe then Sharpen
+
+For substantial Fletchery engineering work (new UI flows, self-repair logic, scheduler/queue changes, reliability or performance fixes, or multi-file refactors), use **Reframe then Sharpen** before implementation or delegation. The coordinator does this once per objective. Keep it brief and reuse the resulting brief across workers. Handle routine fixes, status questions, and already-specified steps directly.
+
+1. **Reframe.** Keep the user's original observation and desired outcome. Inspect the relevant code, logs, snapshots (`/api/live`, `/api/summary`), or UI before choosing a fix. Translate the observation into plain language and the few technical terms that change the work. If several causes fit, name the distinguishing observation for each and check the evidence before choosing. Mark hypotheses and preserve constraints (public-safe repo, stdlib-only backend, no-build portal with strict CSP, no disruption to active builds).
+2. **Sharpen.** Turn that description into a bounded assignment. Identify the failure mode or edge case a first pass might miss (locks across network I/O, transient network/TLS drops, stale state, phone vs desktop layout, service-worker cache busting), the raw inputs, the method and tools, the baseline or comparison, observable success criteria, and regressions to guard against. Prototype or measure competing choices when a small experiment can settle them. Keep scope fixed and leave unresolved UX or policy preferences to the user.
+3. **Execute and verify.** Give each worker the relevant brief, ownership boundary, and evidence to return. Check the result against the original observation. Recommend an option from what actually happened, state what remains unverified, and distinguish unit/fixture tests (`fletchery/test_*.py`, `ui/test-portal.cjs`), headless browser checks, and live installed-backend observations. A worker receiving a prepared brief should execute it without repeating this process.
+
+Show the brief when it clarifies a decision or the user asks for it. No extra approval step, recurring research, or additional workers are implied. See [Engineering briefs](docs/ENGINEERING-BRIEFS.md) for a worked Fletchery example and the full on-demand Reframe / Sharpen passes.

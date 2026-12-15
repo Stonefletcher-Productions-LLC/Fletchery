@@ -69,6 +69,11 @@ records.
   Fletchery.
 - History starts when Fletchery is installed: base health, Flow and queue estimates fill in over the first day.
 - Test names come from check annotations; a check that writes none is named by its check only.
+- Machine and build disclosures keep their open state across polling updates. The job inspector contains
+  the timeline, while warnings stay outside the collapsed sections.
+- Staging follows the branch build across superseded pushes. Queue watchdog runs cannot certify a merge.
+  Machine elapsed time starts when a job starts. Once the historical estimate runs out, the portal reports
+  the observed GitHub step and elapsed time without a predicted finish.
 - Queue order and start times are estimates from past job times; GitHub does not publish its queue.
 
 ## Security

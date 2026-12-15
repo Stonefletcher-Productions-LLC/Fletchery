@@ -137,6 +137,34 @@ class UnjamTest(unittest.TestCase):
         state["snap"] = {"machines": [machine("NODE", HELD)]}
         self.assertEqual(len(u.round()), 1)
 
+    def test_push_branch_check_and_zombie_editor_trigger_unjam(self):
+        branch_hold = "PR check 6afd070300f (GitHub run 88): Tools\\CI\\PrCheckJob.ps1"
+        state = {"snap": {"machines": [machine("NODE", branch_hold)],
+                          "runners": [{"name": "NODE-unreal-pr", "busy": False, "job": None}]}}
+        u = self.make(state, {"88": ("completed", 0)})
+        jams = u.round()
+        self.assertEqual(len(jams), 1)
+        self.assertEqual((jams[0]["pr"], jams[0]["ref"], jams[0]["run"]), (0, "6afd070300", "88"))
+        self.at[0] += unjam.EVERY
+        u.round()
+        self.assertEqual(len(self.restarts), 1)
+        self.assertIn("Branch check 6afd070300", self.restarts[0][1])
+        self.assertIn("Branch check 6afd070300", u.blockers()[0]["title"])
+        self.assertNotIn("#0", u.blockers()[0]["title"])
+
+        zm = machine("PC", "idle")
+        zm["activities"] = []
+        zm["stuck"] = {"locked": 0, "files": 0, "unknown": 0, "zombies": 1}
+        zstate = {"snap": {"machines": [zm], "runners": [{"name": "PC-unreal-pr", "busy": False, "job": None}]}}
+        u2 = self.make(zstate, {})
+        self.assertEqual(u2.round(), [])
+        self.at[0] += unjam.QUIET + 10
+        j2 = u2.round()
+        self.assertEqual(len(j2), 1)
+        self.assertEqual(j2[0]["zombies"], 1)
+        self.assertIn("1 zombie UnrealEditor-Cmd", u2.blockers()[0]["title"])
+        self.assertNotIn("0 file(s)", u2.blockers()[0]["title"])
+
     def test_a_jammed_machine_is_not_restarted_while_anything_works_on_it(self):
         idle = {"name": "NODE-unreal-pr", "busy": False, "job": None}
         for what, change in (("Its runner NODE-unreal-pr is running a job", {"runners": [{**idle, "busy": True}]}),

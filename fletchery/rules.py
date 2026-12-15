@@ -275,7 +275,7 @@ def classify(check: dict, *, failed_step: str = "", tests=(), text: str = "", ba
     concl = check.get("conclusion")
     if concl == "cancelled":
         return "cancelled"
-    blob = " ".join([failed_step or "", text or "", str(check.get("why") or "")])
+    blob = " ".join([failed_step or "", text or "", str(check.get("why") or ""), " ".join(str(t) for t in (tests or ()))])
     if any(re.search(p, blob, re.I) for p in CONFLICT_TEXT):
         return "own"
     if check.get("no_result") or concl == "startup_failure" or (failed_step and SETUP_STEP.search(failed_step)) \

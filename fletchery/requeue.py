@@ -131,42 +131,50 @@ class Requeue:
             job = next((j for j in jobs if BUILD_JOB in str(j.get("name") or "")), None)
             if job and job.get("runner_name"):
                 continue                  # it was building when it was cancelled: on purpose, never restarted here
+            try:
+                detail = self._get(f"repos/{repo}/pulls/{pr.get('number')}")
+            except Exception:
+                detail = None
+            if isinstance(detail, dict) and (detail.get("mergeable") is False or str(detail.get("mergeable_state") or "").lower() == "dirty"):
+                continue                  # conflicting PRs fail at merge-check; never re-queue until rebased
             out.append({"repo": repo, "pr": pr.get("number"), "run": run["id"]})
         if out and self._moving(repo):
             return [], f"{len(out)} cancelled check(s) in {repo.split('/')[-1]} wait for the tip fix that moved them"
         return out, ""
 
     def round(self, at: float | None = None) -> list[dict]:
-        """One pass. Returns what it re-queued."""
+        """One pass. Returns what it re-queued. Never holds self._lock across GitHub API calls."""
         at = self.clock() if at is None else at
         out, waiting, notes = [], [], []
         with self._lock:
-            self.done = [d for d in self.done if at - d.get("at", 0) < DAY]
-            count: dict = {}
-            for d in self.done:
-                count[(d["repo"], d["run"])] = count.get((d["repo"], d["run"]), 0) + 1
-            for repo in (self.repos() if self.repos else []) or []:
-                found, why = self.stranded(repo, at)
-                if why:
-                    notes.append(why)
-                for row in found:
-                    if count.get((repo, row["run"]), 0) >= PER_RUN:
-                        waiting.append({**row, "why": f"already re-queued {PER_RUN} times today and cancelled again; it needs a look"})
-                        continue
-                    if len(out) >= PER_TICK:
-                        waiting.append({**row, "why": "next round"})
-                        continue
-                    self.done.append({**row, "at": at})      # counted even when refused: a refused check is not asked forever
-                    count[(repo, row["run"])] = count.get((repo, row["run"]), 0) + 1
-                    try:
-                        self.gh.api(f"repos/{repo}/actions/runs/{row['run']}/rerun-failed-jobs", "POST", {})
-                    except Exception as e:
-                        self.log(f"re-queue: GitHub refused #{row['pr']} run {row['run']}: {type(e).__name__}: {e}"[:300])
-                        waiting.append({**row, "why": f"GitHub refused the re-run ({type(e).__name__})"})
-                        continue
-                    out.append(row)
-                    self.log(f"re-queue: #{row['pr']} in {repo.split('/')[-1]} had its check cancelled before it got a machine "
-                             f"and nothing put it back; re-queued (run {row['run']})")
+            done = [d for d in self.done if at - d.get("at", 0) < DAY]
+        count: dict = {}
+        for d in done:
+            count[(d["repo"], d["run"])] = count.get((d["repo"], d["run"]), 0) + 1
+        for repo in (self.repos() if self.repos else []) or []:
+            found, why = self.stranded(repo, at)
+            if why:
+                notes.append(why)
+            for row in found:
+                if count.get((repo, row["run"]), 0) >= PER_RUN:
+                    waiting.append({**row, "why": f"already re-queued {PER_RUN} times today and cancelled again; it needs a look"})
+                    continue
+                if len(out) >= PER_TICK:
+                    waiting.append({**row, "why": "next round"})
+                    continue
+                done.append({**row, "at": at})      # counted even when refused: a refused check is not asked forever
+                count[(repo, row["run"])] = count.get((repo, row["run"]), 0) + 1
+                try:
+                    self.gh.api(f"repos/{repo}/actions/runs/{row['run']}/rerun-failed-jobs", "POST", {})
+                except Exception as e:
+                    self.log(f"re-queue: GitHub refused #{row['pr']} run {row['run']}: {type(e).__name__}: {e}"[:300])
+                    waiting.append({**row, "why": f"GitHub refused the re-run ({type(e).__name__})"})
+                    continue
+                out.append(row)
+                self.log(f"re-queue: #{row['pr']} in {repo.split('/')[-1]} had its check cancelled before it got a machine "
+                         f"and nothing put it back; re-queued (run {row['run']})")
+        with self._lock:
+            self.done = done[-400:]
             self.waiting = waiting[:40]
             self.error = ""
             self._say("; ".join(notes) or (f"{len(out)} re-queued, {len(waiting)} left alone" if out or waiting

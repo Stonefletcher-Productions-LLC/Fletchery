@@ -132,8 +132,9 @@ class Flow:
         if not waiting:
             return {"state": "idle", "why": "Nothing is waiting to merge." + (f" Last merge {ago(since_merge)} ago." if since_merge is not None else "")}
         plural = "s" if waiting != 1 else ""
+        verb = "wait" if waiting != 1 else "waits"
         if since_merge is None:
             return {"state": "slow", "why": f"{waiting} change{plural} on the way; no merge seen yet."}
         if since_merge < self.stop:
-            return {"state": "slow", "why": f"No merge for {ago(since_merge)} while {waiting} change{plural} wait."}
-        return {"state": "stopped", "why": f"Nothing merged for {ago(since_merge)} while {waiting} change{plural} wait."}
+            return {"state": "slow", "why": f"No merge for {ago(since_merge)} while {waiting} change{plural} {verb}."}
+        return {"state": "stopped", "why": f"Nothing merged for {ago(since_merge)} while {waiting} change{plural} {verb}."}

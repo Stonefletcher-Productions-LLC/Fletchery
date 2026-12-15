@@ -15,8 +15,11 @@ import mergehelp  # noqa: E402
 
 
 def cfg(state, **mh):
-    return SimpleNamespace(state_dir=str(state), repo="o/r", base_branch="Test-Staging",
-                           merge_helper={"budgetUntil": "", **mh})
+    # Exercise the API budget path independently of the installed provider and calendar date.
+    mh.setdefault("backend", "api")
+    mh.setdefault("model", "claude-opus-5-5")
+    mh.setdefault("budgetUntil", "")
+    return SimpleNamespace(state_dir=str(state), repo="o/r", base_branch="Test-Staging", merge_helper=mh)
 
 
 class FakeGH:

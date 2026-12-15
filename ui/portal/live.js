@@ -12,6 +12,14 @@
   let last = null, lastOk = 0, failed = '', timer = 0, tab = (location.hash.slice(1) || 'live');
   let repo = '';                 // one project only ('' = all), remembered on this device
   try { repo = localStorage.getItem('fletchery-live-repo') || ''; } catch (e) { /* private mode */ }
+  const panelState = new Map();  // user open/closed choices for Level 1 / Level 2 drill-downs preserved across 5 s polls
+  const panelOpen = (key, defaultOpen) => panelState.has(key) ? panelState.get(key) === 'open' : !!defaultOpen;
+  function jumpToCard(id) {
+    const card = $(id);
+    if (!card) return;
+    if (card.classList.contains('folded')) card.querySelector(':scope > h2 .fold')?.click();
+    card.scrollIntoView({behavior: 'smooth', block: 'start'});
+  }
 
   function el(tag, props, ...kids) {
     const node = document.createElement(tag);
@@ -98,12 +106,21 @@
   }
   function stats(d, pr) {
     const c = d.counts || {};
-    const tile = (n, label, hot) => el('div', {class: 'stat' + (hot ? ' hot' : '')}, el('b', {text: String(n)}), el('span', {text: label}));
+    const tile = (n, label, hot, onClick) => {
+      const node = el('div', {class: 'stat' + (hot ? ' hot' : '') + (onClick ? ' jump' : ''), role: onClick ? 'button' : null, tabindex: onClick ? '0' : null},
+        el('b', {text: String(n)}), el('span', {text: label}));
+      if (onClick) {
+        node.addEventListener('click', onClick);
+        node.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onClick(); } });
+      }
+      return node;
+    };
     $('liveStats').replaceChildren(
-      tile((c.busy || 0) + '/' + (c.machines || 0), 'machines busy'),
-      tile((c.runs || 0) - (c.queued || 0), 'running now' + (c.queued ? ' · ' + c.queued + ' queued' : '')),
-      tile(pr.total ?? '—', pr.partial ? 'open PRs · Partial' : 'open PRs'),
-      tile(c.blockers || 0, 'stuck/blocked', c.blockers > 0));
+      tile((c.busy || 0) + '/' + (c.machines || 0), 'machines busy', false, () => jumpToCard('liveMachinesCard')),
+      tile((c.runs || 0) - (c.queued || 0), 'running now' + (c.queued ? ' · ' + c.queued + ' queued' : ''), false,
+        () => ((c.runs || 0) - (c.queued || 0) ? jumpToCard('liveBuildingCard') : $('tab-queue')?.click())),
+      tile(pr.total ?? '—', pr.partial ? 'open PRs · Partial' : 'open PRs', false, () => jumpToCard('livePrsCard')),
+      tile(c.blockers || 0, 'stuck/blocked', c.blockers > 0, () => jumpToCard('liveBlockersCard')));
     const b = $('b-live');
     if (b) { b.hidden = !c.blockers; b.textContent = c.blockers > 99 ? '99+' : String(c.blockers || ''); }
     document.title = (c.blockers ? '(' + c.blockers + ') ' : '') + 'Fletchery';
@@ -268,12 +285,28 @@
       desk() ? el('span', {class: 'ctl'}, ' Snooze ', snooze(keyed, 1, '1 h'), snooze(keyed, 4, '4 h'), snooze(keyed, 24, '24 h'),
         x.group ? snooze({group: x.group}, 4, 'Group 4 h') : null) : null);
   }
+  const MACHINE_BLK = /^(?:machine|disk|disklow|diskfull|diskfc|commit|specstall|deadhold|idlehold|longhold|jam|restart):/;
+  const GH_RUN_URL = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)(?:\/|$)/;
+  function blockerActions(b) {
+    const acts = [];
+    if (desk() && b.kind === 'stuck') {
+      const m = GH_RUN_URL.exec(b.url || '');
+      if (m) acts.push(control('Cancel run', '/api/actions/cancel', {repo: m[1], id: Number(m[2])}, 'Cancel this GitHub Actions run?'));
+    }
+    if (MACHINE_BLK.test(b.key || '')) {
+      const btn = el('button', {type: 'button', class: 'small', text: 'View machine'});
+      btn.addEventListener('click', () => jumpToCard('liveMachinesCard'));
+      acts.push(btn);
+    }
+    return acts.length ? el('div', {class: 'ctl blk-actions'}, ...acts) : null;
+  }
   function blockerRow(b) {
-    const label = {base: 'Base red', feed: 'Feed', machine: 'Silent', stuck: 'Stuck', check: 'Failed', runner: 'Offline', label: 'Blocked',
+    const label = {base: 'Base red', feed: 'Feed', machine: 'Machine', stuck: 'Stuck', check: 'Failed', runner: 'Offline', label: 'Blocked',
                    disk: 'Disk', flow: 'Not merging'}[b.kind] || 'Look';
     return el('li', {class: 'blk'}, el('span', {class: 'chip needs', text: label}),
       el('div', {class: 'what'}, a(b.url, 't', b.title),
         b.detail || b.since ? el('p', {class: 'sub'}, ...sep(join(b.detail, b.since ? since(b.since) : ''))) : null,
+        blockerActions(b),
         alertLine(b)));
   }
   function reservationDetail(info) {
@@ -316,7 +349,26 @@
       el('progress', {max: u.total, value: u.done, 'aria-label': 'Files uploaded', 'aria-valuetext': files}),
       eta, el('p', {class: 'sub'}, 'Last upload update ', ago(output.at)));
   }
+  function jobClock(job) {
+    const clock = job.clock || {};
+    if (clock.queued) return ['Queued ', since(clock.queued)];
+    if (clock.started) return [Number.isFinite(clock.queued_seconds) ? 'Queued ' + span(clock.queued_seconds) + ' \u00b7 ' : '',
+      'On runner ', since(clock.started)];
+    // Older servers send workflow start (including the wait), but also send step timestamps.
+    const first = job.steps?.[0];
+    return first?.started ? ['Since first step ', since(first.started)] : [];
+  }
+  function meshLine(job) {
+    const p = job.progress, m = (job.pipeline || p?.pipeline)?.meshes;
+    if (!m || p?.waiting_machine || job.alive === false ||
+        [job.step_started, p?.phase?.since, p?.last_output?.at].some(at => Date.parse(at) > Date.parse(m.at))) return null;
+    const count = m.total ? m.done + '/' + m.total : m.done;
+    return el('p', {class: 'sub now-line'}, m.label, ' \u00b7 ', count, !m.total && m.done === 1 ? ' mesh' : ' meshes',
+      ' completed \u00b7 last mesh ', ago(m.at));
+  }
   function buildDetail(progress, job) {
+    const meshes = meshLine(job);
+    if (meshes) return meshes;
     if (!progress) return null;
     const {phase, last_output: output, eta = {}} = progress;
     const waiting = progress.waiting_machine;
@@ -348,6 +400,241 @@
     return el('p', {class: 'sub workflow-steps'}, ...sep(join('GitHub steps · ' + x.steps_done + ' of ' + x.steps_total + ' complete',
       x.step && x.step_started ? [x.step, ' · running for ', since(x.step_started)] : x.step)));
   }
+  function stepDuration(s) {
+    const a0 = Date.parse(s.started || ''), a1 = Date.parse(s.completed || '');
+    if (a0 && a1 && a1 >= a0) return span((a1 - a0) / 1000);
+    if (a0 && s.status === 'in_progress') return since(s.started);
+    return '';
+  }
+  function stepIcon(state) {
+    const map = {done: ['done', '✓'], passed: ['done', '✓'], run: ['run', '◐'], running: ['run', '◐'],
+      fail: ['bad', '!'], failed: ['bad', '✕'], failing: ['bad', '!'], stall: ['stall', '!'],
+      skip: ['skip', '–'], skipped: ['skip', '–'], pend: ['pend', '○'], pending: ['pend', '○']};
+    const m = map[state] || map.pend;
+    return el('span', {class: 'j-ico ' + m[0], 'aria-hidden': 'true', text: m[1]});
+  }
+  function specsSublevel(sp) {
+    const done = (sp.passed || 0) + (sp.failed || 0), tot = sp.total || 0;
+    const pct = tot > 0 ? Math.min(100, Math.round(100 * done / tot)) : 0;
+    const passPct = tot > 0 ? Math.min(100, (100 * (sp.passed || 0)) / tot) : 0;
+    const failPct = tot > 0 ? Math.min(100 - passPct, Math.max(sp.failed ? 1.5 : 0, (100 * (sp.failed || 0)) / tot)) : 0;
+    const track = el('div', {class: 'j-prog-track', role: 'progressbar', 'aria-valuenow': String(pct), 'aria-valuemin': '0', 'aria-valuemax': '100'});
+    const pEl = el('div', {class: 'j-prog-pass'}), fEl = el('div', {class: 'j-prog-fail'});
+    pEl.style.width = passPct.toFixed(1) + '%';
+    fEl.style.width = failPct.toFixed(1) + '%';
+    track.append(pEl, fEl);
+    const kids = [
+      el('div', {class: 'j-prog-head'},
+        el('strong', {text: tot ? (done.toLocaleString() + ' / ' + tot.toLocaleString() + ' specs (' + pct + '%)') : (done.toLocaleString() + ' specs completed')}),
+        el('span', {class: 'sub mono', text: (sp.passed || 0).toLocaleString() + ' pass · ' + (sp.failed || 0) + ' fail' + (tot > done ? ' · ' + (tot - done).toLocaleString() + ' left' : '')})),
+      track,
+    ];
+    for (const f of (sp.failures || [])) {
+      kids.push(el('div', {class: 'j-fail-card'},
+        el('div', {class: 'j-fail-name'}, el('span', {text: '✕ ' + (f.path || f.name)}), f.at ? el('span', {class: 'sub mono'}, ago(f.at)) : null),
+        f.error ? el('div', {class: 'j-fail-err', text: f.error}) : null));
+    }
+    if (sp.current) {
+      const stalled = (sp.stalled_s || 0) >= 300;
+      kids.push(el('div', {class: 'j-now-spec' + (stalled ? ' stall' : '')},
+        el('div', null, el('strong', {text: '▸ ' + (sp.current_path || sp.current)}),
+          sp.current_since ? el('div', {class: 'j-ssub'}, 'Running for ', since(sp.current_since),
+            sp.last_progress_at ? [' · last test progress ', ago(sp.last_progress_at)] : '') : null),
+        stalled ? el('span', {class: 'chip needs', text: 'Stalled ' + Math.round(sp.stalled_s / 60) + ' min'}) : el('span', {class: 'chip wait', text: 'Running'})));
+    } else if (sp.last_progress_at) {
+      kids.push(el('div', {class: 'j-ssub'}, 'Last test progress ', ago(sp.last_progress_at)));
+    }
+    return el('div', {class: 'j-sub'}, ...kids);
+  }
+  function disclosure(key, label, ...content) {
+    const box = el('details', {class: 'live-more'}, el('summary', {text: label}), ...content);
+    box.open = panelOpen(key, false);
+    box.addEventListener('toggle', () => {
+      if (box.isConnected) panelState.set(key, box.open ? 'open' : 'closed');
+    });
+    return box;
+  }
+  function jobInspector(x, machineName, extra) {
+    const pipe = x.pipeline || (x.progress && x.progress.pipeline) || null;
+    const ghSteps = Array.isArray(x.steps) ? x.steps : [];
+    if (!pipe && !ghSteps.length) return extra ? disclosure('detail:' + extra.key, 'Build details', extra.content) : null;
+    const key = 'job:' + (machineName || x.machine || '') + ':' + (x.run || x.id || x.title || '');
+    const specsKey = key + ':specs';
+    const ghKey = key + ':gh';
+    const sp = pipe && pipe.specs ? pipe.specs : null;
+    const hasFail = !!(sp && sp.failed > 0) || ghSteps.some(s => s.conclusion === 'failure');
+    const hasStall = !!(sp && (sp.stalled_s || 0) >= 300);
+    const phases = (pipe && pipe.phases) ? pipe.phases.slice() : [];
+    // Build compact top-level visual segments (prefer internal phases + specs when available, else GitHub steps)
+    const segs = [];
+    const specsDonePhase = phases.some(p => p.name.toLowerCase() === 'runspecs');
+    for (const p of phases.slice(-5)) {
+      if (sp && p.name.toLowerCase() === 'runspecs') {
+        const done = (sp.passed || 0) + (sp.failed || 0);
+        const pct = sp.total ? Math.round(100 * done / sp.total) : 100;
+        segs.push({lbl: 'RunSpecs' + (sp.total ? ' ' + pct + '%' : ''), st: sp.failed ? 'fail' : 'done'});
+      } else {
+        segs.push({lbl: p.name, st: p.state === 'failed' ? 'fail' : 'done'});
+      }
+    }
+    if (sp && !specsDonePhase) {
+      const done = (sp.passed || 0) + (sp.failed || 0);
+      const pct = sp.total ? Math.round(100 * done / sp.total) : 0;
+      const doneAll = sp.total && done >= sp.total;
+      segs.push({lbl: 'RunSpecs' + (sp.total ? ' ' + pct + '%' : ''), st: sp.failed ? 'fail' : hasStall ? 'stall' : doneAll ? 'done' : 'run'});
+    } else {
+      const curLabel = (x.progress && x.progress.phase && x.progress.phase.label) || (pipe && pipe.active && pipe.active.label) || '';
+      const shortCur = curLabel.includes(' - ') ? curLabel.split(' - ').pop().trim() : curLabel;
+      if (shortCur && !segs.some(g => g.lbl.toLowerCase() === shortCur.toLowerCase()) && !(specsDonePhase && shortCur.toLowerCase() === 'automation specs')) {
+        segs.push({lbl: shortCur, st: 'run'});
+      }
+    }
+    if (!segs.length && ghSteps.length) {
+      for (const s of ghSteps) {
+        const st = s.status === 'in_progress' ? 'run' : s.status !== 'completed' ? 'pend' :
+          s.conclusion === 'success' ? 'done' : s.conclusion === 'skipped' ? 'skip' : 'fail';
+        segs.push({lbl: s.name, st});
+      }
+    }
+    const isOpen = panelOpen(key, false);
+    const chev = el('span', {class: 'j-chev', text: isOpen ? 'Hide steps ▴' : 'Inspect steps ▾'});
+    const summaryBits = join(
+      phases.length ? phases.length + ' phase' + (phases.length === 1 ? '' : 's') + ' done' : '',
+      sp ? (sp.total ? ((sp.passed || 0) + (sp.failed || 0)) + '/' + sp.total + ' specs' : (sp.passed || 0) + ' specs') : '',
+      ghSteps.length ? (x.steps_done || ghSteps.filter(s => s.status === 'completed').length) + '/' + ghSteps.length + ' GitHub steps' : '');
+    const strip = segs.length ? el('div', {class: 'j-strip', 'aria-hidden': 'true'}, segs.slice(0, 8).map(g =>
+      el('div', {class: 'j-seg'}, el('div', {class: 'j-seg-bar ' + g.st}, el('i')),
+        el('span', {class: 'j-seg-lbl' + (g.st === 'run' || g.st === 'stall' ? ' now' : g.st === 'fail' ? ' bad' : ''), text: g.lbl})))) : null;
+    const headBtn = el('button', {type: 'button', class: 'j-head', 'aria-expanded': String(isOpen)},
+      el('div', {class: 'j-head-row'},
+        el('span', {class: 'j-head-lbl'},
+          el('span', {text: summaryBits.join(' · ') || 'Job pipeline'}),
+          sp && sp.failed ? el('span', {class: 'chip bad', text: sp.failed + ' failed'}) : null,
+          hasStall ? el('span', {class: 'chip needs', text: 'Stalled ' + Math.round(sp.stalled_s / 60) + ' min'}) : null),
+        chev));
+
+    const body = el('div', {class: 'j-body', hidden: !isOpen});
+    const renderBody = () => {
+      const items = [];
+      if (strip) items.push(strip);
+      if (extra) items.push(extra.content);
+      items.push(el('div', {class: 'j-crumb'},
+        el('span', null, machineName ? machineName + ' / ' : '', el('strong', {text: x.pr ? 'PR #' + x.pr : (x.job_name || 'Active job')})),
+        el('span', null, ...sep(join(x.url ? a(x.url, 'small-link', 'Open on GitHub') : null)))));
+      if (phases.length || sp || (pipe && pipe.active)) {
+        items.push(el('div', {class: 'j-grp-lbl', text: 'Build & test phases (inside this job)'}));
+        const buildSpecsRow = (p) => {
+          const spOpen = panelOpen(specsKey, sp.failed > 0 || hasStall);
+          const spSub = el('div', {hidden: !spOpen}, specsSublevel(sp));
+          const spChev = el('span', {text: spOpen ? '▴' : '▾'});
+          const mem = p ? join(p.step_gb != null ? 'step ' + p.step_gb + ' GB' : '', p.sys_gb != null ? 'sys peak ' + p.sys_gb + ' GB' : '').join(' · ') : '';
+          const state = sp.failed ? 'failing' : hasStall ? 'stall' : p ? 'done' : 'running';
+          const spBtn = el('button', {type: 'button', class: 'j-step-btn', 'aria-expanded': String(spOpen)},
+            el('div', {class: 'j-step-left'}, stepIcon(state),
+              el('div', null, el('div', {class: 'j-sname', text: 'RunSpecs · Automation suite'}),
+                el('div', {class: 'j-ssub', text: join((sp.passed || 0) + ' passed · ' + (sp.failed || 0) + ' failed' + (sp.total ? ' of ' + sp.total : ''),
+                  !p && sp.current ? 'now: ' + sp.current : '', mem).join(' · ')}))),
+            el('div', {class: 'j-sright'}, sp.failed ? el('span', {class: 'chip bad', text: sp.failed + ' fail'}) : null, p && p.at ? ago(p.at) : null, spChev));
+          spBtn.addEventListener('click', () => {
+            const next = spSub.hidden;
+            spSub.hidden = !next;
+            spBtn.setAttribute('aria-expanded', String(next));
+            spChev.textContent = next ? '▴' : '▾';
+            panelState.set(specsKey, next ? 'open' : 'closed');
+          });
+          return el('div', {class: 'j-step' + (sp.failed ? ' bad' : hasStall ? ' stall' : '')}, spBtn, spSub);
+        };
+        let specsPlaced = false;
+        for (const p of phases) {
+          if (sp && p.name.toLowerCase() === 'runspecs' && !specsPlaced) {
+            items.push(buildSpecsRow(p));
+            specsPlaced = true;
+            continue;
+          }
+          const mem = join(p.step_gb != null ? 'step ' + p.step_gb + ' GB' : '', p.sys_gb != null ? 'sys peak ' + p.sys_gb + ' GB' : '').join(' · ');
+          items.push(el('div', {class: 'j-step'},
+            el('div', {class: 'j-step-row'},
+              el('div', {class: 'j-step-left'}, stepIcon(p.state),
+                el('div', null, el('div', {class: 'j-sname', text: p.name}), mem ? el('div', {class: 'j-ssub', text: mem}) : null)),
+              el('div', {class: 'j-sright'}, p.at ? ago(p.at) : ''))));
+        }
+        if (sp && !specsPlaced) {
+          items.push(buildSpecsRow(null));
+        } else if ((x.progress && x.progress.phase && x.progress.phase.label) || (pipe && pipe.active)) {
+          const curLbl = (x.progress && x.progress.phase && x.progress.phase.label) || pipe.active.label;
+          const curAt = (x.progress && x.progress.phase && x.progress.phase.since) || (pipe && pipe.active && pipe.active.at) || '';
+          if (!(specsPlaced && curLbl.toLowerCase() === 'automation specs')) {
+            items.push(el('div', {class: 'j-step'},
+              el('div', {class: 'j-step-row'},
+                el('div', {class: 'j-step-left'}, stepIcon('running'),
+                  el('div', null, el('div', {class: 'j-sname', text: curLbl}),
+                    curAt ? el('div', {class: 'j-ssub'}, 'Started ', ago(curAt)) : null)),
+                el('div', {class: 'j-sright'}, el('span', {class: 'chip wait', text: 'Running'})))));
+          }
+        }
+      }
+      if (ghSteps.length) {
+        const ghOpen = panelOpen(ghKey, !phases.length && !sp);
+        const ghSub = el('div', {class: 'j-sub', hidden: !ghOpen}, ghSteps.map((s, idx) => {
+          const st = s.status === 'in_progress' ? 'running' : s.status !== 'completed' ? 'pending' :
+            s.conclusion === 'success' ? 'passed' : s.conclusion === 'skipped' ? 'skipped' : 'failed';
+          return el('div', {class: 'j-step-row'},
+            el('div', {class: 'j-step-left'}, stepIcon(st),
+              el('div', null, el('div', {class: 'j-sname', text: (idx + 1) + '. ' + s.name}),
+                st === 'running' && s.started ? el('div', {class: 'j-ssub'}, 'Running for ', since(s.started)) : null)),
+            el('div', {class: 'j-sright'}, stepDuration(s) || (st === 'skipped' ? 'Skipped' : st === 'pending' ? 'Pending' : '')));
+        }));
+        const ghChev = el('span', {text: ghOpen ? '▴' : '▾'});
+        const ghBtn = el('button', {type: 'button', class: 'j-step-btn', 'aria-expanded': String(ghOpen)},
+          el('div', {class: 'j-step-left'}, stepIcon(ghSteps.some(s => s.conclusion === 'failure') ? 'failed' : ghSteps.some(s => s.status === 'in_progress') ? 'running' : 'done'),
+            el('div', null, el('div', {class: 'j-sname', text: 'GitHub workflow steps (' + ghSteps.filter(s => s.status === 'completed').length + '/' + ghSteps.length + ')'}),
+              x.step ? el('div', {class: 'j-ssub', text: 'Current: ' + x.step}) : null)),
+          el('div', {class: 'j-sright'}, ghChev));
+        ghBtn.addEventListener('click', () => {
+          const next = ghSub.hidden;
+          ghSub.hidden = !next;
+          ghBtn.setAttribute('aria-expanded', String(next));
+          ghChev.textContent = next ? '▴' : '▾';
+          panelState.set(ghKey, next ? 'open' : 'closed');
+        });
+        items.push(el('div', {class: 'j-step'}, ghBtn, ghSub));
+      }
+      body.replaceChildren(...items);
+    };
+    if (isOpen) renderBody();
+    headBtn.addEventListener('click', () => {
+      const next = body.hidden;
+      body.hidden = !next;
+      headBtn.setAttribute('aria-expanded', String(next));
+      chev.textContent = next ? 'Hide steps ▴' : 'Inspect steps ▾';
+      panelState.set(key, next ? 'open' : 'closed');
+      if (next) renderBody();
+    });
+
+    let alertStrip = null;
+    if (sp && (sp.failed > 0 || hasStall)) {
+      const firstFail = (sp.failures || [])[0];
+      const msg = sp.failed > 0
+        ? ('Early failure: ' + (firstFail ? (firstFail.path || firstFail.name) : (sp.failed + ' spec(s) failed')) + ' — run will exit red.')
+        : ('Specs stalled on ' + (sp.current || 'current test') + ' for ' + Math.round(sp.stalled_s / 60) + ' min (no test progress).');
+      const jumpBtn = el('button', {type: 'button', class: 'small', text: sp.failed > 0 ? 'Inspect failure' : 'Inspect stall'});
+      jumpBtn.addEventListener('click', () => {
+        panelState.set(key, 'open');
+        panelState.set(specsKey, 'open');
+        body.hidden = false;
+        headBtn.setAttribute('aria-expanded', 'true');
+        chev.textContent = 'Hide steps ▴';
+        renderBody();
+      });
+      const cancelBtn = desk() && x.repo && (x.run || x.id)
+        ? control('Cancel run', '/api/actions/cancel', {repo: x.repo, id: x.run || x.id}, 'Cancel this GitHub Actions run?')
+        : null;
+      alertStrip = el('div', {class: 'j-alert' + (sp.failed > 0 ? '' : ' stall')},
+        el('span', {class: 'j-alert-txt', text: msg}),
+        el('div', {class: 'ctl'}, jumpBtn, cancelBtn));
+    }
+    return el('div', {class: 'j-box' + (hasFail ? ' has-fail' : hasStall ? ' has-stall' : '')}, headBtn, alertStrip, body);
+  }
   function actRow(x, c) {
     const leasePR = /\bPR check #(\d+)\b/i.exec(x.title || '');
     const fromReporter = leasePR && (x.reservation_holder || x.kind === 'queued' || x.last_output);
@@ -357,8 +644,11 @@
       return el('li', {class: 'mact'},
         x.alive === false ? el('p', {class: 'task-title', text: 'The check stopped while holding the machine'}) :
           progress ? buildDetail(progress, x) : el('p', {class: 'task-title'}, x.step || x.job_name || 'GitHub job running'),
+        x.alive === false ? null : el('p', {class: 'sub'}, ...jobClock(x)),
+        !progress && x.step_started ? el('p', {class: 'sub'}, 'In this step for ', since(x.step_started)) : null,
         el('p', {class: 'sub task-context'}, ...sep(join(a(x.url || c?.url, '', title), x.machine, x.job_name))),
-        githubSteps(x));
+        x.steps?.length ? null : githubSteps(x),
+        jobInspector(x, x.machine));
     }
     if (c) return machineAct(x, c);
     const k = KIND[x.kind] ? x.kind : 'working';
@@ -374,8 +664,7 @@
     return el('div', {class: 'm-disk'},
       el('p', {class: 'sub'}, el('span', {class: 'chip ' + chip[0], text: chip[1]}), ' ',
         (g.drive || 'Build drive') + ' ' + Math.round(g.free_gb) + (g.total_gb ? '/' + Math.round(g.total_gb) : '') + ' GB free' + fullIn(d),
-        g.updated ? [' · checked ', ago(g.updated)] : ''),
-      (g.holders || []).length ? el('p', {class: 'sub', text: 'Biggest: ' + g.holders.slice(0, 5).map(h => h.name + ' ' + Math.round(h.gb) + ' GB').join(' · ')}) : null);
+        g.updated ? [' · checked ', ago(g.updated)] : ''));
   }
   // One coding agent working now. From its own heartbeat: what it is on, its step, where it runs, when it checked in.
   // From GitHub only (an agent that sends no heartbeat): its PR or branch and what that waits on, marked as a guess.
@@ -406,9 +695,15 @@
         el('i', {'aria-hidden': 'true', text: dotMark[st.state] || String(i + 1)}), el('span', {text: st.label}))));
   }
   function stageLabel(c) { return (c.stages.find(st => st.id === c.stage) || {}).label || ''; }
+  // Older backends cap elapsed-time estimates at 99 even after the sample runs out.
+  function estimateExpired(c) {
+    const s = c.step || {};
+    return c.status === 'running' && (c.overall?.expired || s.late ||
+      (s.avg > 0 && s.elapsed >= s.avg) || s.left === 0 || c.overall?.left === 0);
+  }
   function badges(c, opts) {
     const st = STATUS[c.status] || ['', c.status], step = c.step || {};
-    const left = step.late ? null : step.left != null ? step.left : null;
+    const left = c.status === 'running' && !estimateExpired(c) && step.left > 0 ? step.left : null;
     return el('div', {class: 'badges'},
       opts && opts.noStage ? null : el('span', {class: 'chip ' + st[0], text: stageLabel(c)}),
       el('span', {class: 'chip ' + st[0], text: st[1]}),
@@ -424,6 +719,15 @@
   }
   function bars(c) {
     const o = c.overall || {}, step = c.step;
+    if (c.stage === 'release') return [];
+    if (c.status === 'queued' && !o.learning) return [];
+    if (estimateExpired(c)) {
+      const parts = step?.parts || [], part = parts[step?.part];
+      const current = part?.state === 'now' ? 'Step ' + (step.part + 1) + ' of ' + parts.length + ' · ' + part.name : '';
+      return [el('p', {class: 'sub'}, ...sep(join(
+        current, current && step.part_elapsed != null ? span(step.part_elapsed) + ' in this step' : '',
+        step?.elapsed != null ? span(step.elapsed) + ' elapsed' : '', 'Finish time unknown')))];
+    }
     const end = c.merged ? 'to the end of its staging build' : 'to a staging build';
     const overall = o.pct != null
       ? meter('Overall', o.pct, o.pct + '%' + (o.left ? ' · ~' + mins(o.left) + ' ' + end : ''), c.status === 'failed' ? 'bad' : '')
@@ -436,9 +740,9 @@
       here = el('p', {class: 'sub stopped'}, ...sep(join(
         step && step.elapsed ? 'This step ' + (c.status === 'failed' ? 'failed' : 'stopped') + ' after ' + mins(step.elapsed) : '',
         [c.status === 'failed' ? 'Waiting for a fix since ' : 'Waiting for a re-run since ', clock, ' (', since(c.since), ')'])));
-    } else if (step && step.avg) {
+    } else if (step && step.avg && step.pct != null) {
       const cls = c.status === 'failed' ? 'bad' : step.late ? 'late' : 'step';
-      here = meter('This step', step.late ? 100 : step.pct, mins(step.elapsed) + ' of ~' + mins(step.avg), cls);
+      here = meter('This step', step.pct, mins(step.elapsed) + ' of ~' + mins(step.avg), cls);
     } else if (step && step.elapsed) {
       here = meter('This step', null, mins(step.elapsed) + ' so far · no usual time yet', 'learning');
     }
@@ -448,8 +752,8 @@
     const step = c.step || {}, parts = step.parts || [], part = parts[step.part];
     return el('p', {class: 'basis'}, ...sep(join(
       onMachine ? '' : step.machine || '',
-      part && !onMachine ? 'now: ' + part.name + ' (' + (step.part + 1) + ' of ' + parts.length + ')' : '',
-      step.avg ? 'usually ' + mins(step.avg) + (step.own ? ' for this change' : step.scope === 'all' && c.kind && c.kind !== 'Change' && c.stage !== 'staging' ? ' for any change (no ' + c.kind.toLowerCase() + ' timed yet)' : c.kind && c.kind !== 'Change' && c.stage !== 'staging' ? ' for a ' + c.kind.toLowerCase() : '') + ' (' + step.samples + ' run' + (step.samples > 1 ? 's' : '') + ')' : '',
+      part && !onMachine && !estimateExpired(c) ? 'now: ' + part.name + ' (' + (step.part + 1) + ' of ' + parts.length + ')' : '',
+      step.avg && !estimateExpired(c) ? 'usually ' + mins(step.avg) + (step.own ? ' for this change' : step.scope === 'all' && c.kind && c.kind !== 'Change' && c.stage !== 'staging' ? ' for any change (no ' + c.kind.toLowerCase() + ' timed yet)' : c.kind && c.kind !== 'Change' && c.stage !== 'staging' ? ' for a ' + c.kind.toLowerCase() : '') + ' (' + step.samples + ' run' + (step.samples > 1 ? 's' : '') + ')' : '',
       c.note || '')));
   }
   function changeRow(c) {
@@ -460,27 +764,38 @@
   // B: a machine's activity in plain words, when Fletchery knows which change it is for.
   function sentence(c) {
     const what = '#' + c.number + ' ' + c.title;
-    if (c.stage === 'staging') return ['Building ', el('b', {text: c.base}), ' with ', el('b', {text: what}), ' and everything merged before it'];
-    if (c.stage === 'quick') return ['Quick checks on ', el('b', {text: what})];
-    return ['Testing ', el('b', {text: what}), ' before it can merge'];
+    if (c.stage === 'staging') return [el('b', {text: c.base}), ' through ', a(c.url, '', what)];
+    return [a(c.url, '', what)];
   }
   function partsBar(step) {
     const parts = step.parts || [];
     if (!parts.length) return null;
     return el('div', {class: 'parts'},
       el('div', {class: 'seg', 'aria-hidden': 'true'}, parts.map((p, i) => {
-        const pct = i === step.part && p.state === 'now' && p.avg && step.part_elapsed != null ? Math.min(100, Math.round(100 * step.part_elapsed / p.avg)) : 50;
+        const pct = i === step.part && p.state === 'now' && p.avg && step.part_elapsed != null && step.part_elapsed < p.avg
+          ? Math.floor(100 * step.part_elapsed / p.avg) : 50;
         return el('span', {class: p.state}, p.state === 'now' ? widthOf(el('i'), pct) : null);
       })),
       el('div', {class: 'legend'}, parts.map((p, i) => el('span', {class: i === step.part ? 'on' : '', text: p.name}))));
   }
-  function machineAct(x, c) {
+  function machineAct(x, c, machineName) {
+    const step = c.step || {}, part = step.parts?.[step.part];
+    const meshes = meshLine(x);
+    const phase = x.progress?.phase || x.pipeline?.active;
+    const current = phase?.label || x.step || part?.name || stageLabel(c);
+    const elapsed = phase?.since || phase?.at || x.step_started;
+    const timing = elapsed ? since(elapsed) : step.part_elapsed != null ? span(step.part_elapsed) : null;
+    const detail = el('div', {class: 'build-context'},
+      !x.steps?.length ? partsBar(step) : null,
+      meshes ? null : [...bars(c), basis(c, true)],
+      c.why ? el('p', {class: 'why', text: 'Why: ' + c.why}) : null);
     return el('li', {class: 'mact'},
       el('p', {class: 'say'}, ...sentence(c)),
-      x.machine ? el('p', {class: 'sub', text: x.machine}) : null,
-      c.step ? partsBar(c.step) : null,
-      badges(c), ...bars(c), basis(c, true),
-      c.why ? el('p', {class: 'why', text: 'Why: ' + c.why}) : null);
+      x.alive === false ? el('p', {class: 'chip bad', text: 'Check stopped while holding this machine'}) : null,
+      x.alive === false ? null : el('p', {class: 'sub'}, ...jobClock(x)),
+      meshes || el('p', {class: 'sub now-line'}, ...sep(join(machineName ? '' : x.machine, current, timing,
+        estimateExpired(c) ? 'Finish time unknown' : step.left > 0 ? '~' + mins(step.left) + ' left' : ''))),
+      jobInspector(x, machineName || x.machine, {key: c.key + ':' + (x.run || c.run || ''), content: detail}));
   }
   // The Restart button and what became of the last restart. The question says what a restart ends and whether the
   // machine comes back by itself, because the answer is the whole risk.
@@ -516,24 +831,56 @@
     return kids.length ? el('div', {class: 'ctl m-restart'}, ...kids) : null;
   }
   let changeByKey = {};
+  function machineQueue(m) {
+    const q = m.queued || [];
+    if (!q.length) return null;
+    const excl = q.some(x => x.exclusive);
+    return el('div', {class: 'm-queue'},
+      el('div', {class: 'm-q-lbl', text: (excl ? 'Waiting specifically for ' + m.name : 'Queued for ' + m.name) + ' (' + q.length + ')'}),
+      ...q.slice(0, 5).map(item => el('div', {class: 'm-q-row'},
+        el('div', null,
+          a(item.url, '', item.pr && !(item.title || '').includes('#' + item.pr) ? 'PR #' + item.pr + ' · ' + item.title : item.title),
+          el('div', {class: 'sub'}, 'Queued ', since(item.since), item.labels && item.labels.length ? ' · needs ' + item.labels.join(', ') : '')),
+        item.exclusive ? el('span', {class: 'chip needs', text: 'Only this machine'}) : el('span', {class: 'chip wait', text: 'Queued'}))));
+  }
   function machineRow(m) {
-    const st = m.stats || {}, g = m.disk_guard;
+    const st = m.stats || {}, g = m.disk_guard, pr = m.presence || {}, sk = m.stuck || {};
+    const cPct = (typeof st.commit_used_gb === 'number' && typeof st.commit_total_gb === 'number' && st.commit_total_gb > 0)
+      ? Math.round(100 * st.commit_used_gb / st.commit_total_gb) : null;
     const bits = join(
       typeof st.cpu === 'number' ? 'CPU ' + Math.round(st.cpu) + '%' : '',
       typeof st.ram_used_gb === 'number' ? 'RAM ' + st.ram_used_gb + '/' + st.ram_total_gb + ' GB' : '',
       ...(m.disks || []).filter(x => !g || x.name.replace(/[:\\/]+$/, '').toUpperCase() !== (g.drive || '').replace(/[:\\/]+$/, '').toUpperCase())
         .map(x => x.name + ' ' + Math.round(x.free_gb) + (x.total_gb ? '/' + Math.round(x.total_gb) : '') + ' GB free' + fullIn(x)));
-    const state = !m.online ? ['off', 'Not reporting'] : m.busy ? ['busy', 'Busy'] : ['on', 'Idle'];
+    const hasAlert = (cPct != null && cPct >= 92) || (sk.locked || 0) > 0 || (sk.zombies || 0) > 0 ||
+      (m.activities || []).some(x => {
+        const sp = (x.pipeline || (x.progress && x.progress.pipeline) || {}).specs;
+        return sp && (sp.failed > 0 || (sp.stalled_s || 0) >= 300);
+      });
+    const state = !m.online ? ['off', 'Not reporting'] : hasAlert ? ['bad', 'Needs attention'] : m.busy ? ['busy', 'Busy'] : ['on', 'Idle'];
+    const vitals = [];
+    if (cPct != null && cPct >= 80) vitals.push(el('span', {class: 'chip ' + (cPct >= 92 ? 'bad' : 'hold'), text: 'Commit ' + st.commit_used_gb + '/' + st.commit_total_gb + ' GB (' + cPct + '%)'}));
+    if (pr.games && pr.games.length) vitals.push(el('span', {class: 'chip hold', text: 'Game throttle · ' + pr.games.slice(0, 2).join(', ')}));
+    if (sk.zombies > 0) vitals.push(el('span', {class: 'chip bad', text: sk.zombies + ' zombie editor · reboot needed'}));
+    else if (sk.locked > 0) vitals.push(el('span', {class: 'chip bad', text: sk.locked + ' locked checkout file(s)'}));
     const tools = Object.entries(m.procs || {}).filter(([k]) => k !== 'claude').map(([k, n]) => k + (n > 1 ? ' ×' + n : ''));
+    const diskAlert = g && (g.low || g.state === 'full' || g.runner_stopped?.length);
+    const disk = g ? diskRow(g, (m.disks || []).find(x => x.name.replace(/[:\\/]+$/, '').toUpperCase() === (g.drive || '').replace(/[:\\/]+$/, '').toUpperCase())) : null;
     return el('li', null,
       el('div', {class: 'm-head'}, el('span', {class: 'm-name'}, dot(state[0], state[1]), m.name),
-        el('span', {class: 'm-stats', text: bits.join(' · ')})),
-      g ? diskRow(g, (m.disks || []).find(x => x.name.replace(/[:\\/]+$/, '').toUpperCase() === (g.drive || '').replace(/[:\\/]+$/, '').toUpperCase())) : null,
+        el('span', {class: 'm-stats', text: state[1]})),
+      vitals.length ? el('div', {class: 'm-vitals'}, ...vitals) : null,
+      diskAlert ? disk : null,
       !m.online ? el('p', {class: 'sub'}, m.last_report ? ['Last report ', ago(m.last_report)] : 'No reporter on this machine yet') : null,
-      m.activities && m.activities.length ? el('ul', {class: 'acts'}, (seen => m.activities.map(x => { const c = changeByKey[x.change]; if (c && seen.has(c.key)) return null; if (c) seen.add(c.key); return actRow(x, c); }))(new Set())) :
-        el('p', {class: 'sub', text: m.online ? 'Idle' : ''}),
-      tools.length ? el('p', {class: 'sub', text: 'Running: ' + tools.join(', ')}) : null,
-      m.runners && m.runners.length ? el('p', {class: 'sub', text: 'Runners: ' + m.runners.join(', ')}) : null,
+      m.activities && m.activities.length ? el('ul', {class: 'acts'}, (seen => m.activities.map(x => { const c = changeByKey[x.change]; if (c && seen.has(c.key)) return null; if (c) seen.add(c.key); return c ? machineAct(x, c, m.name) : actRow(x, c); }))(new Set())) :
+        null,
+      machineQueue(m),
+      disclosure('health:' + (m.key || m.name), 'Machine details',
+        bits.length ? el('p', {class: 'sub', text: bits.join(' · ')}) : null,
+        diskAlert ? null : disk,
+        g?.holders?.length ? el('p', {class: 'sub', text: 'Biggest: ' + g.holders.slice(0, 5).map(h => h.name + ' ' + Math.round(h.gb) + ' GB').join(' · ')}) : null,
+        tools.length ? el('p', {class: 'sub m-meta', text: 'Processes: ' + tools.join(', ')}) : null,
+        m.runners?.length ? el('p', {class: 'sub m-meta', text: 'Runners: ' + m.runners.join(', ')}) : null),
       m.unjam ? el('p', {class: 'why', text: m.unjam}) : null,
       restartRow(m));
   }
@@ -583,7 +930,8 @@
       r.conclusion === 'success' ? ['ok', '✓', 'Passed'] : r.conclusion === 'skipped' || r.conclusion === 'neutral' ? ['wait', '–', 'Skipped'] :
       r.conclusion === 'cancelled' ? ['wait', '⊘', 'Cancelled'] : ['bad', '✕', 'Failed'];
     const where = join(r.repo.split('/')[1], r.runner, going && r.step && !r.progress ? 'step ' + (r.steps_done + 1) + '/' + r.steps_total + ': ' + r.step : '');
-    const when = going ? ['for ', since(r.started)] : waiting ? ['queued ', since(r.created)] : [ago(r.updated)];
+    const clock = jobClock(r);
+    const when = going || waiting ? (clock.length ? clock : ['Workflow age ', since(r.created)]) : [ago(r.updated)];
     return el('li', null, el('div', {class: 'run-row'}, el('span', {class: 'ico ' + ico[0], role: 'img', 'aria-label': ico[2], text: ico[1]}),
       el('div', null, a(r.url, 'title', r.name + (r.pr ? ' · PR #' + r.pr : '')),
         buildDetail(r.progress, r), el('p', {class: 'sub'}, ...sep(where), where.length ? ' · ' : '', ...when),

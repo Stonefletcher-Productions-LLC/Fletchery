@@ -65,6 +65,7 @@
   let last = null;        // the newest summary
   let lastOk = 0;         // when it arrived (ms)
   let failed = '';        // why the newest read failed
+  let seenVersion = '';   // backend code fingerprint: auto-reload the page once after an install
   let timer = 0;
 
   // ---- small helpers ----
@@ -269,6 +270,15 @@
     $('otherJobsCard').hidden = !other.length;
     fill($('jobs'), other.slice(0, 15).map(jobRow), '');
     const sc = d.scratch || {};
+    const auto = d.automation || {};
+    const autoRow = (title, a, countWord) => {
+      if (!a) return null;
+      const cls = a.error ? 'bad' : !a.enabled ? '' : (a.jams_n || a.waiting_n) ? 'wait' : 'run';
+      const label = a.error ? 'Error' : !a.enabled ? 'Off' : a.jams_n ? (a.jams_n + ' jammed') : a.done_n ? (a.done_n + ' ' + countWord + ' today') : 'Watching';
+      const detail = a.error || a.note || (a.enabled ? 'Watching automatically.' : 'Turned off in the profile.');
+      return el('li', null, el('div', {class: 'title', text: title}), el('span', {class: 'chip ' + cls, text: label}),
+        el('p', {class: 'sub', text: detail}));
+    };
     fill($('health'), [
       el('li', null, el('div', {class: 'title', text: 'Backend'}), el('span', {class: 'chip run', text: 'Running'}),
         el('p', {class: 'sub', text: 'Up ' + lasted(d.started) + ', since ' + when(d.started) + (d.version ? ' · code ' + d.version : '') +
@@ -280,6 +290,9 @@
       sc.checked_at ? el('li', null, el('div', {class: 'title', text: 'Scratch clean-up'}),
         el('span', {class: 'chip ' + (sc.error ? 'bad' : sc.waiting ? 'wait' : ''), text: sc.error ? 'Stopped' : sc.waiting ? 'Waiting' : sc.mode || 'on'}),
         el('p', {class: 'sub', text: sc.error || sc.waiting || ('Last ran ' + ago(sc.checked_at) + (sc.freed_gb ? ', freed ' + sc.freed_gb + ' GB' : ''))})) : null,
+      autoRow('Auto re-run (machine failures)', auto.recheck, 're-run'),
+      autoRow('Auto unjam (stuck holds & zombies)', auto.unjam, 'cleared'),
+      autoRow('Auto re-queue (cancelled while queued)', auto.requeue, 're-queued'),
       ...d.errors.map(t => el('li', null, el('div', {class: 'title', text: 'Problem'}), el('p', {class: 'sub', text: t})))].filter(Boolean), '');
     fill($('log'), d.log.slice().reverse().map(r => el('li', null, el('time', {text: when(r.at)}), r.line)), 'Nothing yet.');
     drawMerge(d.merge);
@@ -382,6 +395,18 @@
       const body = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(body.error || 'Fletchery answered ' + r.status + '.');
       last = body; lastOk = Date.now(); failed = '';
+      if (body.version) {
+        if (seenVersion && body.version !== seenVersion) {
+          try {
+            if (sessionStorage.getItem('fletchery-reloaded') !== body.version) {
+              sessionStorage.setItem('fletchery-reloaded', body.version);
+              location.reload();
+              return;
+            }
+          } catch (e) { location.reload(); return; }
+        }
+        seenVersion = body.version;
+      }
       draw(body);
       remember(body);
       $('dot').classList.add('pulse');

@@ -216,12 +216,20 @@ def memory() -> dict:
         m.dwLength = ctypes.sizeof(_MEM)
         if _k32.GlobalMemoryStatusEx(ctypes.byref(m)):
             gb = 1024 ** 3
-            return {"ram_total_gb": round(m.ullTotalPhys / gb, 1), "ram_used_gb": round((m.ullTotalPhys - m.ullAvailPhys) / gb, 1)}
+            out = {"ram_total_gb": round(m.ullTotalPhys / gb, 1), "ram_used_gb": round((m.ullTotalPhys - m.ullAvailPhys) / gb, 1)}
+            if m.ullTotalPageFile:
+                out["commit_total_gb"] = round(m.ullTotalPageFile / gb, 1)
+                out["commit_used_gb"] = round((m.ullTotalPageFile - m.ullAvailPageFile) / gb, 1)
+            return out
         return {}
     try:
         info = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines() if ":" in line)
         kb = lambda k: int(info[k].split()[0])  # noqa: E731
-        return {"ram_total_gb": round(kb("MemTotal") / 1048576, 1), "ram_used_gb": round((kb("MemTotal") - kb("MemAvailable")) / 1048576, 1)}
+        out = {"ram_total_gb": round(kb("MemTotal") / 1048576, 1), "ram_used_gb": round((kb("MemTotal") - kb("MemAvailable")) / 1048576, 1)}
+        if "CommitLimit" in info and "Committed_AS" in info and kb("CommitLimit") > 0:
+            out["commit_total_gb"] = round(kb("CommitLimit") / 1048576, 1)
+            out["commit_used_gb"] = round(kb("Committed_AS") / 1048576, 1)
+        return out
     except (OSError, KeyError, ValueError):
         return {}
 
@@ -275,6 +283,28 @@ def _locked(path: Path) -> bool | None:
         if getattr(e, "winerror", None) in LOCKED:
             return True
         return None
+
+
+def zombie_editors() -> int:
+    """Count UnrealEditor-Cmd.exe processes stuck in Windows' 1-thread unkillable terminating state."""
+    if not WINDOWS:
+        return 0
+    zombies = 0
+    snap = _k32.CreateToolhelp32Snapshot(0x00000002, 0)
+    if snap == -1 or snap == 0xFFFFFFFFFFFFFFFF:
+        return 0
+    try:
+        pe = _PE()
+        pe.dwSize = ctypes.sizeof(_PE)
+        if _k32.Process32FirstW(snap, ctypes.byref(pe)):
+            while True:
+                if pe.szExeFile.lower() == "unrealeditor-cmd.exe" and pe.cntThreads <= 1:
+                    zombies += 1
+                if not _k32.Process32NextW(snap, ctypes.byref(pe)):
+                    break
+    finally:
+        _k32.CloseHandle(snap)
+    return zombies
 
 
 def stuck_files(checkouts) -> dict | None:
@@ -506,9 +536,18 @@ def _check_observations(saved: Path, acquired: float, now: float):
 
 _GUID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 _PAGE_NAME = re.compile(rf"({_GUID}_{_GUID})_(\d{{1,6}})\.log", re.I)
-_PR_RUN = re.compile(r"PR check #(\d+) \(GitHub run (\d+)\)", re.I)
+_PR_RUN = re.compile(r"PR check (?:#(\d+)|([0-9a-f]{6,40})) \(GitHub run (\d+)\)", re.I)
 _BATCH = re.compile(rb"uploaded (\d{1,9}) of (\d{1,9})")
 _UPLOAD_START = re.compile(rb"LFS: (\d{1,9}) file\(s\) to upload, in batches of \d+\.")
+_PEAK_LINE = re.compile(
+    r"^\[([0-9T:.+-]+Z)\]\s+PEAK\s+([^:]+):\s*(?:step working set\s+\d+\s*MB,\s*step commit\s+(\d+)\s*MB.*?system commit peak\s+(\d+)\s*MB)?",
+    re.I,
+)
+_SPEC_FOUND = re.compile(rb"Found (\d{1,6}) automation tests")
+_SPEC_START = re.compile(rb"^\[(\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}:\d{3})\].*Test Started\.\s+Name=\{([^}]*)\}\s+Path=\{([^}]*)\}")
+_SPEC_DONE = re.compile(rb"^\[(\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}:\d{3})\].*Test Completed\.\s+Result=\{(Success|Fail)\}\s+Name=\{([^}]*)\}\s+Path=\{([^}]*)\}")
+_SPEC_ERR = re.compile(rb"^\[(\d{4}\.\d{2}\.\d{2}-\d{2}\.\d{2}\.\d{2}:\d{3})\].*LogAutomationController:\s+Error:\s+(.*)$")
+SPEC_STALL_SECONDS = 300
 
 
 def _page_lines(path, tail=False):
@@ -594,7 +633,8 @@ def _runner_events(lease, acquired, now, roots, bound):
     match = _PR_RUN.search(str(lease.get("purpose", "")))
     if not match:
         return set()
-    marker = f"Holding the PC for PR check #{match[1]} (GitHub run {match[2]}):".encode()
+    ref = f"#{match[1]}" if match[1] else match[2]
+    marker = f"Holding the PC for PR check {ref} (GitHub run {match[3]}):".encode()
     events = set()
     for root in roots:
         for stream, pages in _runner_pages(root, acquired):
@@ -641,6 +681,245 @@ class RunnerLogProgress:
         if len(self.events) > 512:
             self.events = set(sorted(self.events)[-512:])
         return _upload_observation(self.events, now)
+
+
+def _ue_stamp(raw: bytes) -> float:
+    try:
+        return datetime.strptime(raw.decode("ascii"), "%Y.%m.%d-%H.%M.%S:%f").replace(tzinfo=timezone.utc).timestamp()
+    except (ValueError, UnicodeDecodeError):
+        return 0.0
+
+
+def _iso_utc(stamp: float) -> str:
+    return datetime.fromtimestamp(stamp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_checks_log(path: Path, acquired: float, now: float) -> list[dict]:
+    """Completed internal steps from Saved/Logs/checks.log written during this lease (bounded tail)."""
+    if _output_time(path) < acquired:
+        return []
+    try:
+        with path.open("rb") as fh:
+            size = fh.seek(0, os.SEEK_END)
+            offset = max(size - 131072, 0)
+            fh.seek(offset)
+            if offset:
+                fh.readline(4096)
+            text = fh.read(131072).decode("utf-8", "replace")
+    except OSError:
+        return []
+    phases = []
+    by_name: dict[str, int] = {}
+    for raw in text.splitlines():
+        m = _PEAK_LINE.match(raw.strip())
+        if not m:
+            continue
+        try:
+            stamp = datetime.fromisoformat(m.group(1).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            continue
+        if not (acquired <= stamp <= now + 5):
+            continue
+        name = m.group(2).strip()[:80]
+        entry = {"name": name, "state": "passed", "at": _iso_utc(stamp)}
+        if m.group(3):
+            entry["step_gb"] = round(int(m.group(3)) / 1024.0, 1)
+        if m.group(4):
+            entry["sys_gb"] = round(int(m.group(4)) / 1024.0, 1)
+        key = name.lower()
+        if key in by_name:
+            phases[by_name[key]] = entry
+        else:
+            by_name[key] = len(phases)
+            phases.append(entry)
+    return phases[-24:]
+
+
+def _parse_specs_log(path: Path, acquired: float, now: float) -> dict | None:
+    """Structured progress, early failures and real test-level liveness from Saved/Logs/Specs.log."""
+    mtime = _output_time(path)
+    if mtime < acquired:
+        return None
+    total = 0
+    passed = 0
+    failed = 0
+    current = ""
+    current_path = ""
+    current_since = 0.0
+    last_progress = 0.0
+    failures: list[dict] = []
+    last_fail_idx = -1
+    try:
+        with path.open("rb") as fh:
+            for line in fh:
+                if not total and b"automation tests" in line:
+                    fm = _SPEC_FOUND.search(line)
+                    if fm:
+                        total = int(fm.group(1))
+                        continue
+                if b"Test Started." in line:
+                    sm = _SPEC_START.match(line)
+                    if sm:
+                        st = _ue_stamp(sm.group(1))
+                        current = sm.group(2).decode("utf-8", "replace")[:100]
+                        current_path = sm.group(3).decode("utf-8", "replace")[:160]
+                        current_since = st
+                        if st > last_progress:
+                            last_progress = st
+                        last_fail_idx = -1
+                        continue
+                if b"Test Completed." in line:
+                    dm = _SPEC_DONE.match(line)
+                    if dm:
+                        st = _ue_stamp(dm.group(1))
+                        if st > last_progress:
+                            last_progress = st
+                        if dm.group(2) == b"Success":
+                            passed += 1
+                            last_fail_idx = -1
+                        else:
+                            failed += 1
+                            if len(failures) < 8:
+                                failures.append({
+                                    "name": dm.group(3).decode("utf-8", "replace")[:100],
+                                    "path": dm.group(4).decode("utf-8", "replace")[:160],
+                                    "error": "",
+                                    "at": _iso_utc(st) if st else "",
+                                })
+                                last_fail_idx = len(failures) - 1
+                        current = ""
+                        current_path = ""
+                        current_since = 0.0
+                        continue
+                if last_fail_idx >= 0 and not failures[last_fail_idx]["error"] and b"LogAutomationController: Error:" in line:
+                    em = _SPEC_ERR.match(line)
+                    if em:
+                        msg = em.group(2).decode("utf-8", "replace").strip()
+                        # Strip absolute drive path prefix while keeping Source/...(line) readable.
+                        msg = re.sub(r"[A-Za-z]:\\[^\s\[\]]+\\(Source\\)", r"\1", msg)
+                        failures[last_fail_idx]["error"] = msg[:220]
+    except OSError:
+        return None
+    if not (total or passed or failed or current):
+        return None
+    done = passed + failed
+    stalled_s = 0
+    if last_progress and (not total or done < total):
+        gap = int(max(0.0, now - last_progress))
+        if gap >= SPEC_STALL_SECONDS:
+            stalled_s = gap
+    out = {"total": total, "passed": passed, "failed": failed, "failures": failures}
+    if current:
+        out["current"] = current
+        out["current_path"] = current_path
+        if current_since:
+            out["current_since"] = _iso_utc(current_since)
+    if last_progress:
+        out["last_progress_at"] = _iso_utc(last_progress)
+    if stalled_s:
+        out["stalled_s"] = stalled_s
+    return out
+
+
+# Unreal creates a new log per invocation. Count only finished, distinct meshes
+# from the newest import of this lease, never a guessed total from an older run.
+_MESH_FILES = re.compile(r"(ImportHair|ImportSilhouetteWardrobe|BuildSilhouetteLods|BuildHairLods)(?:-[a-f0-9-]{32,36})?\.log$", re.I)
+_LOD_MARKER = re.compile(rb"SILHOUETTE_LOD (SKM_\w+) ok=True ")
+_MESH_STEPS = {
+    "importhair": ("Hair import", re.compile(rb"HAIR_LOD1 (\w+) lods=\d+ triangles=\d+")),
+    "importsilhouettewardrobe": ("Wardrobe import", re.compile(rb"WARDROBE_MESH (SKM_\w+) morphs=\d+ .* tris=\d+")),
+    "buildsilhouettelods": ("Mesh detail levels", _LOD_MARKER),
+    "buildhairlods": ("Hair detail levels", _LOD_MARKER),
+}
+_MESH_LINE = re.compile(rb"^\[([\d.:-]{23})\]\[\s*\d+\]LogPython: (?:Warning: )?(.+)$", re.M)
+
+
+def _mesh_progress(logs: Path, acquired: float, now: float):
+    latest, path, kind = 0, None, ""
+    try:
+        with os.scandir(logs) as entries:
+            for entry in entries:
+                match = _MESH_FILES.fullmatch(entry.name)
+                if not match:
+                    continue
+                stamp = _output_time(Path(entry.path))
+                if acquired <= stamp <= now + 5 and stamp > latest:
+                    latest, path, kind = stamp, Path(entry.path), match[1].lower()
+        if not path:
+            return None
+        with path.open("rb") as source:
+            # Never parse an incomplete tail or report a partial count on overflow.
+            size = source.seek(0, os.SEEK_END)
+            if size > 16 * 1024 * 1024:
+                return None
+            source.seek(max(0, size - 1024))
+            if b"]Log file closed," in source.read(1024):
+                return None
+            source.seek(0)
+            data = source.read(size)
+            data = data[:data.rfind(b"\n")] if b"\n" in data else b""
+    except OSError:
+        return None
+    label, marker = _MESH_STEPS[kind]
+    seen, last, total = set(), 0, 0
+    for match in _MESH_LINE.finditer(data):
+        line = match[2]
+        mesh = marker.match(line)
+        count = re.match(rb"SILHOUETTE_LOD_TOTAL meshes=(\d{1,6})\b", line) if marker is _LOD_MARKER else None
+        if not mesh and not count:
+            continue
+        at = _ue_stamp(match[1])
+        if not acquired <= at <= now + 5:
+            continue
+        if count:
+            total = int(count[1])
+        elif mesh[1] not in seen:
+            seen.add(mesh[1])
+            last = at
+    if not seen:
+        return None
+    return {"label": label, "done": len(seen), "total": total if total >= len(seen) else 0, "at": _iso_utc(last)}
+
+
+def pipeline_progress(lease: dict, now: float) -> dict | None:
+    """Structured internal step history and live automation spec counters for an active PR/branch check."""
+    try:
+        acquired = datetime.fromisoformat(lease["acquiredUtc"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, AttributeError, ValueError, OSError):
+        return None
+    roots = lease.get("workspaces")
+    if isinstance(roots, str):
+        roots = [roots]
+    phases: list[dict] = []
+    specs = None
+    meshes = None
+    active_label = ""
+    active_at = 0.0
+    for root in roots[:4] if isinstance(roots, list) else []:
+        if not isinstance(root, str) or root.startswith(("\\\\", "//")) or not Path(root).is_absolute():
+            continue
+        saved = Path(root) / "Saved"
+        candidate = _mesh_progress(saved / "Logs", acquired, now)
+        if candidate and (not meshes or candidate["at"] > meshes["at"]):
+            meshes = candidate
+        phases = _parse_checks_log(saved / "Logs" / "checks.log", acquired, now) or phases
+        specs = _parse_specs_log(saved / "Logs" / "Specs.log", acquired, now) or specs
+        for stamp, task in _check_observations(saved, acquired, now):
+            if acquired <= stamp <= now + 5 and stamp > active_at:
+                active_at, active_label = stamp, task
+    if meshes and (meshes["at"] < _iso_utc(active_at) or any(p["at"] > meshes["at"] for p in phases)):
+        meshes = None
+    if not phases and not specs and not meshes:
+        return None
+    out: dict = {"phases": phases}
+    if specs:
+        out["specs"] = specs
+    if active_label and active_at:
+        out["active"] = {"label": active_label, "at": _iso_utc(active_at)}
+    if meshes:
+        out["meshes"] = meshes
+        out["active"] = {"label": meshes["label"], "at": meshes["at"]}
+    return out
 
 
 def latest_check_output(lease: dict, now: float, runner_logs=None) -> dict | None:
@@ -705,9 +984,13 @@ class Reporter:
                 lease = {"purpose": purpose[:300], "since": str(rec.get("acquiredUtc") or "")[:40],
                          "owner": str(rec.get("owner") or "")[:20], "alive": alive(rec.get("pid"))}
                 if lease["alive"] and _PR_RUN.search(purpose):
-                    latest = latest_check_output(rec, time.time(), self.runner_logs)
+                    now_ts = time.time()
+                    latest = latest_check_output(rec, now_ts, self.runner_logs)
                     if latest:
                         lease["last_output"] = latest
+                    pipe = pipeline_progress(rec, now_ts)
+                    if pipe:
+                        lease["pipeline"] = pipe
             folder = self.lease.parent
             qdir = Path(os.environ.get("LS_LANE_QUEUE") or folder / "heavy.queue")
             now = time.time()
@@ -740,7 +1023,12 @@ class Reporter:
         procs: dict[str, int] = {}
         names = process_names()
         if time.time() - self.stuck[0] > STUCK_EVERY:
-            self.stuck = (time.time(), stuck_files(pr_checkouts(self.cfg, self.runner_roots)))
+            sf = stuck_files(pr_checkouts(self.cfg, self.runner_roots))
+            z = zombie_editors()
+            if z:
+                sf = dict(sf) if sf else {"locked": 0, "files": 0, "unknown": 0, "folders": [], "sample": ""}
+                sf["zombies"] = z
+            self.stuck = (time.time(), sf)
         here = presence(self.lease.parent if self.lease else None, names, self.cfg)
         for n in names:
             if n in TOOLS:
