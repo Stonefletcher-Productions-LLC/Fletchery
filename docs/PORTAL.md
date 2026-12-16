@@ -1,8 +1,8 @@
 # Phone portal: Fletchery on your phone
 
-If a queued workflow goes a day without an update and GitHub returns a complete, empty job list, Live links it under
-**Stuck or blocked**. It leaves the queue until GitHub reports a job or a new update. A failed job lookup alone
-never removes a run from the queue.
+When GitHub confirms a workflow has no jobs, Live keeps it in the run list without counting it as waiting for a machine.
+After a day without updates, queued or pending workflows with no jobs move to **Stuck or blocked**.
+An incomplete or failed job lookup alone never removes a run from the queue.
 
 At 900 CSS pixels and wider, remote screens use the saved dashboard columns. A wider window grants no additional controls.
 An active alert means the rule fired. It does not confirm that a phone received a notification.
