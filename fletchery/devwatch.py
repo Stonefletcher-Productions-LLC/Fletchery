@@ -1493,16 +1493,18 @@ class DevWatch:
                     row["attempt"] = r.get("run_attempt") or 1
                     row["progress"] = {"eta": self.store.job_remaining(repo, job, r, max(0, at - start))
                                        if start else {}}
-                # GitHub can leave a workflow queued for days without creating a job.
-                # Keep a link for investigation, but no runner can pick up an empty job list.
-                if (row["status"] == "queued" and _age(row["updated"], at) >= 86400
+                # A pending workflow may be waiting on a concurrency group. Only a
+                # complete job lookup can rule out work for a runner.
+                if (row["status"] in ("queued", "pending", "waiting", "requested")
                         and jobs_by.get(r["id"]) == []
                         and (r["id"], r.get("run_attempt") or 1) not in partial_jobs.get(repo, ())):
-                    block("stuck", f"{row['name']}: GitHub lists no jobs",
-                          f"{repo} reports this run as queued without an update for at least a day. "
-                          "There is no job for a runner to pick up.", row["url"], row["updated"],
-                          f"jobless:{repo}:{row['id']}", repo)
-                    continue
+                    row["no_jobs"] = True
+                    if row["status"] in ("queued", "pending") and _age(row["updated"], at) >= 86400:
+                        block("stuck", f"{row['name']}: GitHub lists no jobs",
+                              f"{repo} reports this run as {row['status']} without an update for at least a day. "
+                              "There is no job for a runner to pick up.", row["url"], row["updated"],
+                              f"jobless:{repo}:{row['id']}", repo)
+                        continue
                 heads = open_heads.get(repo)
                 row["pr_closed"] = bool(row["status"] in ACTIVE and row["event"].startswith("pull_request") and heads is not None
                                         and (f"#{prn}" not in heads if prn else row["branch"] and row["branch"] not in heads))
@@ -1785,7 +1787,7 @@ class DevWatch:
                 if j.get("status") in ("queued", "waiting", "pending", "requested"):
                     waiting.append((run, j))
         for run in runs_out:          # a queued run whose jobs were not read yet
-            if run["status"] in ACTIVE and run["status"] != "in_progress" and not jobs_by.get(run["id"]):
+            if run["status"] in ACTIVE and run["status"] != "in_progress" and not jobs_by.get(run["id"]) and not run.get("no_jobs"):
                 waiting.append((run, {"name": run["name"], "labels": run.get("labels") or [], "created_at": run["created"]}))
         waiting.sort(key=lambda x: _ts(x[1].get("created_at") or x[0]["created"]))
         for run, j in waiting:

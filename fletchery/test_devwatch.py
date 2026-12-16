@@ -498,6 +498,29 @@ class Feed(unittest.TestCase):
         w.poll()
         return w
 
+    def test_workflow_without_jobs_does_not_need_a_runner(self):
+        w = self.watch_first({f"repos/{REPO}/actions/runs/8/jobs": {"jobs": []}})
+        self.addCleanup(w.store.close)
+        run = next(r for r in w.runs[REPO] if r["id"] == 8)
+
+        def waiting():
+            return [row["run"] for pool in w.snapshot()["queue"]["pools"] for row in pool["waiting"]]
+
+        for status in ("pending", "queued", "waiting", "requested"):
+            run["status"] = status
+            self.assertIn(8, [row["id"] for row in w.snapshot()["runs"]])
+            self.assertNotIn(8, waiting())
+        run["status"] = "pending"
+        run["updated_at"] = ago(2000)
+        self.assertIn(f"jobless:{REPO}:8", [b["key"] for b in w.snapshot()["blockers"]])
+        w.partial_jobs[REPO] = {(8, 1)}
+        self.assertIn(8, waiting())
+        w.partial_jobs.clear()
+        del w.jobs[8]
+        self.assertIn(8, waiting())
+        w.jobs[8] = [{"name": "Compile", "status": "queued"}]
+        self.assertEqual(waiting().count(8), 1)
+
     def test_old_queue_entry_requires_confirmed_empty_jobs(self):
         w = self.watch_first({f"repos/{REPO}/actions/runs/8/jobs": {"jobs": []}})
         self.addCleanup(w.store.close)
