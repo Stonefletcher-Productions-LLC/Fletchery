@@ -29,6 +29,11 @@ saw it: that check was running, so its run was not finished. LifeShare's job now
 cannot be ended is alive. The reporter counts those files (reporter.py stuck_files). When a machine has shown any for
 QUIET seconds it is a jam too ("stuck-files"), handled by the same rules.
 
+A third, 2026-12-19, Gaming PC: a branch check ended and left only its reservation file behind. A restart cannot remove
+a file, so the PC was held again after every boot and was restarted three times in one day, each time the two hours of
+AGAIN had passed and nobody was at it. A machine that has started since the check took it (the reporter's boot time is
+later than the reservation's) has had its restart: it is flagged as a leftover reservation and never restarted for it.
+
 A restart is always asked for "when idle": it never ends a running build. A machine whose reporter says it is someone's
 PC (presence "attended", the Gaming PC) is restarted only while nobody uses it: no keyboard or mouse input for AWAY
 seconds and none of the games LifeShare's game throttle watches running. Otherwise the jam is flagged and the card says
@@ -172,6 +177,7 @@ class Unjam:
                                   "repo": done["repo"], "attempt": done["attempt"], "finished": done["at"], "signs_in": signs_in,
                                   "restart": (m.get("restart") or {}).get("state") or "", "working": self._working(m, snap, at),
                                   "presence": m.get("presence"), "since": str(holder.get("since") or ""), "rounds": 1, "idle": 0,
+                                  "leftover": bool(_ts(m.get("boot")) and _ts(m.get("boot")) > _ts(holder.get("since")) > 0),
                                   "action": ""}
         held = set()
         for m in snap.get("machines") or []:
@@ -199,6 +205,9 @@ class Unjam:
                 was = self.jams.get(key, {})
                 jam["rounds"] = was.get("rounds", 0) + 1
                 jam["idle"] = 0 if jam["working"] else was.get("idle", 0) + 1
+                if jam.get("leftover") and not was.get("leftover"):
+                    self.log(f"unjam: not restarting {jam['machine']}: it has restarted since that check took it; only the "
+                             "reservation is left")
                 jam["action"] = self._act(key, jam, at, was.get("working"), was.get("in_use"))
             cleared = [j["machine"] for k, j in self.jams.items() if k not in seen]
             self.jams = seen
@@ -254,6 +263,9 @@ class Unjam:
             return "It is restarting."
         if jam["restart"] == "waiting":
             return "It restarts as soon as nothing runs there."
+        if jam.get("leftover"):
+            return ("This machine has restarted since that check took it, so only its reservation file is left and another "
+                    "restart cannot clear it. The next check that takes the machine reclaims it, or release it by hand.")
         if jam["signs_in"] is not True:
             return ("It does not sign in by itself after a restart, so Fletchery will not restart it. End the leftover "
                     "UnrealEditor-Cmd in an elevated Task Manager, or restart it and sign in.")
