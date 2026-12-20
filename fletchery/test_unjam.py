@@ -42,8 +42,8 @@ class FakeGitHub:
                          for status, at in attempts[n]]}
 
 
-def machine(name, title, signs_in=True, restart=None, online=True, procs=None, since="2026-11-21T03:40:07Z"):
-    return {"name": name, "online": online, "after_restart": {} if signs_in is None else {"signs_in": signs_in},
+def machine(name, title, signs_in=True, restart=None, online=True, procs=None, since="2026-11-21T03:40:07Z", boot=""):
+    return {"name": name, "online": online, "boot": boot, "after_restart": {} if signs_in is None else {"signs_in": signs_in},
             "restart": restart, "procs": procs or {}, "runners": [f"{name}-unreal-pr"],
             "activities": [{"kind": "queued", "title": "local run Tools\\BuildTown.ps1", "position": 1},
                            {"kind": "check", "title": title, "since": since,
@@ -96,6 +96,32 @@ class UnjamTest(unittest.TestCase):
         self.at[0] += unjam.AGAIN
         u.round()
         self.assertEqual(len(self.restarts), 2)
+
+    def test_a_reservation_that_outlived_a_restart_is_flagged_and_the_machine_is_not_restarted_again(self):
+        # 2026-12-19: a finished branch check left its reservation file on an attended PC. Each restart came back
+        # held, and after every AGAIN the PC was restarted once more: three times in a day.
+        state = {"snap": {"machines": [machine("PC", HELD, boot="2026-11-20T09:00:00Z")]}}
+        u = self.make(state, {"77": ("completed", 0)})
+        u.round()
+        self.at[0] += unjam.EVERY
+        u.round()
+        self.assertEqual(len(self.restarts), 1)                  # it has not restarted since the check took it: once
+        state["snap"] = {"machines": [machine("PC", HELD, boot="2026-11-21T04:50:00Z")]}   # back, and still held
+        for _ in range(4):
+            self.at[0] += unjam.AGAIN
+            jam, = u.round()
+        self.assertEqual(len(self.restarts), 1)
+        self.assertTrue(jam["leftover"])
+        detail = u.blockers()[0]["detail"]
+        self.assertIn("another restart cannot clear it", detail)
+        self.assertLessEqual(len(detail), 300)                   # Live cuts a longer one short
+        self.assertEqual(sum("only the reservation is left" in line for line in self.lines), 1)   # said once
+
+        fresh = unjam.Unjam(self.gh, self.lines.append, restart=lambda n, r: self.restarts.append((n, r)) or "ok",
+                            repos=lambda: [REPO], clock=lambda: self.at[0],     # a Fletchery that never restarted it
+                            snapshot=lambda: {"fresh": {"github": iso(self.at[0] - 20), "error": ""}, **state["snap"]})
+        fresh.round(); fresh.round(); fresh.round()
+        self.assertEqual(len(self.restarts), 1)
 
     def test_a_rerun_is_judged_by_its_latest_attempt_not_by_an_earlier_one_that_finished(self):
         # 2026-11-22 (#284): attempt 16 ended on the node and was seen there once, in its own cleanup. Two hours later
