@@ -6,8 +6,8 @@ name: Windows checks
 #   python  every fletchery/test_*.py, found by name (a new test file runs with no change here; a deleted one just
 #           stops running). Each file runs on its own and the job fails if any file fails, after running them all.
 #   screens the desktop window and phone portal browser checks (ui/, Playwright).
-#   windows Fletchery.exe compiles, the reservation tool's process checks (Windows PowerShell and PowerShell 7), and
-#           the local runner's checks.
+#   windows Fletchery.exe compiles, the reservation tool's process checks (Windows PowerShell and PowerShell 7), the
+#           Fletchery queue's checks and the local runner's checks.
 on:
   pull_request:
   push:
@@ -57,7 +57,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   windows:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     defaults:
       run:
         shell: powershell -NoProfile -STA -ExecutionPolicy Bypass -File {0}
@@ -81,6 +81,9 @@ jobs:
         timeout-minutes: 6
         shell: pwsh
         run: ./tools/TestLaneResources.ps1
+      - name: Fletchery queue checks
+        timeout-minutes: 10
+        run: ./tools/TestFletcheryQueue.ps1
       - name: Local runner checks
         timeout-minutes: 6
         shell: pwsh
