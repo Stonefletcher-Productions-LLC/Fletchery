@@ -38,7 +38,7 @@
     .replace(/(\d+) (?:terminating )?(?:[\w-]+ )?zombie (?:[\w-]+ )?process\(es\)/g, (_, n) => n + (n === '1' ? ' program that will not close' : ' programs that will not close'))
     .replace(/\b(\d+) (\w+)\((e?s)\)/g, (_, n, word, s) => n + ' ' + word + (n === '1' ? '' : s));
   const KIND = {pr: 'Pull request', run: 'Workflow', build: 'Build', local: 'Local job', machine: 'Machine', agent: 'Agent', base: 'Branch', issue: 'Issue',
-    runner: 'Runner', flow: 'Merging', feed: 'GitHub', check: 'PR check', merging: 'Merge', proof: 'Proof', building: 'Build', importing: 'Import', working: 'Local job', queued: 'Local job'};
+    runner: 'Runner', flow: 'Merging', feed: 'GitHub', alert: 'Alert', check: 'PR check', merging: 'Merge', proof: 'Proof', building: 'Build', importing: 'Import', working: 'Local job', queued: 'Local job'};
   // A kind this page has never heard of is still a word: "editor-build" -> "Editor build".
   const kindName = kind => KIND[kind] || cap(String(kind || 'local').replace(/[-_]+/g, ' ').trim().slice(0, 40)) || 'Local job';
   const GH_RUN = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/(\d+)/;
@@ -122,6 +122,7 @@
     for (const x of list(q.holds)) {
       const it = owner(x, x.machine);
       it.wait = it.wait || {machine: x.machine, since: x.since, info: {}, holder: '', nobody: true};
+      it.wait.why = it.wait.why || x.why || '';
     }
     for (const x of list(q.cancelled)) {
       const it = x.pr ? items.get('pr:' + x.repo + '#' + x.pr) : byRun(x.repo, x.run);
@@ -259,7 +260,8 @@
   }
 
   // ---- rows the backend made: its facts win, and what only the live data has (alerts, steps to a release) is added ----
-  const ENUM = ['pr', 'run', 'build', 'local', 'machine', 'agent'];
+  const ALERTS = ['issue', 'flow', 'runner', 'feed', 'alert'];   // a row that is nothing but an alert
+  const ENUM = ['pr', 'run', 'build', 'local', 'machine', 'agent', 'base', ...ALERTS];
   // What a job waits for, as part of a sentence: "for a game to close". A sender may also give a whole sentence.
   const waitText = w => { const text = String((w && w.reason) || '').trim(); return !text || (/^[A-Z]/.test(text) && !/ to [a-z]/.test(text)) || /[.]$|^(for|waiting|behind|held|until)\b/.test(text) ? text : 'for ' + text; };
   function clean(row) {
@@ -282,13 +284,16 @@
     const local = [...items.values()].map(settle);
     const sent = live.work && live.work.v === 1 && Array.isArray(live.work.jobs) ? live.work.jobs.map(clean) : null;
     const byId = new Map(local.map(it => [it.id, it]));
+    const same = (a, row) => plain(a.title) === plain(row.title) && (!a.repo || !row.repo || a.repo === row.repo);
     let rows = local.filter(it => it.listed);
     if (sent) {
       const taken = new Set();
       rows = sent.map(row => {
         const run = GH_RUN.exec(row.url || '');
-        let it = byId.get(row.id) || (row.pr && row.repo && byId.get('pr:' + row.repo + '#' + row.pr)) || (run && local.find(i => i.runs.some(r => r.repo === run[1] && r.id === Number(run[2])))) ||
-          (!row.pr && row.branch && row.state === 'failed' && byId.get('base:' + row.repo + ':' + row.branch)) ||
+        let it = byId.get(row.id) || (row.pr && row.repo && byId.get('pr:' + row.repo + '#' + row.pr)) ||
+          (row.kind === 'base' && byId.get('base:' + row.repo + ':' + row.branch)) || (row.kind === 'flow' && byId.get('flow:' + row.repo)) || (row.kind === 'feed' && byId.get('feed')) ||
+          (run && local.find(i => i.kind !== 'base' && i.runs.some(r => r.repo === run[1] && r.id === Number(run[2])))) ||
+          ([...ALERTS, 'machine'].includes(row.kind) && local.find(i => !taken.has(i) && (ALERTS.includes(i.kind) || i.kind === 'machine' || i.id.startsWith('alert:')) && i.alerts.some(a => same(a, row)))) ||
           (row.kind === 'build' && local.find(i => !taken.has(i) && ((i.build && i.title === row.title) || (i.job && !i.build && row.title.endsWith('#' + i.job.id))))) ||
           (row.kind === 'machine' && local.find(i => i.machine === row.machine && (i.title === row.title || (i.kind === 'machine' && row.state === 'offline')))) || null;
         if (it && taken.has(it)) it = null;
@@ -301,11 +306,8 @@
         both.mood = row.mood;
         both.step = row.step || (row.state === 'cancelled' ? both.step : null);
         both.project = row.project || projectOf(row.repo);
-        if (it && it.kind === 'base') Object.assign(both, {kind: 'base', kindLabel: it.kindLabel, title: it.title, step: it.step || both.step});   // "main is failing" says more than its workflow's name
         return both;
       });
-      // The branch, disk, issue and merge alerts have no row of their own there yet: they must not vanish.
-      rows.push(...local.filter(it => it.listed && !taken.has(it) && ['base', 'machine', 'runner', 'issue', 'flow', 'feed'].includes(it.kind)));
     }
     order(rows);
     const all = new Map(local.map(it => [it.id, it]));
@@ -393,7 +395,7 @@
       if (it.wait || it.line) {
         const q = it.queue, on = q.on === 'any machine' ? 'a machine' : it.wait ? q.on : 'a ' + q.on + ' runner';
         const info = it.wait?.info || {}, rel = info.release || {}, unit = {reservation: 'turn', job: 'job', step: 'workflow step'}[rel.basis];
-        return say('waiting', 'Waiting for ' + on, it.wait?.why || (q.position === 1 || info.ahead === 0 ? 'Next in line' : q.position ? 'Number ' + q.position + ' in line' : ''),
+        return say('waiting', 'Waiting for ' + on, (!q.holder || !/^Behind /.test(it.wait?.why)) && it.wait?.why || (q.position === 1 || info.ahead === 0 ? 'Next in line' : q.position ? 'Number ' + q.position + ' in line' : ''),
           q.holder ? q.on + ' is held by ' + q.holder + (info.since ? ' for ' + words(age(info.since)) : '') : it.wait?.nobody ? 'No job has reported that it holds this PC' : '',
           q.startIn != null ? 'Starts in about ' + words(q.startIn) : 'Start time unknown', unit ? 'Based on ' + count(rel.samples, 'earlier ' + unit) + (rel.failed ? ', ' + rel.failed + ' ended in failure' : '') : '');
       }
@@ -589,5 +591,20 @@
     return {state: state || 'waiting', head, why: bits.filter(Boolean).map(sentence).join(' ')};
   }
 
-  root.fletcheryWork = {build, detail, row: clean, words, plain, progressText, waitText, kindName, count, HOW, list};
+  // Pull requests that fail only because the branch they merge into fails are that branch's news: with two or more they go
+  // under its row. One with an alert or a failure of its own stays in the list.
+  function fold(rows) {
+    const under = new Map(), away = new Set();
+    for (const base of rows) {
+      if (base.kind !== 'base' || base.state !== 'failed') continue;
+      const held = rows.filter(r => r.kind === 'pr' && r.state === 'failed' && r.cause === 'base' && r.repo === base.repo && (r.base || r.problems?.[0]?.base) === base.branch &&
+        list(r.problems).every(g => g.cause === 'base') && list(r.alerts).every(a => (a.alert || {}).snoozed_until || /^problem:/.test(a.key)));
+      if (held.length < 2) continue;
+      under.set(base.id, held);
+      held.forEach(r => away.add(r));
+    }
+    return {rows: rows.filter(r => !away.has(r)), under};
+  }
+
+  root.fletcheryWork = {build, fold, detail, row: clean, words, plain, progressText, waitText, kindName, sentence, count, HOW, list};
 })(typeof module === 'object' && module.exports ? module.exports : window);

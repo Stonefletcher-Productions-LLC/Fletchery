@@ -91,7 +91,8 @@ With `push` in the profile the PC sends a notification when:
 
 `"push": {"contact": "...", "events": ["build"]}` limits them. Each message is encrypted for that one phone,
 so Apple's push service relays it without being able to read it, and signed with a key made on the PC. Notifications
-arrive even when Tailscale is off on the phone; opening the app needs Tailscale on.
+arrive even when Tailscale is off on the phone; opening the app needs Tailscale on. Tapping one about a single job opens
+that job; any other opens its tab.
 
 Notifications need the Python package `cryptography` on the PC. It is usually there already (the Claude Agent SDK
 brings it). If Settings says it is missing: `python -m pip install --user cryptography`, then restart Fletchery.
@@ -118,15 +119,19 @@ phone and make a new key.
 
 One list of everything in development: pull requests, Actions runs, builds, coding agents, and work that does not run on
 GitHub at all, such as a render, a simulation or a test session ([LOCAL-JOBS.md](LOCAL-JOBS.md)). A pull request, its
-runs and the agent working on it are one row.
+runs and the agent working on it are one row. An alert is on the row of the work it is about, or has a row of its own.
 
 | Group | What is in it |
 |---|---|
 | **Needs attention** | Failed, stuck, not reporting, almost no processor time, blocked. A failing branch is a row here too |
-| **Running** | With the current step and the time so far |
+| **Running** | With the current step, how far it is when the job reports that ("36 of 96 pictures"), and the time so far |
 | **Waiting** | What each one waits for. Waiting for a game to close or behind another job is normal, however long |
 | **Coding** | Agents working on something that has no pull request yet |
 | **Finished today** | Merged, done or cancelled |
+
+When two or more pull requests fail only because the branch they merge into fails, they are under that branch's row:
+**2 pull requests fail with it** opens them. They count as one in the heading and on the tab. A pull request that also
+fails for another reason, or has another alert, keeps its own row.
 
 The list can be narrowed to one project (remembered on this device) and to one kind of work.
 
@@ -185,7 +190,9 @@ now** counts queued compile jobs of current runs.
   every screen, including releases. Other programs keep their own sign-in. Each account has its own history; the build
   schedule and the machines belong to the project profile.
 - **Merge helper**: turning it on asks first and lists the repositories it will act on.
-- **Automatic repairs**: what each one did today. They are switched in the settings file.
+- **Automatic repairs**: what each one did today, and a switch for each. Turning one on asks first and says what it
+  does. The switch is saved in the project's settings file and counts at once. Where that file cannot be written, or this
+  screen may only look, the switch is not there and the row says where the setting is.
 - **Notifications**, light or dark colours, and **Restart Fletchery**.
 
 Earlier versions had cards that could be moved and folded. That is gone: the list is ordered by what needs you, and the

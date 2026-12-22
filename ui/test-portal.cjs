@@ -19,9 +19,9 @@ function checkDemoWords() {
   const seen = new Set();
   (function walk(value, key) {
     if (value && typeof value === 'object') return Object.entries(value).forEach(([k, v]) => walk(v, Array.isArray(value) ? key : k));
-    if (typeof value === 'string' && !['sha', 'id', 'commit'].includes(key) && !/^(job|run|pr|local|build|agent)-[0-9a-f]{16}$/.test(value) && !/^\d{4}-\d\d-\d\d/.test(value)) for (const word of value.toLowerCase().match(/[a-z]{2,}/g) || []) seen.add(word);
-  })({live: demo.live(), summary: demo.summary(), issues: demo.issues(), work: demo.work(), routing: demo.routing(),
-    jobs: demo.work().jobs.map(j => demo.detail(j.id)), logs: demo.work().jobs.map(j => demo.detail(j.id).steps.map(s => demo.log(j.id, s.id)))});
+    if (typeof value === 'string' && !['sha', 'id', 'commit'].includes(key) && !/^(job|run|pr|local|build|agent|machine|base|issue|flow|runner|feed|alert)-[0-9a-f]{16}$/.test(value) && !/^\d{4}-\d\d-\d\d/.test(value)) for (const word of value.toLowerCase().match(/[a-z]{2,}/g) || []) seen.add(word);
+  })({live: demo.live(true), summary: demo.summary(), issues: demo.issues(), work: demo.work(), more: demo.moreAlerts(), routing: demo.routing(),
+    jobs: [...demo.work().jobs, ...demo.moreAlerts()].map(j => demo.detail(j.id)), logs: demo.work().jobs.map(j => demo.detail(j.id).steps.map(s => demo.log(j.id, s.id)))});
   assert.deepEqual([...seen].filter(word => !known.has(word)).sort(), [], 'words in the demo data that are not in demo-words.json: invent a neutral one, or add it there');
   for (const file of ['demo.cjs', 'test-live-fixture.json', 'test-portal.cjs', 'test-hostile.json']) {
     const owners = [...fs.readFileSync(path.join(__dirname, file), 'utf8').matchAll(/github\.com\/([\w-]+)\//g)].map(m => m[1]);
@@ -108,6 +108,7 @@ const server = http.createServer((req, res) => {
       }
       posts.push([url, parsed]);
       if (mode === 'readonly') return json({error: 'Do this in the Fletchery window on the PC.'}, 403);
+      if (url === '/api/automation') data.automation[parsed.name].enabled = parsed.enabled;
       if (url === '/api/merge/settings') Object.assign(data.merge, parsed, {chosen: parsed.backend, fix_checks: parsed.fixChecks});
       if (parsed.id === 'nope') return json({error: 'Build not found.'}, 400);
       json(url === '/api/builds/add' ? {...parsed, id: 'b9'} : {ok: true});
@@ -135,9 +136,57 @@ const server = http.createServer((req, res) => {
   send(200, fs.readFileSync(file), types[path.extname(file)] || 'application/octet-stream');
 });
 
+// What the phone is told when a notification arrives, and what a tap opens (sw.js, run here without a browser).
+async function checkNotifications() {
+  const on = {}, shown = [], opened = [], told = [];
+  const self = {addEventListener: (type, f) => { on[type] = f; }, registration: {showNotification: (title, more) => shown.push([title, more])},
+    clients: {matchAll: async () => self.windows, openWindow: async url => opened.push(url)}, windows: []};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'portal/sw.js'), 'utf8'), {self, caches: {}, fetch, setTimeout, clearTimeout, URL, Response, console});
+  const tap = async note => {
+    let waits;
+    const event = more => ({waitUntil: p => { waits = p; }, ...more});
+    on.push(event({data: {json: () => note}}));
+    on.notificationclick(event({notification: {close() {}, data: shown[shown.length - 1][1].data}}));
+    await waits;
+  };
+  const id = demo.id('base', 'example/harbor@main');
+  await tap({title: 'Failing', body: 'main is failing', tab: 'live', job: id});
+  await tap({title: '3 alerts: harbor', body: '', tab: 'live', job: ''});
+  await tap({title: 'Build 0.4.5 is ready to download', tab: 'builds', job: ''});
+  assert.deepEqual(opened, ['/#job/' + id, '/#work', '/#builds'], 'a notification about one job opens it, any other its tab');
+  self.windows = [{focus() {}, postMessage: m => told.push(m.hash)}];
+  await tap({title: 'Failing', tab: 'live', job: id});
+  assert.deepEqual([opened.length, told], [3, ['job/' + id]], 'and an open page goes there itself');
+}
+
+// Every alert is one row, and that row has what the live data knows about it.
+async function checkAlertRows() {
+  const root = {};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'portal/live.js'), 'utf8'), {window: root, self: root, globalThis: root, Date, URL});
+  const build = (feed, jobs) => root.fletcheryWork.build({...feed, work: {v: 1, jobs, partial: []}}, demo.summary());
+  const feed = demo.live(true), more = demo.moreAlerts(), jobs = [...demo.work().jobs, ...more];
+  for (const row of more) assert.deepEqual(Object.keys(row).sort(), Object.keys(jobs[0]).sort(), row.title + ' has the fields of every row');
+  const alert = {state: 'firing', group: 'example'};
+  feed.blockers.push({kind: 'base', key: 'base:example/harbor:main', title: 'main is red', repo: 'example/harbor', alert}, {kind: 'flow', key: 'flow:example/orchard', title: more[0].title, repo: 'example/orchard', alert},
+    {kind: 'feed', key: 'feed', title: more[1].title, alert}, {kind: 'stuck', key: 'queued:example/harbor:999', title: more[2].title, repo: 'example/harbor', alert});
+  const {rows} = build(feed, jobs);
+  assert.deepEqual(Array.from(rows, r => r.id).sort(), jobs.map(j => j.id).sort(), 'the list is what the backend sent, nothing twice and nothing added');
+  for (const kind of ['base', 'issue', 'flow', 'runner', 'feed', 'alert']) {
+    const mine = rows.filter(r => r.kind === kind);
+    assert.deepEqual([kind, mine.length, mine[0].alerts.length], [kind, 1, 1], 'one row with its own alert');
+  }
+  assert.equal(rows.find(r => r.kind === 'base').branchHealth.fixes[0].number, 12);
+  // Another workflow that fails on the same branch is a row of its own, not the branch.
+  const docs = {...jobs[0], id: demo.id('run', 'example/harbor/77'), kind: 'run', title: 'Docs', step: 'Links', url: gh + '/actions/runs/77'};
+  const both = build(feed, [docs, ...jobs]).rows.filter(r => r.branch === 'main' && r.state === 'failed');
+  assert.deepEqual(Array.from(both, r => [r.kind, r.title, !!r.branchHealth].join()).sort(), ['base,main is failing,true', 'run,Docs,false']);
+}
+
 (async () => {
   checkDemoWords();
-  console.log('demo data checks passed');
+  await checkNotifications();
+  await checkAlertRows();
+  console.log('demo data, alert row and notification checks passed');
   await new Promise(done => server.listen(0, '127.0.0.1', done));
   const base = 'http://127.0.0.1:' + server.address().port;
   const shots = process.env.FLETCHERY_PORTAL_SHOTS;
@@ -274,12 +323,26 @@ const server = http.createServer((req, res) => {
     assert.equal(await page.isVisible('#gate'), false);
     assert.equal(await page.isVisible('#liveStale'), false);
     assert.match(await text(page, '#fresh'), /Connected[\s\S]*GitHub read \d+ s ago/);
-    assert.deepEqual(await groupsOf(page), {'Needs attention': 8, Running: 3, Waiting: 3, Coding: 2, 'Finished today': 3});
-    assert.match(await page.textContent('#b-work'), /^8/);
+    assert.deepEqual(await groupsOf(page), {'Needs attention': 6, Running: 3, Waiting: 3, Coding: 2, 'Finished today': 3});
+    assert.match(await page.textContent('#b-work'), /^6/, 'the badge counts what the list shows');
     assert.match(await rowText(page, 'main is failing'), /Failed: main is failing Harbor · Branch · failed/);
     assert.match(await rowText(page, 'Tide tables'), /Slow: Tide tables Harbor #12 · slow · .*Claude · snoozed until/, 'a snoozed alert is back among the running work, and says so');
     assert.match(await rowText(page, 'Photo import'), /1st in line for Build box · 12m · /);
+    // What fails only because main fails is under main's row, behind a count.
+    const fold = page.locator('.fold');
+    assert.deepEqual([await fold.innerText(), await fold.getAttribute('aria-expanded'), await page.locator('.j:has-text("Dock list")').count()], ['2 pull requests fail with it', 'false', 0]);
+    assert.ok((await fold.boundingBox()).height >= 44, 'and easy to tap');
+    await fold.click();
+    assert.equal(await fold.getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(await page.$$eval('.held .j b', l => l.map(b => b.lastChild.data)), ['Dock list', 'Route search']);
     assert.match(await rowText(page, 'Dock list'), /main fails too/);
+    await again();
+    assert.equal(await page.locator('.held .j').count(), 2, 'what is open stays open');
+    await fold.click();
+    assert.equal(await page.locator('.held').count(), 0);
+    await page.selectOption('#pickKind', 'Pull request');
+    assert.match(await rowText(page, 'Dock list'), /main fails too/, 'without the branch in sight they are rows again');
+    await page.selectOption('#pickKind', '');
     assert.match(await text(page, '#listFoot'), /7 open pull requests[\s\S]*1 issue parked until other work lands: #42[\s\S]*3 more agents were active earlier today/);
     assert.ok(await fits(), 'Work fits the phone');
     // The branch that fails: what fails, what started it, the fix, and what fails with it.
@@ -474,7 +537,8 @@ const server = http.createServer((req, res) => {
     await page.click('#tab-settings');
     await page.waitForFunction(() => document.getElementById('accountName').textContent === 'demo-user');
     assert.match(await text(page, '#mergeStatus'), /\$12\.40 spent of \$230\.00, \$217\.60 left[\s\S]*Key saved[\s\S]*credit ends/);
-    assert.match(await text(page, '#mergeRuns'), /Orchard #40 conflicts[\s\S]*pushed[\s\S]*\$1\.37[\s\S]*Harbor #9 merge\s*merged\s/);
+    assert.match(await text(page, '#mergeRuns'), /Orchard #40 conflicts[\s\S]*pushed[\s\S]*\$1\.37[\s\S]*Harbor #9 merge\s*merged\s[\s\S]*Every check passed\./);
+    assert.match(await text(page, '#mergeStatus'), /fixes conflicts · fixes failed checks/);
     assert.equal(await page.isVisible('#mKeyBox'), false, 'no key box on the phone');
     await page.selectOption('#mBackend', 'opencode');
     await until(() => (lastPost()[1] || {}).backend === 'opencode', 'the provider is saved');
@@ -487,7 +551,7 @@ const server = http.createServer((req, res) => {
     await page.click('#mOn');
     assert.match(await text(page, '#mergeAsk'), /Turn on the merge helper\?[\s\S]*these 2 repositories:[\s\S]*example\/harbor\s*into main · it also merges, once every check has passed[\s\S]*example\/orchard\s*into main · repairs only, it does not merge/);
     await page.click('#mergeAskNo');
-    assert.equal(await page.isChecked('#mOn'), false);
+    await until(async () => !await page.isChecked('#mOn'), 'no leaves it off');
     assert.equal(posts.length, count, 'cancel changes nothing');
     await page.click('#mOn');
     await page.click('#mergeAskYes');
@@ -495,6 +559,25 @@ const server = http.createServer((req, res) => {
     assert.equal(lastPost()[1].enabled, true);
     assert.match(await text(page, '#automation'), /Re-run checks a machine broke[\s\S]*1 re-run today[\s\S]*Free stuck machines[\s\S]*On[\s\S]*Put cancelled checks back in line[\s\S]*Off[\s\S]*settings file/);
     assert.equal(await page.locator('#automation button').count(), 0, 'a switch only when the backend can set it');
+    for (const a of Object.values(data.automation)) a.can_set = true;
+    await again();
+    const requeue = page.getByRole('switch', {name: 'Put cancelled checks back in line'}), unjam = page.getByRole('switch', {name: 'Free stuck machines'});
+    assert.doesNotMatch(await text(page, '#automation'), /settings file/);
+    assert.ok(await fits(), 'the switches fit the phone');
+    answer = false; count = posts.length;
+    await requeue.click();
+    await until(() => /^Turn on “Put cancelled checks back in line”\?\s+When a check is cancelled while it waits for a machine, it is queued again\.$/.test(asked), 'turning one on asks, and says what it does');
+    assert.deepEqual([posts.length, await requeue.getAttribute('aria-checked')], [count, 'false'], 'no is no');
+    answer = true;
+    await requeue.click();
+    await until(() => posts.length > count, 'yes turns it on');
+    assert.deepEqual(lastPost(), ['/api/automation', {name: 'requeue', enabled: true}]);
+    await until(async () => await requeue.getAttribute('aria-checked') === 'true', 'and the switch follows');
+    asked = '';
+    await unjam.click();
+    await until(async () => await unjam.getAttribute('aria-checked') === 'false', 'off is off');
+    assert.deepEqual([lastPost(), asked], [['/api/automation', {name: 'unjam', enabled: false}], ''], 'and needs no question');
+    Object.assign(data.automation, demo.summary().automation);
     await page.click('#checkNow');
     await until(() => lastPost()[0] === '/api/live/refresh', 'check now is sent');
     await page.click('#restart');
@@ -596,7 +679,7 @@ const server = http.createServer((req, res) => {
 
     // ==== a backend with the Work list and the job view ====
     newer = true;
-    live = {...demo.live(), building: real.building};
+    live = {...demo.live(true), building: real.building};
     const now = await browser.newContext({viewport: phone.viewport, isMobile: true, hasTouch: true, serviceWorkers: 'block'});
     const v2 = await now.newPage();
     watch(v2);
@@ -612,18 +695,21 @@ const server = http.createServer((req, res) => {
     await until(() => v2.evaluate(() => localStorage.getItem('fletchery-layout-dropped') === '1'), 'and only once');
     assert.deepEqual(await v2.evaluate(() => ['fletchery-folded', 'fletchery-sections', 'fletchery-layout'].map(k => localStorage.getItem(k))), [null, null, null]);
     await v2.selectOption('#pickProject', '');
-    assert.deepEqual(await groupsOf(v2), {'Needs attention': 13, Running: 9, Waiting: 8, Coding: 3, 'Finished today': 4});
+    assert.deepEqual(await groupsOf(v2), {'Needs attention': 11, Running: 9, Waiting: 8, Coding: 3, 'Finished today': 4});
 
     // Every kind of work in one list, each saying what it is, what it does and what it waits for.
     for (const [title, wanted] of [
-      [/film, take 4$/, /Stuck: .* Harbor · Film · stuck 54m · Claude/],
+      [/film, take 4$/, /Stuck: .* Harbor · Film · stuck 54m · 12 of 96 pictures · Claude/],
       [/Editor build for Tide tables$/, /Editor build · stuck 38m/],
       [/Lamp light probe$/, /Not reporting: .* Lantern · Probe · not reporting/],
-      [/Walk every orchard path$/, /Almost no processor time: .* Orchard · Probe · almost no processor time · Walk · 33m/],
+      [/Walk every orchard path$/, /Almost no processor time: .* Orchard · Probe · almost no processor time · Walk · 210 of 640 paths · 33m/],
       [/Photo sizes$/, /Orchard #22 · needs a re-run/],
-      [/week of ferries$/, /Running: .* Simulation · Day 5 · 48m/],
+      [/week of ferries$/, /Running: .* Simulation · Day 5 · 5 of 7 days · 48m/],
+      [/main is failing$/, /Failed: .* Harbor · Branch · failed/],
+      [/^.*Map tiles$/, /Needs attention: #41 is blocked: Map tiles Orchard · Issue · 2m/],
+      [/LAPTOP-windows-light is offline$/, /Not reporting: .* Runner · not reporting/],
       [/: Tide tables$/, /Harbor #12 · Build app · 31m · Claude/],
-      [/Boat pictures/, /Render · running · 19m/],
+      [/Boat pictures/, /Render · 36 of 96 pictures · 19m/],
       [/Island map test$/, /Compass · Studio test · running · 6m/],
       [/Count the seeds$/, /Seed count · running$/],
       [/Photo import$/, /for its turn on Build box/],
@@ -673,7 +759,7 @@ const server = http.createServer((req, res) => {
     assert.equal(await v2.getAttribute('#job button:has-text("Later")', 'title'), 'It is still running.');
     jobOver = {};
     // Failures, with what the test said.
-    assert.match(await jobText(['run', 'example/harbor/30']), /What failed\s*Tides\.HighWater\s*Expected 4\.2 m[\s\S]*Started with\s*#9/);
+    assert.match(await jobText(['base', 'example/harbor@main']), /2 failures\s*Tides\.HighWater\s*In PR check \/ Compile and test[\s\S]*Started with\s*#9/);
 
     // ---- the log: read when asked for, held while someone reads ----
     const logAsks = () => asks.filter(u => u.includes('/log')).length;
@@ -722,10 +808,7 @@ const server = http.createServer((req, res) => {
     await redraw(v2);
     assert.match(await text(v2, '#job'), /so its log age and processor use are unknown\.[\s\S]*Import pictures[, a-z.\s]*31 of 60 pictures/);
     jobOver = {};
-    work.jobs.find(j => j.title.startsWith('Boat pictures')).progress = {done: 36, total: 96, unit: 'pictures'};
     await go(v2, '#work');
-    await redraw(v2);
-    assert.match(await rowText(v2, 'Boat pictures'), /Render · 36 of 96 pictures · 19m/);
     // The backend could not make its list this time: said plainly, and everything else is still there.
     const madeWork = work, madeRoutes = routes;
     work = routes = null;
@@ -770,7 +853,7 @@ const server = http.createServer((req, res) => {
     // ---- Machines: next up across projects, and routing to read ----
     await v2.click('#tab-machines');
     const rooms = await text(v2, '#machineBody');
-    assert.match(rooms, /Desk PC\s*Needs attention[\s\S]*Harbor simulation[\s\S]*Island map test[\s\S]*Next:[\s\S]*Shipping build 0\.4\.7\s*Harbor · for a game to close/);
+    assert.match(rooms, /Desk PC\s*Needs attention[\s\S]*Harbor simulation[\s\S]*Island map test[\s\S]*Next:[\s\S]*Shipping build 0\.4\.7\s*Harbor · for a game to close[\s\S]*Build box[\s\S]*Photo import\s*Orchard · starts in about 25 min · behind Build and test · main · waiting 12m/);
     assert.match(rooms, /Routing[\s\S]*Harbor, Compile and test[\s\S]*Desk PC, Build box[\s\S]*GitHub chose a free runner/);
     await now.close();
     console.log('work list, job view, log and link checks passed');
@@ -793,6 +876,18 @@ const server = http.createServer((req, res) => {
     await win.setViewportSize({width: 700, height: 700});
     assert.equal(await win.isVisible('#job'), false, 'under 760 px it is one at a time');
     await win.setViewportSize({width: 1400, height: 900});
+
+    // A link to a pull request that is folded away opens it, and the list shows where it is.
+    await go(win, '#job/' + demo.id('pr', 'example/harbor#20'));
+    await win.waitForFunction(() => document.getElementById('jobTitle').textContent === 'Dock list');
+    assert.deepEqual([await win.$$eval('.held .j b', l => l.map(b => b.lastChild.data)), await win.getAttribute('.fold', 'aria-expanded')], [['Dock list'], 'false']);
+    await win.focus('.fold');
+    await win.keyboard.press('Enter');
+    assert.equal(await win.locator('.held .j').count(), 2, 'the keyboard opens the group');
+    assert.equal(await win.evaluate(() => document.activeElement.className), 'fold', 'and the focus stays on it');
+    await win.keyboard.press('Space');
+    assert.equal(await win.locator('.held .j').count(), 1);
+    await go(win, '#work');
 
     // ---- keyboard only ----
     const focused = () => win.evaluate(() => document.activeElement.textContent);
@@ -823,10 +918,10 @@ const server = http.createServer((req, res) => {
     assert.deepEqual([before[0], before[2]], [300, true]);
     await redraw(win);
     assert.deepEqual(await spot(), before, 'the same data');
-    work.jobs.find(j => j.title === 'Dock list').title = 'Dock list at night';
+    work.jobs.find(j => j.title === 'Berth map').title = 'Berth map at night';
     await redraw(win);
     assert.deepEqual(await spot(), before, 'another row changed');
-    assert.match(await text(win, '#groups'), /Dock list at night/);
+    assert.match(await text(win, '#groups'), /Berth map at night/);
     work.jobs.splice(work.jobs.findIndex(j => j.title === 'Lamp light probe'), 1);
     work.jobs.reverse();
     await redraw(win);

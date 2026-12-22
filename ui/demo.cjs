@@ -16,8 +16,13 @@ function shift(value, by, key) {
   if (typeof value === 'string' && ISO.test(value)) return new Date(Date.parse(value) + by).toISOString();
   return typeof value === 'number' && EPOCH.has(key) ? value + Math.round(by / 1000) : value;
 }
-function live() {
+// What machines do names its project and why it waits only with `newer` (docs/API.md); an older backend does not send that.
+function live(newer) {
   const raw = JSON.parse(fs.readFileSync(path.join(__dirname, 'test-live-fixture.json'), 'utf8'));
+  if (newer) for (const m of raw.machines) for (const a of m.activities.filter(x => x.kind === 'queued')) {
+    Object.assign(a, {project: a.repo ? 'Harbor' : 'Orchard', why: 'Behind Build and test · main'});
+    raw.queue.holds.push({...a, machine: m.name});
+  }
   return shift(raw, Date.now() - Date.parse(raw.at));
 }
 
@@ -52,12 +57,12 @@ function summary() {
     log: [{at: ago(95), line: 'builds: 0.4.5: download ready'}, {at: ago(30), line: 'builds: 0.4.6: job 7 queued'}, {at: ago(25), line: 'builds: 0.4.6: started on Build box'},
           {at: ago(12), line: 'recheck: Orchard PR #22 ran again: the machine lost its connection'}, {at: ago(3), line: 'merge helper: Orchard #40 conflicts resolved and pushed'}],
     merge: {enabled: true, backend: 'api', chosen: 'api', model: 'claude-opus-5-5', models: ['opencode-go/deepseek-v4.1-flash', 'claude-opus-5-5', 'claude-sonnet-5-5'],
-      fix_checks: true, base: 'main', key_set: true, busy: '', waiting: '', note: '#40 conflict: pushed', error: '', last_pass: ago(3),
+      fix_checks: true, fix_conflicts: true, base: 'main', key_set: true, busy: '', waiting: '', note: '#40 conflict: pushed', error: '', last_pass: ago(3),
       repos: [{repo: 'example/harbor', base: 'main', auto_merge: true, direct_only: true}, {repo: 'example/orchard', base: 'main', auto_merge: false, direct_only: false}],
       spend: {api_total_usd: 12.4, api_today_usd: 3.1, budget_usd: 230, budget_left_usd: 217.6, budget_until: day(11), days_left: 11,
         per_day_to_use_it: 19.78, daily_cap_usd: 40, per_run_cap_usd: 6, subscription_runs: 0, subscription_equiv_usd: 0, runs_today: 4},
       runs: [{at: ago(3), repo: 'example/orchard', pr: 40, kind: 'conflict', result: 'pushed', backend: 'api', model: 'claude-opus-5-5', cost_usd: 1.37, detail: 'resolved 2 files.'},
-        {at: ago(21), repo: 'example/harbor', pr: 9, kind: 'merge', result: 'merged (every check p', backend: '', model: '', cost_usd: 0, detail: ''}]},
+        {at: ago(21), repo: 'example/harbor', pr: 9, kind: 'merge', result: 'merged (every check passed)', backend: '', model: '', cost_usd: 0, detail: ''}]},
   };
 }
 function issues() {
@@ -79,10 +84,11 @@ const id = (kind, key) => kind + '-' + require('node:crypto').createHash('sha256
 const RAW = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'fletchery', 'fixtures', 'work.json'), 'utf8'));
 const shared = () => shift(RAW, Date.now() - Date.parse(RAW.at));
 const work = () => shared().work;
+const moreAlerts = () => shared().moreAlerts;
 const routing = () => shared().routing;
 // Every row can be opened. One the file has no details for answers with its row and "unknown", like the backend.
 function detail(wanted) {
-  const all = shared(), row = all.work.jobs.find(j => j.id === wanted);
+  const all = shared(), row = [...all.work.jobs, ...all.moreAlerts].find(j => j.id === wanted);
   if (!row) return null;
   return all.jobs[wanted] || {...row, verdict: {state: row.state, head: row.state[0].toUpperCase() + row.state.slice(1), why: null}, evidence: {waitingFor: row.waitingFor, busyWith: [], unknown: []}, steps: [], runs: [], typicalSeconds: null,
     facts: {machine: row.machine, version: row.version, kind: row.workKind}, failures: [], partial: [],
@@ -98,4 +104,4 @@ function log(wanted, step) {
   if (s.state === 'failed') lines.push(...d.failures.flatMap(f => ['FAILED ' + f.name, ...String(f.message || '').split('\n')]));
   return {...none, lines, at: d.evidence.lastLogAt || ago(0.1), step, whyNot: null};
 }
-module.exports = {ago, job, live, summary, issues, shift, work, routing, detail, log, id};
+module.exports = {ago, job, live, summary, issues, shift, work, moreAlerts, routing, detail, log, id};

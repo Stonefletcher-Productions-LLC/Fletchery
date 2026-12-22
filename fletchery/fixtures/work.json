@@ -1,30 +1,31 @@
 {
- "about": "Made-up answers of GET /api/v2/state (work, routing), /api/v2/job/<id> (jobs) and its log, for the page's tests (ui/demo.cjs) and test_work.py. The names match ui/test-live-fixture.json. Times are around `at`; the page's tests move them to now.",
+ "about": "Made-up answers of GET /api/v2/state (work, routing), /api/v2/job/<id> (jobs) and its log, for the page's tests (ui/demo.cjs) and test_work.py. The names match ui/test-live-fixture.json. Times are around `at`; the page's tests move them to now. `moreAlerts` holds rows for the other alerts, which the demo leaves out because in it GitHub is read and work merges.",
  "at": "2026-11-16T20:00:00Z",
  "work": {
   "v": 1,
   "jobs": [
    {
-    "id": "run-6102a7da8ea86d47",
+    "id": "base-f37915be1e11ffb4",
     "group": "attention",
     "state": "failed",
-    "title": "PR check",
+    "title": "main is failing",
     "project": "Harbor",
     "repo": "example/harbor",
     "pr": null,
     "branch": "main",
     "base": null,
-    "step": "Compile and test",
+    "step": "PR check / Compile and test",
     "since": "2026-11-16T18:05:00Z",
-    "url": "https://github.com/example/harbor/actions/runs/30",
+    "url": "https://github.com/example/harbor/commit/a1b2c3d4e5f6a7b8",
     "agents": [],
     "snoozed": null,
-    "kind": "run",
+    "kind": "base",
     "machine": null,
     "last": null,
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -57,6 +58,11 @@
     "waitingFor": null,
     "health": "stuck",
     "note": "Stuck: silent and idle",
+    "progress": {
+     "done": 12,
+     "total": 96,
+     "unit": "pictures"
+    },
     "workKind": "film",
     "version": null,
     "stale": 2
@@ -82,6 +88,7 @@
     "waitingFor": null,
     "health": "stuck",
     "note": "Stuck: its process is gone",
+    "progress": null,
     "workKind": "editor-build",
     "version": null,
     "stale": 2
@@ -107,6 +114,11 @@
     "waitingFor": null,
     "health": "starved",
     "note": "Getting almost no processor time",
+    "progress": {
+     "done": 210,
+     "total": 640,
+     "unit": "paths"
+    },
     "workKind": "probe",
     "version": null,
     "stale": 2
@@ -132,6 +144,7 @@
     "waitingFor": null,
     "health": "offline",
     "note": "Not reporting",
+    "progress": null,
     "workKind": "probe",
     "version": null,
     "stale": 2
@@ -164,6 +177,7 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -189,6 +203,7 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -214,6 +229,7 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -239,6 +255,7 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -264,6 +281,11 @@
     "waitingFor": null,
     "health": "stuck",
     "note": "Stuck: silent and idle",
+    "progress": {
+     "done": 61,
+     "total": 168,
+     "unit": "hours"
+    },
     "workKind": "simulation",
     "version": null,
     "stale": 0
@@ -296,6 +318,59 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
+    "workKind": null,
+    "version": null,
+    "stale": 0
+   },
+   {
+    "id": "issue-1b996490d154d9b8",
+    "group": "attention",
+    "state": "needs",
+    "title": "#41 is blocked: Map tiles",
+    "project": "Orchard",
+    "repo": "example/orchard",
+    "pr": null,
+    "branch": null,
+    "base": null,
+    "step": null,
+    "since": "2026-11-16T19:58:00Z",
+    "url": "https://github.com/example/orchard/issues/41",
+    "agents": [],
+    "snoozed": null,
+    "kind": "issue",
+    "machine": null,
+    "last": null,
+    "waitingFor": null,
+    "health": "needs",
+    "note": null,
+    "progress": null,
+    "workKind": null,
+    "version": null,
+    "stale": 0
+   },
+   {
+    "id": "runner-9d6e47c40ec081cd",
+    "group": "attention",
+    "state": "offline",
+    "title": "Runner LAPTOP-windows-light is offline",
+    "project": null,
+    "repo": null,
+    "pr": null,
+    "branch": null,
+    "base": null,
+    "step": null,
+    "since": null,
+    "url": null,
+    "agents": [],
+    "snoozed": null,
+    "kind": "runner",
+    "machine": "Spare laptop",
+    "last": null,
+    "waitingFor": null,
+    "health": "offline",
+    "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 0
@@ -328,6 +403,7 @@
     "waitingFor": null,
     "health": "running",
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -353,6 +429,11 @@
     "waitingFor": null,
     "health": "running",
     "note": null,
+    "progress": {
+     "done": 5,
+     "total": 7,
+     "unit": "days"
+    },
     "workKind": "simulation",
     "version": null,
     "stale": 2
@@ -378,6 +459,7 @@
     "waitingFor": null,
     "health": "running",
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -403,6 +485,7 @@
     "waitingFor": null,
     "health": "running",
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -428,6 +511,11 @@
     "waitingFor": null,
     "health": "running",
     "note": null,
+    "progress": {
+     "done": 36,
+     "total": 96,
+     "unit": "pictures"
+    },
     "workKind": "render",
     "version": null,
     "stale": 2
@@ -453,6 +541,7 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": "studio-test",
     "version": "118",
     "stale": 2,
@@ -479,6 +568,7 @@
     "waitingFor": null,
     "health": "running",
     "note": null,
+    "progress": null,
     "workKind": "seed-count",
     "version": null,
     "stale": 2
@@ -511,6 +601,11 @@
     "waitingFor": null,
     "health": "running",
     "note": null,
+    "progress": {
+     "done": 212,
+     "total": 340,
+     "unit": "tests"
+    },
     "workKind": null,
     "version": null,
     "stale": 0
@@ -536,6 +631,7 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": "upload",
     "version": "1.7",
     "stale": null,
@@ -562,6 +658,7 @@
     "waitingFor": "its turn on Build box",
     "health": "waiting",
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -587,6 +684,7 @@
     "waitingFor": "a game to close",
     "health": "waiting",
     "note": null,
+    "progress": null,
     "workKind": "shipping-build",
     "version": null,
     "stale": 2
@@ -612,6 +710,7 @@
     "waitingFor": "Build 0.4.6 to finish",
     "health": "waiting",
     "note": null,
+    "progress": null,
     "workKind": "upload",
     "version": null,
     "stale": 2
@@ -637,6 +736,7 @@
     "waitingFor": "a build machine",
     "health": "waiting",
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -662,6 +762,7 @@
     "waitingFor": "its checks to start",
     "health": "waiting",
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -694,6 +795,7 @@
     "waitingFor": "someone to merge it",
     "health": "waiting",
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 0
@@ -719,6 +821,7 @@
     "waitingFor": "a game to close",
     "health": "waiting",
     "note": null,
+    "progress": null,
     "workKind": "film",
     "version": null,
     "stale": 0
@@ -751,6 +854,7 @@
     "waitingFor": "a free runner (windows-build)",
     "health": "waiting",
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 0
@@ -783,6 +887,7 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -815,6 +920,7 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -847,6 +953,7 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 0
@@ -872,6 +979,7 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 2
@@ -897,6 +1005,7 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": "film",
     "version": null,
     "stale": 2
@@ -922,6 +1031,7 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": "render",
     "version": null,
     "stale": 2
@@ -954,6 +1064,7 @@
     "waitingFor": null,
     "health": null,
     "note": null,
+    "progress": null,
     "workKind": null,
     "version": null,
     "stale": 0
@@ -961,7 +1072,302 @@
   ],
   "partial": []
  },
+ "moreAlerts": [
+  {
+   "id": "flow-e385bc224971d757",
+   "group": "attention",
+   "state": "needs",
+   "title": "Nothing has merged in Orchard for 26 h",
+   "project": "Orchard",
+   "repo": "example/orchard",
+   "pr": null,
+   "branch": null,
+   "base": null,
+   "step": null,
+   "since": "2026-11-16T14:00:00Z",
+   "url": null,
+   "agents": [],
+   "snoozed": null,
+   "kind": "flow",
+   "machine": null,
+   "last": null,
+   "waitingFor": null,
+   "health": "needs",
+   "note": null,
+   "progress": null,
+   "workKind": null,
+   "version": null,
+   "stale": 0
+  },
+  {
+   "id": "feed-c0b0109d9439de57",
+   "group": "attention",
+   "state": "needs",
+   "title": "GitHub can't be read right now",
+   "project": null,
+   "repo": null,
+   "pr": null,
+   "branch": null,
+   "base": null,
+   "step": null,
+   "since": "2026-11-16T19:50:00Z",
+   "url": null,
+   "agents": [],
+   "snoozed": null,
+   "kind": "feed",
+   "machine": null,
+   "last": null,
+   "waitingFor": null,
+   "health": "needs",
+   "note": null,
+   "progress": null,
+   "workKind": null,
+   "version": null,
+   "stale": 0
+  },
+  {
+   "id": "alert-4bacbb7fe0f9db18",
+   "group": "attention",
+   "state": "stuck",
+   "title": "A run in Harbor has waited 40 min for a runner",
+   "project": "Harbor",
+   "repo": "example/harbor",
+   "pr": null,
+   "branch": null,
+   "base": null,
+   "step": null,
+   "since": "2026-11-16T19:20:00Z",
+   "url": null,
+   "agents": [],
+   "snoozed": null,
+   "kind": "alert",
+   "machine": null,
+   "last": null,
+   "waitingFor": null,
+   "health": "stuck",
+   "note": null,
+   "progress": null,
+   "workKind": null,
+   "version": null,
+   "stale": 0
+  }
+ ],
  "jobs": {
+  "base-f37915be1e11ffb4": {
+   "id": "base-f37915be1e11ffb4",
+   "group": "attention",
+   "state": "failed",
+   "project": "Harbor",
+   "pr": null,
+   "branch": "main",
+   "base": null,
+   "step": "PR check / Compile and test",
+   "since": "2026-11-16T18:05:00Z",
+   "url": "https://github.com/example/harbor/commit/a1b2c3d4e5f6a7b8",
+   "agents": [],
+   "snoozed": null,
+   "kind": "base",
+   "machine": null,
+   "last": null,
+   "waitingFor": null,
+   "health": null,
+   "note": null,
+   "progress": null,
+   "workKind": null,
+   "version": null,
+   "stale": 2,
+   "verdict": {
+    "state": "failed",
+    "head": "main is failing",
+    "rule": "branch",
+    "why": "Failing: PR check / Compile and test. A fix is in line: #12. 3 open pull requests fail a check with the same name."
+   },
+   "evidence": {
+    "lastLogAt": null,
+    "logSource": null,
+    "cpuCores": null,
+    "machineCpu": null,
+    "busyWith": [],
+    "processAlive": null,
+    "waitingFor": null,
+    "progress": null,
+    "etaSeconds": null,
+    "unknown": []
+   },
+   "steps": [
+    {
+     "id": "g1",
+     "name": "Set up",
+     "state": "done",
+     "parent": null,
+     "started": "2026-11-16T19:59:20Z",
+     "seconds": 40,
+     "usualSeconds": 38,
+     "samples": 14,
+     "hasLog": false
+    },
+    {
+     "id": "g2",
+     "name": "Build app",
+     "state": "done",
+     "parent": null,
+     "started": "2026-11-16T19:51:00Z",
+     "seconds": 540,
+     "usualSeconds": 600,
+     "samples": 14,
+     "hasLog": true
+    },
+    {
+     "id": "g3",
+     "name": "Run tests",
+     "state": "failed",
+     "parent": null,
+     "started": "2026-11-16T19:57:30Z",
+     "seconds": 150,
+     "usualSeconds": 1080,
+     "samples": 14,
+     "hasLog": true
+    }
+   ],
+   "runs": [
+    {
+     "seconds": 1860,
+     "result": "success",
+     "at": "2026-11-16T07:15:00Z",
+     "url": "https://github.com/example/harbor/actions/runs/60"
+    },
+    {
+     "seconds": 1740,
+     "result": "success",
+     "at": "2026-11-16T08:15:00Z",
+     "url": "https://github.com/example/harbor/actions/runs/61"
+    },
+    {
+     "seconds": 1980,
+     "result": "success",
+     "at": "2026-11-16T09:15:00Z",
+     "url": "https://github.com/example/harbor/actions/runs/62"
+    },
+    {
+     "seconds": 1800,
+     "result": "success",
+     "at": "2026-11-16T10:15:00Z",
+     "url": "https://github.com/example/harbor/actions/runs/63"
+    },
+    {
+     "seconds": 1860,
+     "result": "success",
+     "at": "2026-11-16T11:15:00Z",
+     "url": "https://github.com/example/harbor/actions/runs/64"
+    },
+    {
+     "seconds": 1680,
+     "result": "success",
+     "at": "2026-11-16T12:15:00Z",
+     "url": "https://github.com/example/harbor/actions/runs/65"
+    },
+    {
+     "seconds": 1920,
+     "result": "success",
+     "at": "2026-11-16T13:15:00Z",
+     "url": "https://github.com/example/harbor/actions/runs/66"
+    },
+    {
+     "seconds": 1800,
+     "result": "success",
+     "at": "2026-11-16T14:15:00Z",
+     "url": "https://github.com/example/harbor/actions/runs/67"
+    },
+    {
+     "seconds": 1860,
+     "result": "success",
+     "at": "2026-11-16T15:15:00Z",
+     "url": "https://github.com/example/harbor/actions/runs/68"
+    },
+    {
+     "seconds": 1740,
+     "result": "success",
+     "at": "2026-11-16T16:15:00Z",
+     "url": "https://github.com/example/harbor/actions/runs/69"
+    },
+    {
+     "seconds": 720,
+     "result": "failure",
+     "at": "2026-11-16T17:15:00Z",
+     "url": "https://github.com/example/harbor/actions/runs/70"
+    },
+    {
+     "seconds": 660,
+     "result": "failure",
+     "at": "2026-11-16T18:15:00Z",
+     "url": "https://github.com/example/harbor/actions/runs/71"
+    }
+   ],
+   "typicalSeconds": 1800,
+   "facts": {
+    "runner": "BUILD-01-windows-build",
+    "machine": "Build box",
+    "why": "The only machine with these labels",
+    "labels": [
+     "windows-build"
+    ],
+    "queuedSeconds": 95,
+    "commit": "a1b2c3d4e5f6a7b8",
+    "attempt": 1,
+    "queue": null,
+    "memoryGb": null,
+    "blockers": [],
+    "kind": null,
+    "lane": null,
+    "requestedBy": null,
+    "version": null,
+    "exitCode": null,
+    "result": null,
+    "artifacts": []
+   },
+   "failures": [
+    {
+     "name": "Tides.HighWater",
+     "message": "In PR check / Compile and test"
+    },
+    {
+     "name": "RouteScale",
+     "message": "In PR check / Compile and test"
+    }
+   ],
+   "actions": [
+    {
+     "id": "rerun-30",
+     "label": "Re-run failed",
+     "primary": true,
+     "confirm": null,
+     "enabled": true,
+     "whyNot": null,
+     "url": null,
+     "call": {
+      "path": "/api/actions/rerun",
+      "data": {
+       "repo": "example/harbor",
+       "id": 30,
+       "failed": true
+      }
+     }
+    },
+    {
+     "id": "open",
+     "label": "Open on GitHub",
+     "primary": false,
+     "confirm": null,
+     "enabled": true,
+     "whyNot": null,
+     "url": "https://github.com/example/harbor/commit/a1b2c3d4e5f6a7b8",
+     "call": null
+    }
+   ],
+   "partial": [],
+   "title": "main is failing",
+   "repo": "example/harbor"
+  },
   "local-1df833298bb75c10": {
    "id": "local-1df833298bb75c10",
    "group": "attention",
@@ -981,6 +1387,11 @@
    "waitingFor": null,
    "health": "stuck",
    "note": "Stuck: silent and idle",
+   "progress": {
+    "done": 61,
+    "total": 168,
+    "unit": "hours"
+   },
    "workKind": "simulation",
    "version": null,
    "stale": 0,
@@ -1094,6 +1505,7 @@
    "waitingFor": null,
    "health": null,
    "note": null,
+   "progress": null,
    "workKind": null,
    "version": null,
    "stale": 0,
@@ -1322,6 +1734,11 @@
    "waitingFor": null,
    "health": "running",
    "note": null,
+   "progress": {
+    "done": 212,
+    "total": 340,
+    "unit": "tests"
+   },
    "workKind": null,
    "version": null,
    "stale": 0,
@@ -1544,216 +1961,6 @@
    "title": "Boats leave the harbor",
    "repo": "example/harbor"
   },
-  "run-6102a7da8ea86d47": {
-   "id": "run-6102a7da8ea86d47",
-   "group": "attention",
-   "state": "failed",
-   "project": "Harbor",
-   "pr": null,
-   "branch": "main",
-   "base": null,
-   "step": "Compile and test",
-   "since": "2026-11-16T18:05:00Z",
-   "url": "https://github.com/example/harbor/actions/runs/30",
-   "agents": [],
-   "snoozed": null,
-   "kind": "run",
-   "machine": null,
-   "last": null,
-   "waitingFor": null,
-   "health": null,
-   "note": null,
-   "workKind": null,
-   "version": null,
-   "stale": 2,
-   "verdict": {
-    "state": "failed",
-    "head": "Failed in Compile and test",
-    "why": "Failed: Tides.HighWater.",
-    "rule": "result"
-   },
-   "evidence": {
-    "lastLogAt": null,
-    "logSource": null,
-    "cpuCores": null,
-    "machineCpu": null,
-    "busyWith": [],
-    "processAlive": null,
-    "waitingFor": null,
-    "progress": null,
-    "etaSeconds": null,
-    "unknown": []
-   },
-   "steps": [
-    {
-     "id": "g1",
-     "name": "Set up",
-     "state": "done",
-     "parent": null,
-     "started": "2026-11-16T19:59:20Z",
-     "seconds": 40,
-     "usualSeconds": 38,
-     "samples": 14,
-     "hasLog": false
-    },
-    {
-     "id": "g2",
-     "name": "Build app",
-     "state": "done",
-     "parent": null,
-     "started": "2026-11-16T19:51:00Z",
-     "seconds": 540,
-     "usualSeconds": 600,
-     "samples": 14,
-     "hasLog": true
-    },
-    {
-     "id": "g3",
-     "name": "Run tests",
-     "state": "failed",
-     "parent": null,
-     "started": "2026-11-16T19:57:30Z",
-     "seconds": 150,
-     "usualSeconds": 1080,
-     "samples": 14,
-     "hasLog": true
-    }
-   ],
-   "runs": [
-    {
-     "seconds": 1860,
-     "result": "success",
-     "at": "2026-11-16T07:15:00Z",
-     "url": "https://github.com/example/harbor/actions/runs/60"
-    },
-    {
-     "seconds": 1740,
-     "result": "success",
-     "at": "2026-11-16T08:15:00Z",
-     "url": "https://github.com/example/harbor/actions/runs/61"
-    },
-    {
-     "seconds": 1980,
-     "result": "success",
-     "at": "2026-11-16T09:15:00Z",
-     "url": "https://github.com/example/harbor/actions/runs/62"
-    },
-    {
-     "seconds": 1800,
-     "result": "success",
-     "at": "2026-11-16T10:15:00Z",
-     "url": "https://github.com/example/harbor/actions/runs/63"
-    },
-    {
-     "seconds": 1860,
-     "result": "success",
-     "at": "2026-11-16T11:15:00Z",
-     "url": "https://github.com/example/harbor/actions/runs/64"
-    },
-    {
-     "seconds": 1680,
-     "result": "success",
-     "at": "2026-11-16T12:15:00Z",
-     "url": "https://github.com/example/harbor/actions/runs/65"
-    },
-    {
-     "seconds": 1920,
-     "result": "success",
-     "at": "2026-11-16T13:15:00Z",
-     "url": "https://github.com/example/harbor/actions/runs/66"
-    },
-    {
-     "seconds": 1800,
-     "result": "success",
-     "at": "2026-11-16T14:15:00Z",
-     "url": "https://github.com/example/harbor/actions/runs/67"
-    },
-    {
-     "seconds": 1860,
-     "result": "success",
-     "at": "2026-11-16T15:15:00Z",
-     "url": "https://github.com/example/harbor/actions/runs/68"
-    },
-    {
-     "seconds": 1740,
-     "result": "success",
-     "at": "2026-11-16T16:15:00Z",
-     "url": "https://github.com/example/harbor/actions/runs/69"
-    },
-    {
-     "seconds": 720,
-     "result": "failure",
-     "at": "2026-11-16T17:15:00Z",
-     "url": "https://github.com/example/harbor/actions/runs/70"
-    },
-    {
-     "seconds": 660,
-     "result": "failure",
-     "at": "2026-11-16T18:15:00Z",
-     "url": "https://github.com/example/harbor/actions/runs/71"
-    }
-   ],
-   "typicalSeconds": 1800,
-   "facts": {
-    "runner": "BUILD-01-windows-build",
-    "machine": "Build box",
-    "why": "The only machine with these labels",
-    "labels": [
-     "windows-build"
-    ],
-    "queuedSeconds": 95,
-    "commit": "a1b2c3d4e5f6a7b8",
-    "attempt": 1,
-    "queue": null,
-    "memoryGb": null,
-    "blockers": [],
-    "kind": null,
-    "lane": null,
-    "requestedBy": null,
-    "version": null,
-    "exitCode": null,
-    "result": null,
-    "artifacts": []
-   },
-   "failures": [
-    {
-     "name": "Tides.HighWater",
-     "message": "Expected 4.2 m at 06:10, got 3.9 m.\nTides/HighWater.test line 88"
-    }
-   ],
-   "actions": [
-    {
-     "id": "rerun-30",
-     "label": "Re-run failed",
-     "primary": true,
-     "confirm": null,
-     "enabled": true,
-     "whyNot": null,
-     "url": null,
-     "call": {
-      "path": "/api/actions/rerun",
-      "data": {
-       "repo": "example/harbor",
-       "id": 30,
-       "failed": true
-      }
-     }
-    },
-    {
-     "id": "open",
-     "label": "Open on GitHub",
-     "primary": false,
-     "confirm": null,
-     "enabled": true,
-     "whyNot": null,
-     "url": "https://github.com/example/harbor/actions/runs/30",
-     "call": null
-    }
-   ],
-   "partial": [],
-   "title": "PR check",
-   "repo": "example/harbor"
-  },
   "local-01a4a029a0c37976": {
    "id": "local-01a4a029a0c37976",
    "group": "attention",
@@ -1780,6 +1987,11 @@
    "waitingFor": null,
    "health": "stuck",
    "note": "Stuck: silent and idle",
+   "progress": {
+    "done": 12,
+    "total": 96,
+    "unit": "pictures"
+   },
    "workKind": "film",
    "version": null,
    "stale": 2,
@@ -1934,6 +2146,7 @@
    "waitingFor": null,
    "health": "stuck",
    "note": "Stuck: its process is gone",
+   "progress": null,
    "workKind": "editor-build",
    "version": null,
    "stale": 2,
@@ -2063,6 +2276,11 @@
    "waitingFor": null,
    "health": "starved",
    "note": "Getting almost no processor time",
+   "progress": {
+    "done": 210,
+    "total": 640,
+    "unit": "paths"
+   },
    "workKind": "probe",
    "version": null,
    "stale": 2,
@@ -2167,6 +2385,7 @@
    "waitingFor": null,
    "health": "offline",
    "note": "Not reporting",
+   "progress": null,
    "workKind": "probe",
    "version": null,
    "stale": 2,
@@ -2244,6 +2463,7 @@
    "waitingFor": null,
    "health": null,
    "note": null,
+   "progress": null,
    "workKind": null,
    "version": null,
    "stale": 2,
@@ -2400,6 +2620,7 @@
    "waitingFor": null,
    "health": null,
    "note": null,
+   "progress": null,
    "workKind": null,
    "version": null,
    "stale": 2,
@@ -2486,6 +2707,7 @@
    "waitingFor": null,
    "health": "running",
    "note": null,
+   "progress": null,
    "workKind": null,
    "version": null,
    "stale": 2,
@@ -2745,6 +2967,11 @@
    "waitingFor": null,
    "health": "running",
    "note": null,
+   "progress": {
+    "done": 5,
+    "total": 7,
+    "unit": "days"
+   },
    "workKind": "simulation",
    "version": null,
    "stale": 2,
@@ -2904,6 +3131,7 @@
    "waitingFor": null,
    "health": "running",
    "note": null,
+   "progress": null,
    "workKind": null,
    "version": null,
    "stale": 2,
@@ -3011,6 +3239,11 @@
    "waitingFor": null,
    "health": "running",
    "note": null,
+   "progress": {
+    "done": 36,
+    "total": 96,
+    "unit": "pictures"
+   },
    "workKind": "render",
    "version": null,
    "stale": 2,
@@ -3085,6 +3318,7 @@
    "waitingFor": "its turn on Build box",
    "health": "waiting",
    "note": null,
+   "progress": null,
    "workKind": null,
    "version": null,
    "stale": 2,
@@ -3185,6 +3419,7 @@
    "waitingFor": "a game to close",
    "health": "waiting",
    "note": null,
+   "progress": null,
    "workKind": "shipping-build",
    "version": null,
    "stale": 2,
@@ -3253,6 +3488,7 @@
    "waitingFor": "Build 0.4.6 to finish",
    "health": "waiting",
    "note": null,
+   "progress": null,
    "workKind": "upload",
    "version": null,
    "stale": 2,
@@ -3331,6 +3567,7 @@
    "waitingFor": null,
    "health": null,
    "note": null,
+   "progress": null,
    "workKind": null,
    "version": null,
    "stale": 2,
@@ -3399,6 +3636,7 @@
    "waitingFor": null,
    "health": null,
    "note": null,
+   "progress": null,
    "workKind": null,
    "version": null,
    "stale": 2,
@@ -3478,6 +3716,7 @@
    "waitingFor": null,
    "health": null,
    "note": null,
+   "progress": null,
    "workKind": "film",
    "version": null,
    "stale": 2,
@@ -3590,6 +3829,7 @@
    "waitingFor": null,
    "health": "running",
    "note": null,
+   "progress": null,
    "workKind": "seed-count",
    "version": null,
    "stale": 2,
@@ -3642,6 +3882,446 @@
    "partial": [],
    "title": "Count the seeds",
    "repo": null
+  },
+  "issue-1b996490d154d9b8": {
+   "id": "issue-1b996490d154d9b8",
+   "group": "attention",
+   "state": "needs",
+   "project": "Orchard",
+   "pr": null,
+   "branch": null,
+   "base": null,
+   "step": null,
+   "since": "2026-11-16T19:58:00Z",
+   "url": "https://github.com/example/orchard/issues/41",
+   "agents": [],
+   "snoozed": null,
+   "kind": "issue",
+   "machine": null,
+   "last": null,
+   "waitingFor": null,
+   "health": "needs",
+   "note": null,
+   "progress": null,
+   "workKind": null,
+   "version": null,
+   "stale": 0,
+   "verdict": {
+    "state": "needs",
+    "head": "#41 is blocked: Map tiles",
+    "why": "Orchard · blocked",
+    "rule": "alert"
+   },
+   "evidence": {
+    "lastLogAt": null,
+    "logSource": null,
+    "cpuCores": null,
+    "machineCpu": null,
+    "busyWith": [],
+    "processAlive": null,
+    "waitingFor": null,
+    "progress": null,
+    "etaSeconds": null,
+    "unknown": []
+   },
+   "steps": [],
+   "runs": [],
+   "typicalSeconds": null,
+   "facts": {
+    "runner": null,
+    "machine": null,
+    "why": null,
+    "labels": null,
+    "queuedSeconds": null,
+    "commit": null,
+    "attempt": null,
+    "queue": null,
+    "memoryGb": null,
+    "blockers": [],
+    "kind": null,
+    "lane": null,
+    "requestedBy": null,
+    "version": null,
+    "exitCode": null,
+    "result": null,
+    "artifacts": []
+   },
+   "failures": [],
+   "actions": [
+    {
+     "id": "open",
+     "label": "Open on GitHub",
+     "primary": true,
+     "confirm": null,
+     "enabled": true,
+     "whyNot": null,
+     "url": "https://github.com/example/orchard/issues/41",
+     "call": null
+    },
+    {
+     "id": "snooze",
+     "label": "Snooze for an hour",
+     "primary": false,
+     "confirm": null,
+     "enabled": true,
+     "whyNot": null,
+     "url": null,
+     "call": {
+      "path": "/api/alerts/snooze",
+      "data": {
+       "key": "label:example/orchard:41",
+       "hours": 1
+      }
+     }
+    }
+   ],
+   "partial": [],
+   "title": "#41 is blocked: Map tiles",
+   "repo": "example/orchard"
+  },
+  "runner-9d6e47c40ec081cd": {
+   "id": "runner-9d6e47c40ec081cd",
+   "group": "attention",
+   "state": "offline",
+   "project": null,
+   "pr": null,
+   "branch": null,
+   "base": null,
+   "step": null,
+   "since": null,
+   "url": null,
+   "agents": [],
+   "snoozed": null,
+   "kind": "runner",
+   "machine": "Spare laptop",
+   "last": null,
+   "waitingFor": null,
+   "health": "offline",
+   "note": null,
+   "progress": null,
+   "workKind": null,
+   "version": null,
+   "stale": 0,
+   "verdict": {
+    "state": "offline",
+    "head": "Runner LAPTOP-windows-light is offline",
+    "why": "Spare laptop · windows-light",
+    "rule": "alert"
+   },
+   "evidence": {
+    "lastLogAt": null,
+    "logSource": null,
+    "cpuCores": null,
+    "machineCpu": null,
+    "busyWith": [],
+    "processAlive": null,
+    "waitingFor": null,
+    "progress": null,
+    "etaSeconds": null,
+    "unknown": []
+   },
+   "steps": [],
+   "runs": [],
+   "typicalSeconds": null,
+   "facts": {
+    "runner": null,
+    "machine": "Spare laptop",
+    "why": null,
+    "labels": null,
+    "queuedSeconds": null,
+    "commit": null,
+    "attempt": null,
+    "queue": null,
+    "memoryGb": null,
+    "blockers": [],
+    "kind": null,
+    "lane": null,
+    "requestedBy": null,
+    "version": null,
+    "exitCode": null,
+    "result": null,
+    "artifacts": []
+   },
+   "failures": [],
+   "actions": [
+    {
+     "id": "snooze",
+     "label": "Snooze for an hour",
+     "primary": true,
+     "confirm": null,
+     "enabled": true,
+     "whyNot": null,
+     "url": null,
+     "call": {
+      "path": "/api/alerts/snooze",
+      "data": {
+       "key": "runner:LAPTOP-windows-light",
+       "hours": 1
+      }
+     }
+    }
+   ],
+   "partial": [],
+   "title": "Runner LAPTOP-windows-light is offline",
+   "repo": null
+  },
+  "flow-e385bc224971d757": {
+   "id": "flow-e385bc224971d757",
+   "group": "attention",
+   "state": "needs",
+   "project": "Orchard",
+   "pr": null,
+   "branch": null,
+   "base": null,
+   "step": null,
+   "since": "2026-11-16T14:00:00Z",
+   "url": null,
+   "agents": [],
+   "snoozed": null,
+   "kind": "flow",
+   "machine": null,
+   "last": null,
+   "waitingFor": null,
+   "health": "needs",
+   "note": null,
+   "progress": null,
+   "workKind": null,
+   "version": null,
+   "stale": 0,
+   "verdict": {
+    "state": "needs",
+    "head": "Nothing has merged in Orchard for 26 h",
+    "why": "2 pull requests wait for the same machine",
+    "rule": "alert"
+   },
+   "evidence": {
+    "lastLogAt": null,
+    "logSource": null,
+    "cpuCores": null,
+    "machineCpu": null,
+    "busyWith": [],
+    "processAlive": null,
+    "waitingFor": null,
+    "progress": null,
+    "etaSeconds": null,
+    "unknown": []
+   },
+   "steps": [],
+   "runs": [],
+   "typicalSeconds": null,
+   "facts": {
+    "runner": null,
+    "machine": null,
+    "why": null,
+    "labels": null,
+    "queuedSeconds": null,
+    "commit": null,
+    "attempt": null,
+    "queue": null,
+    "memoryGb": null,
+    "blockers": [],
+    "kind": null,
+    "lane": null,
+    "requestedBy": null,
+    "version": null,
+    "exitCode": null,
+    "result": null,
+    "artifacts": []
+   },
+   "failures": [],
+   "actions": [
+    {
+     "id": "snooze",
+     "label": "Snooze for an hour",
+     "primary": true,
+     "confirm": null,
+     "enabled": true,
+     "whyNot": null,
+     "url": null,
+     "call": {
+      "path": "/api/alerts/snooze",
+      "data": {
+       "key": "flow:example/orchard",
+       "hours": 1
+      }
+     }
+    }
+   ],
+   "partial": [],
+   "title": "Nothing has merged in Orchard for 26 h",
+   "repo": "example/orchard"
+  },
+  "feed-c0b0109d9439de57": {
+   "id": "feed-c0b0109d9439de57",
+   "group": "attention",
+   "state": "needs",
+   "project": null,
+   "pr": null,
+   "branch": null,
+   "base": null,
+   "step": null,
+   "since": "2026-11-16T19:50:00Z",
+   "url": null,
+   "agents": [],
+   "snoozed": null,
+   "kind": "feed",
+   "machine": null,
+   "last": null,
+   "waitingFor": null,
+   "health": "needs",
+   "note": null,
+   "progress": null,
+   "workKind": null,
+   "version": null,
+   "stale": 0,
+   "verdict": {
+    "state": "needs",
+    "head": "GitHub can't be read right now",
+    "why": "The last three reads took too long",
+    "rule": "alert"
+   },
+   "evidence": {
+    "lastLogAt": null,
+    "logSource": null,
+    "cpuCores": null,
+    "machineCpu": null,
+    "busyWith": [],
+    "processAlive": null,
+    "waitingFor": null,
+    "progress": null,
+    "etaSeconds": null,
+    "unknown": []
+   },
+   "steps": [],
+   "runs": [],
+   "typicalSeconds": null,
+   "facts": {
+    "runner": null,
+    "machine": null,
+    "why": null,
+    "labels": null,
+    "queuedSeconds": null,
+    "commit": null,
+    "attempt": null,
+    "queue": null,
+    "memoryGb": null,
+    "blockers": [],
+    "kind": null,
+    "lane": null,
+    "requestedBy": null,
+    "version": null,
+    "exitCode": null,
+    "result": null,
+    "artifacts": []
+   },
+   "failures": [],
+   "actions": [
+    {
+     "id": "snooze",
+     "label": "Snooze for an hour",
+     "primary": true,
+     "confirm": null,
+     "enabled": true,
+     "whyNot": null,
+     "url": null,
+     "call": {
+      "path": "/api/alerts/snooze",
+      "data": {
+       "key": "feed",
+       "hours": 1
+      }
+     }
+    }
+   ],
+   "partial": [],
+   "title": "GitHub can't be read right now",
+   "repo": null
+  },
+  "alert-4bacbb7fe0f9db18": {
+   "id": "alert-4bacbb7fe0f9db18",
+   "group": "attention",
+   "state": "stuck",
+   "project": "Harbor",
+   "pr": null,
+   "branch": null,
+   "base": null,
+   "step": null,
+   "since": "2026-11-16T19:20:00Z",
+   "url": null,
+   "agents": [],
+   "snoozed": null,
+   "kind": "alert",
+   "machine": null,
+   "last": null,
+   "waitingFor": null,
+   "health": "stuck",
+   "note": null,
+   "progress": null,
+   "workKind": null,
+   "version": null,
+   "stale": 0,
+   "verdict": {
+    "state": "stuck",
+    "head": "A run in Harbor has waited 40 min for a runner",
+    "why": "No free runner with its labels picked it up",
+    "rule": "alert"
+   },
+   "evidence": {
+    "lastLogAt": null,
+    "logSource": null,
+    "cpuCores": null,
+    "machineCpu": null,
+    "busyWith": [],
+    "processAlive": null,
+    "waitingFor": null,
+    "progress": null,
+    "etaSeconds": null,
+    "unknown": []
+   },
+   "steps": [],
+   "runs": [],
+   "typicalSeconds": null,
+   "facts": {
+    "runner": null,
+    "machine": null,
+    "why": null,
+    "labels": null,
+    "queuedSeconds": null,
+    "commit": null,
+    "attempt": null,
+    "queue": null,
+    "memoryGb": null,
+    "blockers": [],
+    "kind": null,
+    "lane": null,
+    "requestedBy": null,
+    "version": null,
+    "exitCode": null,
+    "result": null,
+    "artifacts": []
+   },
+   "failures": [],
+   "actions": [
+    {
+     "id": "snooze",
+     "label": "Snooze for an hour",
+     "primary": true,
+     "confirm": null,
+     "enabled": true,
+     "whyNot": null,
+     "url": null,
+     "call": {
+      "path": "/api/alerts/snooze",
+      "data": {
+       "key": "queued:example/harbor:999",
+       "hours": 1
+      }
+     }
+    }
+   ],
+   "partial": [],
+   "title": "A run in Harbor has waited 40 min for a runner",
+   "repo": "example/harbor"
   }
  },
  "routing": [

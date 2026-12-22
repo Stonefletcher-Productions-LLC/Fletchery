@@ -113,29 +113,34 @@
   const nth = n => n + (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
   const holding = w => (w.holder && !String(w.reason || '').includes(w.holder) ? 'behind ' + w.holder : '');
   function status(r) {   // what it is doing, in a few words, for its row
-    const state = lookOf(r), t = ticking(r.since, 'min'), w = r.waitingFor, first = plain(r.alerts?.[0]?.title);
+    const state = lookOf(r), t = ticking(r.since, 'min'), w = r.waitingFor, progress = work.progressText(r.progress), first = plain(r.alerts?.[0]?.title);
     if (r.state === 'needs') return join(first === r.title ? '' : first, t);
     if (state === 'failed') return [r.cause === 'base' ? (r.problems?.[0]?.base || r.base || 'its base branch') + ' fails too' : r.step === 'needs a re-run' ? r.step : 'failed' + (r.since ? ' ' + clock(r.since) : '')];
-    if (state === 'stuck') return join(['stuck', ...(t ? [' ', t] : [])], w && work.waitText(w));
+    if (state === 'stuck') return join(['stuck', ...(t ? [' ', t] : [])], w && work.waitText(w), progress);
     if (state === 'offline') return ['not reporting'];
     if (state === 'waiting') {
-      if (w && !r.idle) return join(work.waitText(w), holding(w), w.position ? nth(w.position) + ' in line' : '', t);
+      if (w && !r.idle) return join(work.waitText(w), holding(w), w.position ? nth(w.position) + ' in line' : '', progress, t);
       if (r.idle) return [r.draft ? 'draft' : {passed: 'checks pass', failed: 'checks fail', none: 'no checks'}[r.checks?.state] || 'open'];
       return join(r.queue?.position ? nth(r.queue.position) + ' in line for ' + r.queue.on : r.queue?.on ? 'for ' + r.queue.on : r.step || 'waiting', t);
     }
     if (state === 'coding') return join(r.agents?.[0]?.name, r.step || r.agents?.[0]?.state, t);
     if (state === 'done') return [(r.mergedAt || r.change?.merged ? 'merged' : 'finished') + (r.ended || r.since ? ' ' + clock(r.ended || r.since) : '')];
     if (state === 'cancelled') return join('cancelled ' + clock(r.ended || r.since));
-    const progress = work.progressText(r.progress);
     return join({starved: 'almost no processor time', slow: 'slow', look: 'needs a look'}[state], r.step || (progress ? '' : 'running'), progress, t);
   }
-  function rowOf(r, current) {
+  const unfolded = new Set();   // failing branches whose pull requests are shown
+  // A row, and under a failing branch the pull requests that fail with it: one cause is one row until someone opens it.
+  function rowOf(r, current, held) {
     const names = r.group === 'coding' ? '' : [...new Set(list(r.agents).map(a => a.name))].join(', ');
-    return el('li', {key: r.id, 'data-keep': r.id === current},
+    const all = unfolded.has(r.id), kids = list(held).filter(k => all || k.id === current);
+    return el('li', {key: r.id, 'data-keep': r.id === current || kids.some(k => k.id === current)},
       el('a', {class: 'j', href: jobLink(r.id), 'data-id': r.id, 'aria-current': r.id === current ? 'true' : null}, shape(lookOf(r)),
         el('b', null, el('span', {class: 'sr-only', text: (WORD[lookOf(r)] || 'State unknown') + ': '}), r.title),
         el('span', {class: 'sub'}, ...sep(join(((r.project || '') + (r.pr ? ' #' + r.pr : '')).trim(), r.kind === 'pr' || !r.kindLabel ? '' : el('span', {class: 'kind', text: r.kindLabel}),
-          ...status(r), names, r.snoozed ? 'snoozed until ' + clock(r.snoozed) : '')))));
+          ...status(r), names, r.snoozed ? 'snoozed until ' + clock(r.snoozed) : '')))),
+      held ? el('button', {type: 'button', class: 'fold', key: 'fold', 'aria-expanded': String(all), text: plural(held.length, 'pull request fails', 'pull requests fail') + ' with it',
+        on: {click: () => { if (all) unfolded.delete(r.id); else unfolded.add(r.id); draw(); }}}) : null,
+      kids.length ? el('ul', {class: 'held', key: 'held'}, kids.map(k => rowOf(k, current))) : null);
   }
   let auto = '';   // on a wide window something is always open: the first row, until the person picks another
   function filtered() {
@@ -173,11 +178,12 @@
     $('pickKind').hidden = model.kinds.length < 2;
     $('pickProject').hidden = model.projects.length < 2;
     $('filters').hidden = $('pickKind').hidden && $('pickProject').hidden;
-    const groups = Object.keys(GROUP).map(g => [g, rows.filter(r => r.group === g)]).filter(([, l]) => l.length);
+    const folded = work.fold(rows);
+    const groups = Object.keys(GROUP).map(g => [g, folded.rows.filter(r => r.group === g)]).filter(([, l]) => l.length);
     const broken = model.broken ? el('p', {class: 'sub', key: 'broken', id: 'broken', text: 'Fletchery could not put the full list together just now. This is what GitHub and the machines report; jobs that run elsewhere, and whether a check is stuck, may be missing.'}) : null;
     patch($('groups'), [broken, ...(groups.length ? groups.map(([g, l]) => el('section', {key: g, 'aria-labelledby': 'g-' + g},
       el('h2', {class: 'g', id: 'g-' + g}, GROUP[g] + ' ', el('span', {class: 'count', text: String(l.length)})),
-      el('ul', null, capped('g-' + g, l.map(r => rowOf(r, current)), CAP, draw)))) :
+      el('ul', null, capped('g-' + g, l.map(r => rowOf(r, current, folded.under.get(r.id))), CAP, draw)))) :
       [el('p', {class: 'empty', text: project || kind ? 'Nothing here with these filters.' : none('Nothing is running, waiting or failing. New work appears here by itself.')})])]);
     const d = live.data || {}, idle = (d.counts || {}).agents_idle || 0, parked = list(d.parked).filter(x => inProject(x.repo)), pr = prCount(d);
     const signedIn = live.data && !['out', 'reading'].includes(github);
@@ -187,7 +193,7 @@
       parked.length ? el('p', {key: 'parked', id: 'parked'}, plural(parked.length, 'issue') + ' parked until other work lands: ', ...sep(parked.map(x => link(x.url, '', x.title.split(' ')[0])))) : null,
       ...model.partial.filter(x => !/^GitHub/.test(x)).slice(0, 5).map(x => el('p', {key: 'p' + x, text: 'Not complete: ' + x + '.'})),   // GitHub itself is the notice on top
       idle ? el('p', {key: 'idle', text: plural(idle, 'more agent was', 'more agents were') + ' active earlier today, but not in the last 15 minutes.'}) : null]);
-    const n = shownRows().filter(r => r.group === 'attention').length, b = $('b-work');
+    const n = work.fold(shownRows()).rows.filter(r => r.group === 'attention').length, b = $('b-work');
     b.hidden = !n;
     patch(b, n ? [n > 99 ? '99+' : String(n), el('span', {class: 'sr-only', text: ' need attention'})] : []);
     return n;
@@ -521,7 +527,7 @@
         el('li', {key: x.repo + x.run}, link(x.url, '', x.title), el('span', {class: 'sub'}, ' queued ', ticking(x.since, 'min'), list(x.labels).length ? ', needs ' + x.labels.join(', ') : ''))))) : '',
       m.boot ? el('p', {key: 'boot'}, 'Started ', ago(m.boot)) : '');
     const off = worker && list(worker.paused).includes('builds'), wjob = worker && worker.job;
-    const waitsFor = r => join(r.queue?.startIn != null ? 'starts in about ' + words(r.queue.startIn) : '', r.waitingFor ? join(work.waitText(r.waitingFor), holding(r.waitingFor)).join(', ') : r.wait?.why || '', r.wait?.since ? ['waiting ', ticking(r.wait.since, 'min')] : '');
+    const waitsFor = r => join(r.queue?.startIn != null ? 'starts in about ' + words(r.queue.startIn) : '', r.wait?.why ? r.wait.why.replace(/^Behind /, 'behind ') : r.waitingFor ? join(work.waitText(r.waitingFor), holding(r.waitingFor)).join(', ') : '', r.wait?.since ? ['waiting ', ticking(r.wait.since, 'min')] : '');
     return el('li', {key: m.key || m.name, class: 'm'},
       el('header', null, shape(mark), el('h2', {class: 'm-name'}, m.name), el('span', {class: 'sub', text: word}),
         worker && can ? el('span', {class: 'takes'}, el('span', {'aria-hidden': 'true', text: 'Fletchery builds'}), el('button', {type: 'button', class: 'sw', key: 'sw', role: 'switch', 'aria-checked': String(!off), 'aria-label': m.name + ' takes Fletchery builds',
@@ -736,7 +742,7 @@
   }
   $('themePick').addEventListener('click', e => { const b = e.target.closest('[data-pick]'); if (b) { theme.set(b.dataset.pick); drawSettings(); } });
   // What Fletchery repairs by itself (recheck.py, unjam.py, requeue.py). A switch shows when the backend says it can be
-  // set from here (`can_set`); until then the row says where the setting lives.
+  // set from here (`can_set`); otherwise the row says where the setting lives. Turning one on asks first.
   const AUTO = {
     recheck: ['Re-run checks a machine broke', 'When a check fails because of the machine and not the code, it runs again.', 're-run'],
     unjam: ['Free stuck machines', 'Ends what a finished job left behind, so the next one can start.', 'freed'],
@@ -748,9 +754,10 @@
     patch($('automation'), names.map(name => {
       const a = auto[name], [title, what, word] = AUTO[name];
       const label = a.error ? 'Error' : !a.enabled ? 'Off' : a.jams_n ? plural(a.jams_n, 'machine') + ' stuck' : a.done_n ? a.done_n + ' ' + word + ' today' : 'On';
-      return el('li', {key: name}, el('div', {class: 'line'}, el('div', {class: 'grow'}, el('b', {text: title}), el('p', {class: 'sub', text: what})), chip(label, a.error ? 'bad' : a.enabled ? 'run' : ''),
+      return el('li', {key: name}, el('div', {class: 'line'}, el('div', {class: 'grow'}, el('b', {text: title}), ' ', chip(label, a.error ? 'bad' : a.enabled ? 'run' : ''), el('p', {class: 'sub', text: what})),
         can && a.can_set ? el('button', {type: 'button', class: 'sw', key: 'sw', role: 'switch', 'aria-checked': String(!!a.enabled), 'aria-label': title,
-          on: {click: e => hold(e.currentTarget, () => act('/api/automation', {name, enabled: !a.enabled}, 'Saved.'))}}) : null),
+          on: {click: e => hold(e.currentTarget, () => act('/api/automation', {name, enabled: !a.enabled}, a.enabled ? 'Off: Fletchery no longer does this by itself.' : 'On. It counts at once.',
+            a.enabled ? '' : 'Turn on “' + title + '”?\n\n' + what))}}) : null),
       a.error || a.note ? el('p', {class: 'sub', text: a.error || 'Last check: ' + a.note.replace(/[.]$/, '') + '.'}) : null,
       a.can_set ? null : el('p', {class: 'sub', text: 'Turn it ' + (a.enabled ? 'off' : 'on') + ' in the project’s settings file on the PC.'}));
     }));
@@ -758,7 +765,8 @@
   // The merge helper (fletchery/mergehelp.py): which backend pays, what it spent, what it did.
   const usd = v => '$' + Number(v || 0).toFixed(2);
   const helperWork = r => ({conflict: 'Conflicts', fix: 'Check fix'}[r.kind] || work.kindName(r.kind));
-  const helperResult = r => (/^merged/.test(r.result) ? 'merged' : /^could not merge/.test(r.result) ? 'could not merge' : r.result || 'Result unknown');   // sent cut to 20 characters
+  // "merged (every check passed)": the word is the state, the rest is why.
+  const helperResult = r => { const [, word, why] = /^([^(:]+)(?:[(:]\s*(.*?)\)?)?$/.exec(r.result || '') || ['', 'Result unknown', '']; return [word.trim(), why || '']; };
   let mergeModels = [], mergeNow = null;
   function chooseModels(backend, current) {
     const choices = mergeModels.filter(x => x.includes('/') === (backend === 'opencode'));
@@ -775,7 +783,7 @@
     const rows = [
       el('li', {key: 'state'}, el('div', {class: 'line'}, el('b', {class: 'grow', text: m.busy || (open ? 'Uses OpenCode on the PC' : api ? 'Paid from the API credit' : 'Uses the Claude subscription on the PC')}), chip(state[0], state[1])),
         el('p', {class: 'sub', text: [m.model, 'into ' + m.base, list(m.repos).length > 1 ? 'and ' + plural(m.repos.length - 1, 'more repository', 'more repositories') : '',
-          m.fix_checks ? 'also fixes failed checks' : 'does not fix failed checks', m.last_pass ? 'last check ' + FORM.ago(m.last_pass) : ''].filter(Boolean).join(' · ')}),
+          m.fix_conflicts == null ? '' : m.fix_conflicts ? 'fixes conflicts' : 'does not fix conflicts', m.fix_checks ? 'fixes failed checks' : 'does not fix failed checks', m.last_pass ? 'last check ' + FORM.ago(m.last_pass) : ''].filter(Boolean).join(' · ')}),
         m.enabled && (m.waiting || m.error || m.note) ? el('p', {class: 'sub', text: m.error || m.waiting || m.note}) : null),
       el('li', {key: 'credit'}, el('div', {class: 'line'}, el('b', {class: 'grow', text: 'API credit: ' + usd(sp.api_total_usd) + ' spent of ' + usd(sp.budget_usd) + ', ' + usd(sp.budget_left_usd) + ' left'}), chip(m.key_set ? 'Key saved' : 'No key', m.key_set ? 'run' : 'need')),
         el('p', {class: 'sub', text: 'Today ' + usd(sp.api_today_usd) + ' of ' + usd(sp.daily_cap_usd) + ' a day, at most ' + usd(sp.per_run_cap_usd) + ' a run' +
@@ -783,8 +791,8 @@
           (sp.subscription_runs ? ' · subscription: ' + plural(sp.subscription_runs, 'run') + ' (about ' + usd(sp.subscription_equiv_usd) + ' at API prices)' : '')}))];
     patch($('mergeStatus'), api || (m.key_set && !open) ? rows : rows.slice(0, 1));
     patch($('mergeRuns'), list(m.runs).length ? m.runs.map(r => el('li', {key: r.at + r.repo + r.pr}, el('div', {class: 'line'}, el('b', {class: 'grow', text: (r.pr ? (r.repo ? projectName(r.repo) + ' ' : '') + '#' + r.pr + ' ' : '') + helperWork(r).toLowerCase()}),
-      chip(helperResult(r), ['pushed', 'ok', 'merged'].includes(helperResult(r)) ? 'run' : r.result === 'no change' ? '' : 'bad')),
-    el('p', {class: 'sub', text: [clock(r.at), r.backend, r.model, r.kind === 'merge' ? '' : usd(r.cost_usd)].filter(Boolean).join(' · ')}), r.detail ? el('p', {class: 'sub', text: r.detail}) : null)) :
+      chip(helperResult(r)[0], ['pushed', 'ok', 'merged'].includes(helperResult(r)[0]) ? 'run' : r.result === 'no change' ? '' : 'bad')),
+    el('p', {class: 'sub', text: [clock(r.at), r.backend, r.model, r.kind === 'merge' ? '' : usd(r.cost_usd)].filter(Boolean).join(' · ')}), r.detail || helperResult(r)[1] ? el('p', {class: 'sub', text: r.detail || work.sentence(helperResult(r)[1][0].toUpperCase() + helperResult(r)[1].slice(1))}) : null)) :
       [el('li', {class: 'empty', key: 'empty', text: 'It has not changed anything yet.'})]);
     if (document.activeElement && $('mergeForm').contains(document.activeElement)) return;   // don't fight the user's edit
     $('mOn').checked = m.enabled;
@@ -817,7 +825,7 @@
   $('mergeAskNo').addEventListener('click', () => $('mergeAsk').close('no'));
   $('mergeAskYes').addEventListener('click', () => $('mergeAsk').close('yes'));
   $('mergeAsk').addEventListener('close', () => {
-    if ($('mergeAsk').returnValue === 'yes') { $('mOn').checked = true; mergeSave({}); } else $('mOn').checked = !!(mergeNow && mergeNow.enabled);
+    if ($('mergeAsk').returnValue === 'yes') { $('mOn').checked = true; mergeSave({}); } else $('mOn').checked = false;   // it was off, or there was nothing to ask
   });
   $('mNow').addEventListener('click', () => act('/api/merge/now', {}, 'Checking the open pull requests now.'));
   $('mTest').addEventListener('click', async () => { $('mTest').disabled = true; $('mMsg').textContent = 'Asking the AI provider…'; await act('/api/merge/test', {}, 'The AI provider answered.'); $('mMsg').textContent = ''; $('mTest').disabled = false; });
