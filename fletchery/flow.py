@@ -41,6 +41,9 @@ class Flow:
             self.stop = 3600 * float(conf.get("stopHours", STOP_HOURS))
         except (TypeError, ValueError):
             self.slow, self.stop = 60 * SLOW_MINUTES, 3600 * STOP_HOURS
+        # Repositories whose build queue is always on the page, also on a day without builds: ["owner/name"].
+        shown = conf.get("buildQueues")
+        self.build_queues = {str(r).lower() for r in shown} if isinstance(shown, list) else set()
 
     def compute(self, repos: list, waiting: dict, now: float | None = None, projects: dict | None = None,
                 build_queues: dict | None = None) -> dict:
@@ -63,7 +66,7 @@ class Flow:
         for repo in repos:
             waits = samples.get(repo, [])
             current = (build_queues or {}).get(repo)
-            if not waits and not (current and current["times"]) and repo.rsplit("/", 1)[-1].lower() != "lifeshare":
+            if not waits and not (current and current["times"]) and repo.lower() not in self.build_queues:
                 continue
             times = current["times"] if current else []
             oldest = now - min(times) if times and all(t is not None and t <= now for t in times) else None

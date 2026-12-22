@@ -1,5 +1,6 @@
 """Asset folders the PC shares with nodes (workers.machines.assetRoots): the coordinator lists and serves them, the
-worker mirrors them before imports, and a round refuses an import when a folder is missing (Alex, 2026-11-13)."""
+worker mirrors them before imports, and a round refuses an import when a folder is missing."""
+import os
 import json
 import sys
 import tempfile
@@ -7,6 +8,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+os.environ["ProgramData"] = tempfile.mkdtemp(prefix="fletchery-test-")   # never this machine's own queue setting
+for _name in [n for n in os.environ if n.startswith(("FLETCHERY_QUEUE_", "LS_"))]:
+    del os.environ[_name]
 sys.path.insert(0, str(Path(__file__).parent))
 import machines  # noqa: E402
 import node_worker  # noqa: E402
@@ -43,12 +47,12 @@ class AssetSyncTests(unittest.TestCase):
         self.m = Machines(base / "state", "owner/repo")
         self.key = self.m.add_machine("NODE-01")
         self.m.seen("NODE-01", "100.64.0.20", NODE + ["cap:asset-sync"], 24, "2", {})
-        self.src = base / "pc" / "meshy_export"
-        (self.src / "meshy_folk_v1_r9").mkdir(parents=True)
-        (self.src / "meshy_folk_v1_r9" / "Manny.fbx").write_bytes(b"fbx" * 1000)
+        self.src = base / "pc" / "shared_models"
+        (self.src / "set_one").mkdir(parents=True)
+        (self.src / "set_one" / "Manny.fbx").write_bytes(b"fbx" * 1000)
         (self.src / "big.zip").write_bytes(bytes(range(256)) * 40000)
         (self.src / "empty.txt").write_bytes(b"")
-        self.dest = base / "node" / "meshy_export"
+        self.dest = base / "node" / "shared_models"
         self.m.set_asset_roots([str(self.src)])
         self.cfg = {"assetMap": {str(self.src): str(self.dest)}}
 
@@ -62,15 +66,15 @@ class AssetSyncTests(unittest.TestCase):
         c = self.coord()
         got = node_worker.sync_assets(c, self.cfg, log=lambda *a: None)
         self.assertEqual(got["copied"], 3)
-        for rel in ("meshy_folk_v1_r9/Manny.fbx", "big.zip", "empty.txt"):
+        for rel in ("set_one/Manny.fbx", "big.zip", "empty.txt"):
             self.assertEqual((self.dest / rel).read_bytes(), (self.src / rel).read_bytes())
         self.assertFalse(list(self.dest.rglob("*.fletchery-part")))
         again = node_worker.sync_assets(c, self.cfg, log=lambda *a: None)
         self.assertEqual(again["copied"], 0)
-        (self.src / "meshy_folk_v1_r9" / "Manny.fbx").write_bytes(b"new" * 999)
+        (self.src / "set_one" / "Manny.fbx").write_bytes(b"new" * 999)
         third = node_worker.sync_assets(c, self.cfg, log=lambda *a: None)
         self.assertEqual(third["copied"], 1)
-        self.assertEqual((self.dest / "meshy_folk_v1_r9" / "Manny.fbx").read_bytes(), b"new" * 999)
+        self.assertEqual((self.dest / "set_one" / "Manny.fbx").read_bytes(), b"new" * 999)
 
     def test_a_long_mirror_keeps_checking_in(self):
         for i in range(5):
@@ -122,6 +126,24 @@ class AssetSyncTests(unittest.TestCase):
         with self.assertRaises(node_worker.AssetSyncError):
             node_worker.sync_assets(Evil(self.m, self.key), {"assetMap": {"E:/x": str(self.dest)}}, log=lambda *a: None)
 
+    def test_only_folders_this_nodes_own_config_lists_are_written(self):
+        said = lambda *a: None  # noqa: E731
+        with self.assertRaisesRegex(node_worker.AssetSyncError, "assetFolders"):
+            node_worker.sync_assets(self.coord(), {}, log=said)
+        self.assertFalse(self.dest.exists())
+        # A listed folder is still mirrored when the PC also names one that is not listed.
+        more = self.src.parent / "more"
+        more.mkdir()
+        (more / "a.txt").write_text("a")
+        self.m.set_asset_roots([str(more), str(self.src)])
+        with self.assertRaisesRegex(node_worker.AssetSyncError, "more"):
+            node_worker.sync_assets(self.coord(), self.cfg, log=said)
+        self.assertTrue((self.dest / "set_one" / "Manny.fbx").exists())
+        # assetFolders names a shared folder that this node keeps at the same path.
+        self.assertEqual(node_worker.asset_dest({"assetFolders": [str(self.src)]}, str(self.src)), Path(str(self.src)))
+        self.assertIsNone(node_worker.asset_dest({"assetFolders": [str(self.src)]}, str(self.src.parent)))
+        self.assertIsNone(node_worker.asset_dest({"assetFolders": ["shared"]}, "shared"))
+
     def test_old_coordinator_means_nothing_to_mirror(self):
         class Old(FakeCoord):
             def call(self, path, body, timeout=30):
@@ -133,7 +155,7 @@ class WorkerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.m = Machines(self.tmp.name, "owner/repo")
-        self.root = Path(self.tmp.name) / "meshy_export"
+        self.root = Path(self.tmp.name) / "shared_models"
         (self.root / "r9").mkdir(parents=True)
         (self.root / "r9" / "a.fbx").write_text("x")
         self.m.set_asset_roots([str(self.root)])

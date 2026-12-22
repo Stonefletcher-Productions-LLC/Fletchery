@@ -320,7 +320,7 @@ class Feed(unittest.TestCase):
             answers = dict(first)
             for k, v in tdw.world().items():
                 answers.setdefault(k, v)
-            w = devwatch.DevWatch({"names": {"ALEX-PC": "Gaming PC"}, "pipeline": {"kinds": {"Transit": ["bus"]}}},
+            w = devwatch.DevWatch({"names": {"MAIN-PC": "Gaming PC"}, "pipeline": {"kinds": {"Transit": ["bus"]}}},
                                   github=tdw.FakeGitHub(answers), state_dir=d)
             w.poll()
             s = w.snapshot()
