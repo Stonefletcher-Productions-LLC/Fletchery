@@ -1,6 +1,6 @@
 // Browser checks for Fletchery's page (ui/portal) against made-up data (demo.cjs); never talks to a real Fletchery.
 // Run with Playwright installed: node ui/test-portal.cjs   (FLETCHERY_BROWSER=<chromium> off Windows;
-// FLETCHERY_PORTAL_SHOTS=<folder> also saves screenshots)
+// FLETCHERY_PORTAL_SHOTS=<folder> also saves screenshots; FLETCHERY_SLOW=6 slows the browser six times, to find a check that races)
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -196,6 +196,7 @@ async function checkAlertRows() {
   const errors = [];
   let asked = '', answer = true;   // the last question the page asked, and what to say to the next one
   const watch = page => {
+    if (process.env.FLETCHERY_SLOW) page.context().newCDPSession(page).then(c => c.send('Emulation.setCPUThrottlingRate', {rate: Number(process.env.FLETCHERY_SLOW)})).catch(() => {});   // like a slow CI machine
     const click = page.click.bind(page);   // a tab opens a moment after the click: wait for it, also on a slow machine
     page.click = async (sel, ...more) => { await click(sel, ...more); if (/^#tab-\w+$/.test(sel)) { await page.waitForSelector(sel.replace('#tab-', '#view-') + ':not([hidden])', {state: 'attached'}); await page.waitForTimeout(50); } };
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
@@ -213,7 +214,12 @@ async function checkAlertRows() {
   };
   const fitsOf = page => () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   const shot = async (target, name) => { if (shots) await target.screenshot({path: path.join(shots, name + '.png')}); };
-  const go = (page, hash) => page.evaluate(h => { location.hash = h; }, hash).then(() => page.waitForTimeout(80));
+  // Until the page has drawn what the address says, however slow the machine is.
+  const go = (page, hash) => page.evaluate(h => new Promise(done => {
+    if (location.hash === h) return done();
+    addEventListener('hashchange', () => requestAnimationFrame(() => setTimeout(done, 0)), {once: true});
+    location.hash = h;
+  }), hash).then(() => page.waitForTimeout(80));
   const openJob = async (page, title) => { await page.locator('.j', {has: page.locator('b', {hasText: title})}).first().click(); await page.waitForFunction(t => document.getElementById('jobTitle')?.textContent.includes(t), title); };
   // How often the page shows that the PC does not answer (a screen reader also hears it, once).
   const offlineNotes = page => page.$$eval('body *', l => l.filter(n => n.checkVisibility() && !n.closest('.sr-only') && [...n.childNodes].some(k => k.nodeType === 3 && /Can’t reach the PC|Fletchery is not answering/.test(k.data))).length);
@@ -329,7 +335,7 @@ async function checkAlertRows() {
     assert.match(await page.textContent('#b-work'), /^6/, 'the badge counts what the list shows');
     assert.match(await rowText(page, 'main is failing'), /Failed: main is failing Harbor · Branch · failed/);
     assert.match(await rowText(page, 'Tide tables'), /Slow: Tide tables Harbor #12 · slow · .*Claude · snoozed until/, 'a snoozed alert is back among the running work, and says so');
-    assert.match(await rowText(page, 'Photo import'), /1st in line for Build box · 12m · /);
+    assert.match(await rowText(page, 'Photo import'), /1st in line for Build box · 1[23]m · /);
     // What fails only because main fails is under main's row, behind a count.
     const fold = page.locator('.fold');
     assert.deepEqual([await fold.innerText(), await fold.getAttribute('aria-expanded'), await page.locator('.j:has-text("Dock list")').count()], ['2 pull requests fail with it', 'false', 0]);
@@ -402,7 +408,7 @@ async function checkAlertRows() {
     m0.activities[0].pipeline.meshes = {label: 'Boat import', done: 47, total: 70, at: ago(0)};
     await again();
     assert.match(await text(page, '#job'), /47 of 70 meshes/);
-    m0.activities[0] = {...saved0.activities[0], progress: {phase: {label: 'Importing maps', since: ago(1)}, last_output: uploadOutput}};
+    m0.activities[0] = {...saved0.activities[0], progress: {phase: {label: 'Importing maps', since: ago(1)}, last_output: {...uploadOutput, at: ago(0)}}};
     await again();
     assert.match(await text(page, '#job'), /2,160 of 11,391 files uploaded[\s\S]*Importing maps/);
     m0.activities[0].progress.last_output = {...uploadOutput, at: ago(3)};
@@ -432,7 +438,7 @@ async function checkAlertRows() {
     await again();
     await page.click('#tab-machines');
     const lanes = await text(page, '#machineBody');
-    assert.match(lanes, /that is the Fletchery queue[\s\S]*Desk PC[\s\S]*Tide tables\s*Harbor · holds the Fletchery queue[\s\S]*Build box[\s\S]*Under 50 GB free[\s\S]*holds the Fletchery queue[\s\S]*Next:[\s\S]*Photo import\s*Orchard · starts in about 25 min · waiting 12m/);
+    assert.match(lanes, /that is the Fletchery queue[\s\S]*Desk PC[\s\S]*Tide tables\s*Harbor · holds the Fletchery queue[\s\S]*Build box[\s\S]*Under 50 GB free[\s\S]*holds the Fletchery queue[\s\S]*Next:[\s\S]*Photo import\s*Orchard · starts in about 25 min · waiting 1[23]m/);
     assert.match(lanes, /E: 31 of 250 GB free \(full in about 2 h 30 min\)[\s\S]*C: 88 of 230 GB free/);
     assert.match(lanes, /Kinds of runner[\s\S]*windows-build[\s\S]*2 of 2[\s\S]*7 min; 9 in 10 start within 55 min[\s\S]*71%[\s\S]*windows-light[\s\S]*none online/);
     assert.ok(await fits(), 'Machines fits the phone');
@@ -506,7 +512,7 @@ async function checkAlertRows() {
     assert.deepEqual(await buttons('#jobs'), ['Run again'], 'only jobs that are not builds have their own list');
     assert.ok(await fits(), 'Builds fits the phone');
     await page.click('#buildsOpen a:has-text("Build 0.4.6")');
-    await page.waitForFunction(() => document.getElementById('jobTitle').textContent === 'Build 0.4.6');
+    await page.waitForFunction(() => document.getElementById('jobTitle')?.textContent === 'Build 0.4.6');
     assert.match(await text(page, '#job'), /Build the app[\s\S]*13m[\s\S]*Package 0\.4\.6[\s\S]*Full tests first/);
     await page.click('#job button:has-text("Open log")');
     await page.waitForSelector('#job pre.log-text');
@@ -681,6 +687,7 @@ async function checkAlertRows() {
 
     // ==== a backend with the Work list and the job view ====
     newer = true;
+    work = demo.work();   // dated now, not when this run began: the rows say how long ago
     live = {...demo.live(true), building: real.building};
     const now = await browser.newContext({viewport: phone.viewport, isMobile: true, hasTouch: true, serviceWorkers: 'block'});
     const v2 = await now.newPage();
@@ -777,7 +784,7 @@ async function checkAlertRows() {
     await pre.waitFor();
     assert.match(await text(v2, '.log-note'), /last 120 lines · from the PC · last line \d+ s ago/);
     assert.ok(await pre.evaluate(n => n.scrollHeight - n.scrollTop - n.clientHeight < 24), 'a log opens at its end');
-    await pre.evaluate(n => { n.focus(); n.scrollTop = 200; });
+    await pre.evaluate(n => new Promise(done => { n.focus(); n.addEventListener('scroll', () => setTimeout(done, 0), {once: true}); n.scrollTop = 200; }));
     logOver = long(50);
     await v2.waitForSelector(newLines, {timeout: 8000});
     assert.deepEqual(await pre.evaluate(n => [n.scrollTop, n.textContent.startsWith('line 0 '), document.activeElement === n]), [200, true, true], 'the lines being read stay put');
@@ -833,7 +840,7 @@ async function checkAlertRows() {
     await v2.waitForTimeout(60);
     const from = await v2.evaluate(() => scrollY);
     await v2.locator('.j', {hasText: 'Boat pictures'}).evaluate(a => a.click());
-    await v2.waitForFunction(() => document.getElementById('jobTitle').textContent.startsWith('Boat'));
+    await v2.waitForFunction(() => document.getElementById('jobTitle')?.textContent.startsWith('Boat'));
     assert.deepEqual(await v2.evaluate(() => [scrollY, document.activeElement.id, document.getElementById('listPane').checkVisibility()]), [0, 'jobTitle', false], 'on the phone a job is a page of its own');
     await v2.goBack();
     await v2.waitForTimeout(80);
@@ -881,7 +888,7 @@ async function checkAlertRows() {
 
     // A link to a pull request that is folded away opens it, and the list shows where it is.
     await go(win, '#job/' + demo.id('pr', 'example/harbor#20'));
-    await win.waitForFunction(() => document.getElementById('jobTitle').textContent === 'Dock list');
+    await win.waitForFunction(() => document.getElementById('jobTitle')?.textContent === 'Dock list');
     assert.deepEqual([await win.$$eval('.held .j b', l => l.map(b => b.lastChild.data)), await win.getAttribute('.fold', 'aria-expanded')], [['Dock list'], 'false']);
     await win.focus('.fold');
     await win.keyboard.press('Enter');
@@ -900,7 +907,7 @@ async function checkAlertRows() {
     await win.locator('.j').first().focus();
     for (let i = 0; i < 20 && !/Harbor day film/.test(await focused()); i++) await win.keyboard.press('ArrowDown');
     await win.keyboard.press('Enter');
-    await win.waitForFunction(() => document.getElementById('jobTitle').textContent.startsWith('Harbor day film'));
+    await win.waitForFunction(() => document.getElementById('jobTitle')?.textContent.startsWith('Harbor day film'));
     assert.match(await focused(), /Harbor day film/, 'the list keeps the focus');
     await win.keyboard.press('End');
     assert.equal(await focused(), await win.locator('.j').last().textContent());
