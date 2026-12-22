@@ -179,8 +179,8 @@ GENERIC_NOTE = re.compile(r"^(process completed with exit code|the job (was|has)
 
 
 # A check that ends with its own summary ("Gate failed: <command>", "Gate(s) failed: ...") names what failed there;
-# any other error lines it printed on the way are a passing self-test's deliberate failures (LifeShare's
-# TestPushWithLfs.ps1 prints fake "LFS upload failed" errors) or detail, and only confuse the base banner (2026-11-20).
+# any other error lines it printed on the way are a passing self-test's deliberate failures (one
+# that prints fake "LFS upload failed" errors, say) or detail, and only confuse the base banner.
 SUMMARY_NOTE = re.compile(r"^gate(\(s\)|s)? failed\b", re.I)
 # The interpreter in front of a gate's command says nothing: "Gate failed: "C:\Python315\python.exe" Tools/X.py" -> "Gate failed: Tools/X.py"
 _INTERPRETER = re.compile(r'(?i)("[^"]*[\\/](?:python[0-9.]*|pwsh|powershell|node)(?:\.exe)?"|(?:[A-Z]:)?[^\s"]*[\\/](?:python[0-9.]*|pwsh|powershell|node)\.exe)\s+')

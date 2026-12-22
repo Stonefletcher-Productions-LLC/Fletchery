@@ -39,8 +39,8 @@ def group(cause, runner, prs, tests=("No result: the machine stayed busy",), rep
 
 def snap(problems, blockers=(), machines=None, partial=False):
     return {"pr_count_status": {"partial": partial}, "fresh": {"error": ""}, "problems": list(problems), "blockers": list(blockers),
-            "runners": [{"name": "MY-PC-unreal-pr", "machine": "Gaming PC"}, {"name": "NODE-unreal-pr", "machine": "NODE"}],
-            "machines": machines or [{"name": "Gaming PC", "host": "MY-PC", "key": "GAMING-PC", "online": True},
+            "runners": [{"name": "MY-PC-unreal-pr", "machine": "Desk PC"}, {"name": "NODE-unreal-pr", "machine": "NODE"}],
+            "machines": machines or [{"name": "Desk PC", "host": "MY-PC", "key": "DESK-PC", "online": True},
                                      {"name": "NODE", "host": "NODE", "key": "NODE", "online": True}]}
 
 
@@ -49,7 +49,16 @@ class RecheckTest(unittest.TestCase):
         self.gh = gh or FakeGitHub()
         self.lines = []
         self.at = [1_800_000_000.0]
+        k.setdefault("enabled", True)
         return recheck.Recheck(self.gh, self.lines.append, snapshot=lambda: state["snap"], clock=lambda: self.at[0], **k)
+
+    def test_it_is_off_unless_asked_for(self):
+        class Never:
+            def api(self, *a, **k):
+                raise AssertionError("asked GitHub while off")
+        x = recheck.Recheck(Never(), print, snapshot=lambda: {})
+        x.tick()
+        self.assertFalse(x.enabled)
 
     def test_reruns_machine_failures_only_and_once_per_job(self):
         state = {"snap": snap([group("machine", "NODE-unreal-pr", [(11, 101), (12, 102)]),
@@ -63,12 +72,12 @@ class RecheckTest(unittest.TestCase):
         self.assertIn("re-run: #11", self.lines[0])
 
     def test_leaves_checks_alone_while_their_machine_is_in_trouble(self):
-        dead = {"key": "deadhold:MY-PC:2026-11-20T17:32:29Z", "title": "Gaming PC: a run holds the machine but its process is gone"}
+        dead = {"key": "deadhold:MY-PC:2026-11-20T17:32:29Z", "title": "Desk PC: a run holds the machine but its process is gone"}
         state = {"snap": snap([group("machine", "MY-PC-unreal-pr", [(11, 101)], tests=("Cleanup failed",)),
                                group("machine", "NODE-unreal-pr", [(12, 102)])], blockers=[dead])}
         r = self.make(state)
         self.assertEqual([d["pr"] for d in r.round()], [12])
-        self.assertRegex(r.view()["waiting"][0]["why"], "Gaming PC is in trouble")
+        self.assertRegex(r.view()["waiting"][0]["why"], "Desk PC is in trouble")
         state["snap"] = snap([group("machine", "MY-PC-unreal-pr", [(11, 101)])])     # the hold cleared
         self.assertEqual([d["pr"] for d in r.round()], [11])
 
@@ -108,7 +117,7 @@ class RecheckTest(unittest.TestCase):
         self.assertEqual([d["pr"] for d in r.round()], [15])
 
     def test_restarting_or_silent_machine_gets_no_reruns(self):
-        machines = [{"name": "Gaming PC", "host": "MY-PC", "key": "GAMING-PC", "online": True, "restart": {"state": "sent"}},
+        machines = [{"name": "Desk PC", "host": "MY-PC", "key": "DESK-PC", "online": True, "restart": {"state": "sent"}},
                     {"name": "NODE", "host": "NODE", "key": "NODE", "online": False}]
         state = {"snap": snap([group("machine", "MY-PC-unreal-pr", [(11, 101)]), group("machine", "NODE-unreal-pr", [(12, 102)])], machines=machines)}
         self.assertEqual(self.make(state).round(), [])

@@ -1,0 +1,914 @@
+{
+ "about": "Made-up answers of GET /api/v2/state (work, routing), /api/v2/job/<id> (jobs) and its log, for the page's tests and test_work.py.",
+ "work": {
+  "v": 1,
+  "jobs": [
+   {
+    "id": "local-1df833298bb75c10",
+    "group": "attention",
+    "state": "stuck",
+    "title": "Simulate a week of tides",
+    "project": "Harbor",
+    "repo": null,
+    "pr": null,
+    "branch": null,
+    "base": null,
+    "step": "Simulate",
+    "since": "2026-11-16T18:25:00Z",
+    "url": null,
+    "agents": [],
+    "snoozed": null,
+    "kind": "local",
+    "machine": "Slipway",
+    "last": "2026-11-16T20:00:00Z",
+    "waitingFor": null,
+    "health": "stuck",
+    "note": "Stuck: silent and idle",
+    "workKind": "simulation",
+    "version": null,
+    "stale": 0
+   },
+   {
+    "id": "pr-ea5fc59e6877b635",
+    "group": "attention",
+    "state": "failed",
+    "title": "Lighthouse lamp turns",
+    "project": "Harbor",
+    "repo": "Tidewater-Games/Harbor",
+    "pr": 14,
+    "branch": "codex/lamp",
+    "base": "main",
+    "step": "Compile and test",
+    "since": "2026-11-16T19:38:00Z",
+    "url": "https://github.com/Tidewater-Games/Harbor/pull/14",
+    "agents": [
+     {
+      "name": "Codex",
+      "state": "idle",
+      "since": null,
+      "note": null
+     }
+    ],
+    "snoozed": null,
+    "kind": "pr",
+    "machine": null,
+    "last": "2026-11-16T19:30:00Z",
+    "waitingFor": null,
+    "health": null,
+    "note": null,
+    "workKind": null,
+    "version": null,
+    "stale": 0
+   },
+   {
+    "id": "pr-62a0b0fa15aed2d8",
+    "group": "running",
+    "state": "running",
+    "title": "Boats leave the harbor",
+    "project": "Harbor",
+    "repo": "Tidewater-Games/Harbor",
+    "pr": 12,
+    "branch": "claude/boats",
+    "base": "main",
+    "step": "Run tests",
+    "since": "2026-11-16T19:00:00Z",
+    "url": "https://github.com/Tidewater-Games/Harbor/pull/12",
+    "agents": [
+     {
+      "name": "Claude",
+      "state": "working",
+      "since": "2026-11-16T17:00:00Z",
+      "note": "waiting for the check"
+     }
+    ],
+    "snoozed": null,
+    "kind": "pr",
+    "machine": "Slipway",
+    "last": "2026-11-16T19:59:00Z",
+    "waitingFor": null,
+    "health": "running",
+    "note": null,
+    "workKind": null,
+    "version": null,
+    "stale": 0
+   },
+   {
+    "id": "local-3035a2c185391138",
+    "group": "running",
+    "state": "running",
+    "title": "Publish the test place",
+    "project": "Lantern",
+    "repo": null,
+    "pr": null,
+    "branch": null,
+    "base": null,
+    "step": null,
+    "since": "2026-11-16T19:57:00Z",
+    "url": null,
+    "agents": [],
+    "snoozed": null,
+    "kind": "local",
+    "machine": "Slipway",
+    "last": "2026-11-16T20:00:00Z",
+    "waitingFor": null,
+    "health": null,
+    "note": null,
+    "workKind": "upload",
+    "version": "1.7",
+    "stale": null,
+    "detail": "summary"
+   },
+   {
+    "id": "pr-ef32dd994fea9375",
+    "group": "waiting",
+    "state": "waiting",
+    "title": "Calmer water",
+    "project": "Harbor",
+    "repo": "Tidewater-Games/Harbor",
+    "pr": 9,
+    "branch": "claude/water",
+    "base": "main",
+    "step": "Merge",
+    "since": "2026-11-16T19:38:00Z",
+    "url": "https://github.com/Tidewater-Games/Harbor/pull/9",
+    "agents": [
+     {
+      "name": "Claude",
+      "state": "idle",
+      "since": null,
+      "note": null
+     }
+    ],
+    "snoozed": null,
+    "kind": "pr",
+    "machine": null,
+    "last": "2026-11-16T19:30:00Z",
+    "waitingFor": "someone to merge it",
+    "health": "waiting",
+    "note": null,
+    "workKind": null,
+    "version": null,
+    "stale": 0
+   },
+   {
+    "id": "local-e7f2c9d68a0030a3",
+    "group": "waiting",
+    "state": "waiting",
+    "title": "Film the harbor at dusk",
+    "project": "Harbor",
+    "repo": null,
+    "pr": null,
+    "branch": null,
+    "base": null,
+    "step": "a game to close",
+    "since": "2026-11-16T19:42:00Z",
+    "url": null,
+    "agents": [],
+    "snoozed": null,
+    "kind": "local",
+    "machine": "Slipway",
+    "last": "2026-11-16T20:00:00Z",
+    "waitingFor": "a game to close",
+    "health": "waiting",
+    "note": null,
+    "workKind": "film",
+    "version": null,
+    "stale": 0
+   },
+   {
+    "id": "pr-9281d85fadb2252c",
+    "group": "waiting",
+    "state": "waiting",
+    "title": "Gulls follow the boats",
+    "project": "Harbor",
+    "repo": "Tidewater-Games/Harbor",
+    "pr": 15,
+    "branch": "claude/gulls",
+    "base": "main",
+    "step": "Compile and test",
+    "since": "2026-11-16T19:51:00Z",
+    "url": "https://github.com/Tidewater-Games/Harbor/pull/15",
+    "agents": [
+     {
+      "name": "Claude",
+      "state": "idle",
+      "since": null,
+      "note": null
+     }
+    ],
+    "snoozed": null,
+    "kind": "pr",
+    "machine": null,
+    "last": "2026-11-16T19:30:00Z",
+    "waitingFor": "a free runner (unreal)",
+    "health": "waiting",
+    "note": null,
+    "workKind": null,
+    "version": null,
+    "stale": 0
+   },
+   {
+    "id": "agent-67969dda0e801f93",
+    "group": "coding",
+    "state": "coding",
+    "title": "Fog rolls in at night",
+    "project": "Harbor",
+    "repo": "Tidewater-Games/Harbor",
+    "pr": null,
+    "branch": "claude/fog",
+    "base": null,
+    "step": "writing the fog shader",
+    "since": "2026-11-16T19:16:00Z",
+    "url": "https://github.com/Tidewater-Games/Harbor/tree/claude/fog",
+    "agents": [
+     {
+      "name": "Claude",
+      "state": "working",
+      "since": "2026-11-16T19:16:00Z",
+      "note": "writing the fog shader"
+     }
+    ],
+    "snoozed": null,
+    "kind": "agent",
+    "machine": "Slipway",
+    "last": "2026-11-16T19:59:00Z",
+    "waitingFor": null,
+    "health": null,
+    "note": null,
+    "workKind": null,
+    "version": null,
+    "stale": 0
+   },
+   {
+    "id": "pr-b6753ee7a8ccf99a",
+    "group": "done",
+    "state": "done",
+    "title": "Harbor bell rings on the hour",
+    "project": "Harbor",
+    "repo": "Tidewater-Games/Harbor",
+    "pr": 8,
+    "branch": "claude/bell",
+    "base": "main",
+    "step": "Merged",
+    "since": "2026-11-16T17:40:00Z",
+    "url": "https://github.com/Tidewater-Games/Harbor/pull/8",
+    "agents": [
+     {
+      "name": "Claude",
+      "state": "idle",
+      "since": null,
+      "note": null
+     }
+    ],
+    "snoozed": null,
+    "kind": "pr",
+    "machine": null,
+    "last": null,
+    "waitingFor": null,
+    "health": null,
+    "note": null,
+    "workKind": null,
+    "version": null,
+    "stale": 0
+   }
+  ],
+  "partial": []
+ },
+ "jobs": {
+  "local-1df833298bb75c10": {
+   "id": "local-1df833298bb75c10",
+   "group": "attention",
+   "state": "stuck",
+   "project": "Harbor",
+   "pr": null,
+   "branch": null,
+   "base": null,
+   "step": "Simulate",
+   "since": "2026-11-16T18:25:00Z",
+   "url": null,
+   "agents": [],
+   "snoozed": null,
+   "kind": "local",
+   "machine": "Slipway",
+   "last": "2026-11-16T20:00:00Z",
+   "waitingFor": null,
+   "health": "stuck",
+   "note": "Stuck: silent and idle",
+   "workKind": "simulation",
+   "version": null,
+   "stale": 0,
+   "verdict": {
+    "state": "stuck",
+    "head": "Stuck: silent and idle",
+    "why": "No new log line for 40 min; up to 15 min is normal here, and it uses 0 of a core.",
+    "rule": "silent-and-idle"
+   },
+   "evidence": {
+    "lastLogAt": "2026-11-16T19:20:00Z",
+    "logSource": "local",
+    "cpuCores": 0.0,
+    "machineCpu": 34,
+    "busyWith": [],
+    "processAlive": true,
+    "waitingFor": null,
+    "progress": {
+     "done": 61,
+     "total": 168,
+     "unit": "hours"
+    },
+    "etaSeconds": null,
+    "unknown": []
+   },
+   "steps": [
+    {
+     "id": "load",
+     "name": "Load the map",
+     "state": "done",
+     "parent": null,
+     "started": "2026-11-16T18:25:00Z",
+     "seconds": 180,
+     "usualSeconds": null,
+     "samples": 0,
+     "hasLog": false
+    },
+    {
+     "id": "run",
+     "name": "Simulate",
+     "state": "stuck",
+     "parent": null,
+     "started": "2026-11-16T18:28:00Z",
+     "seconds": 5520,
+     "usualSeconds": null,
+     "samples": 0,
+     "hasLog": true
+    },
+    {
+     "id": "report",
+     "name": "Write the report",
+     "state": "todo",
+     "parent": null,
+     "started": null,
+     "seconds": null,
+     "usualSeconds": null,
+     "samples": 0,
+     "hasLog": false
+    }
+   ],
+   "runs": [],
+   "typicalSeconds": null,
+   "facts": {
+    "runner": null,
+    "machine": "Slipway",
+    "why": null,
+    "labels": null,
+    "queuedSeconds": null,
+    "commit": null,
+    "attempt": null,
+    "queue": null,
+    "memoryGb": null,
+    "blockers": [],
+    "kind": "simulation",
+    "lane": null,
+    "requestedBy": null,
+    "version": null,
+    "exitCode": null,
+    "result": null,
+    "artifacts": []
+   },
+   "failures": [],
+   "actions": [],
+   "partial": [],
+   "title": "Simulate a week of tides",
+   "repo": null
+  },
+  "pr-ea5fc59e6877b635": {
+   "id": "pr-ea5fc59e6877b635",
+   "group": "attention",
+   "state": "failed",
+   "project": "Harbor",
+   "pr": 14,
+   "branch": "codex/lamp",
+   "base": "main",
+   "step": "Compile and test",
+   "since": "2026-11-16T19:38:00Z",
+   "url": "https://github.com/Tidewater-Games/Harbor/pull/14",
+   "agents": [
+    {
+     "name": "Codex",
+     "state": "idle",
+     "since": null,
+     "note": null
+    }
+   ],
+   "snoozed": null,
+   "kind": "pr",
+   "machine": null,
+   "last": "2026-11-16T19:30:00Z",
+   "waitingFor": null,
+   "health": null,
+   "note": null,
+   "workKind": null,
+   "version": null,
+   "stale": 0,
+   "verdict": {
+    "state": "failed",
+    "head": "Failed in Compile and test",
+    "why": "Failed: Compile and test.",
+    "rule": "result"
+   },
+   "evidence": {
+    "lastLogAt": null,
+    "logSource": null,
+    "cpuCores": null,
+    "machineCpu": null,
+    "busyWith": [],
+    "processAlive": null,
+    "waitingFor": null,
+    "progress": null,
+    "etaSeconds": null,
+    "unknown": []
+   },
+   "steps": [
+    {
+     "id": "j80-s1",
+     "name": "Checkout",
+     "state": "done",
+     "parent": null,
+     "started": "2026-11-16T19:00:00Z",
+     "seconds": 60,
+     "usualSeconds": 68,
+     "samples": 12,
+     "hasLog": true
+    },
+    {
+     "id": "j80-s2",
+     "name": "Build",
+     "state": "done",
+     "parent": null,
+     "started": "2026-11-16T19:01:00Z",
+     "seconds": 1680,
+     "usualSeconds": 3933,
+     "samples": 12,
+     "hasLog": true
+    },
+    {
+     "id": "j80-s3",
+     "name": "Run tests",
+     "state": "failed",
+     "parent": null,
+     "started": "2026-11-16T19:29:00Z",
+     "seconds": 540,
+     "usualSeconds": null,
+     "samples": 0,
+     "hasLog": true
+    },
+    {
+     "id": "j80-s4",
+     "name": "Upload",
+     "state": "skipped",
+     "parent": null,
+     "started": null,
+     "seconds": null,
+     "usualSeconds": null,
+     "samples": 0,
+     "hasLog": false
+    }
+   ],
+   "runs": [
+    {
+     "seconds": 4559,
+     "result": "success",
+     "at": "2026-11-04T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/501"
+    },
+    {
+     "seconds": 4411,
+     "result": "success",
+     "at": "2026-11-05T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/502"
+    },
+    {
+     "seconds": 4670,
+     "result": "success",
+     "at": "2026-11-06T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/503"
+    },
+    {
+     "seconds": 4522,
+     "result": "failure",
+     "at": "2026-11-07T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/504"
+    },
+    {
+     "seconds": 4374,
+     "result": "success",
+     "at": "2026-11-08T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/505"
+    },
+    {
+     "seconds": 4633,
+     "result": "success",
+     "at": "2026-11-09T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/506"
+    },
+    {
+     "seconds": 4485,
+     "result": "success",
+     "at": "2026-11-10T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/507"
+    },
+    {
+     "seconds": 4337,
+     "result": "success",
+     "at": "2026-11-11T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/508"
+    },
+    {
+     "seconds": 4596,
+     "result": "success",
+     "at": "2026-11-12T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/509"
+    },
+    {
+     "seconds": 4448,
+     "result": "success",
+     "at": "2026-11-13T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/510"
+    },
+    {
+     "seconds": 4300,
+     "result": "success",
+     "at": "2026-11-14T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/511"
+    },
+    {
+     "seconds": 2280,
+     "result": "failure",
+     "at": "2026-11-16T19:38:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/8"
+    }
+   ],
+   "typicalSeconds": 4466,
+   "facts": {
+    "runner": "TIDE-01-build",
+    "machine": "Slipway",
+    "why": "The only machine with these labels",
+    "labels": [
+     "self-hosted",
+     "unreal"
+    ],
+    "queuedSeconds": 120,
+    "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "attempt": 1,
+    "queue": null,
+    "memoryGb": null,
+    "blockers": [],
+    "kind": null,
+    "lane": null,
+    "requestedBy": null,
+    "version": null,
+    "exitCode": null,
+    "result": null,
+    "artifacts": []
+   },
+   "failures": [
+    {
+     "name": "Lamp turns once every ten seconds",
+     "message": "expected 10.0, got 12.5"
+    }
+   ],
+   "actions": [
+    {
+     "id": "rerun-8",
+     "label": "Re-run failed",
+     "primary": true,
+     "confirm": null,
+     "enabled": true,
+     "whyNot": null,
+     "url": null,
+     "call": {
+      "path": "/api/actions/rerun",
+      "data": {
+       "repo": "Tidewater-Games/Harbor",
+       "id": 8,
+       "failed": true
+      }
+     }
+    },
+    {
+     "id": "open",
+     "label": "Open on GitHub",
+     "primary": false,
+     "confirm": null,
+     "enabled": true,
+     "whyNot": null,
+     "url": "https://github.com/Tidewater-Games/Harbor/pull/14",
+     "call": null
+    }
+   ],
+   "partial": [],
+   "title": "Lighthouse lamp turns",
+   "repo": "Tidewater-Games/Harbor"
+  },
+  "pr-62a0b0fa15aed2d8": {
+   "id": "pr-62a0b0fa15aed2d8",
+   "group": "running",
+   "state": "running",
+   "project": "Harbor",
+   "pr": 12,
+   "branch": "claude/boats",
+   "base": "main",
+   "step": "Run tests",
+   "since": "2026-11-16T19:00:00Z",
+   "url": "https://github.com/Tidewater-Games/Harbor/pull/12",
+   "agents": [
+    {
+     "name": "Claude",
+     "state": "working",
+     "since": "2026-11-16T17:00:00Z",
+     "note": "waiting for the check"
+    }
+   ],
+   "snoozed": null,
+   "kind": "pr",
+   "machine": "Slipway",
+   "last": "2026-11-16T19:59:00Z",
+   "waitingFor": null,
+   "health": "running",
+   "note": null,
+   "workKind": null,
+   "version": null,
+   "stale": 0,
+   "verdict": {
+    "state": "running",
+    "head": "Running normally",
+    "why": "Last sign of life 60 s ago. 59 min so far, usually 66 min.",
+    "rule": "normal"
+   },
+   "evidence": {
+    "lastLogAt": "2026-11-16T19:59:00Z",
+    "logSource": "machine",
+    "cpuCores": 7.5,
+    "machineCpu": 34,
+    "busyWith": [],
+    "processAlive": true,
+    "waitingFor": null,
+    "progress": {
+     "done": 212,
+     "total": 340,
+     "unit": "tests"
+    },
+    "etaSeconds": 866,
+    "unknown": []
+   },
+   "steps": [
+    {
+     "id": "j70-s1",
+     "name": "Checkout",
+     "state": "done",
+     "parent": null,
+     "started": "2026-11-16T19:00:00Z",
+     "seconds": 60,
+     "usualSeconds": 68,
+     "samples": 12,
+     "hasLog": false
+    },
+    {
+     "id": "j70-s2",
+     "name": "Build",
+     "state": "running",
+     "parent": null,
+     "started": "2026-11-16T19:01:00Z",
+     "seconds": 3540,
+     "usualSeconds": 3933,
+     "samples": 12,
+     "hasLog": false
+    },
+    {
+     "id": "j70-s2-g0",
+     "name": "Compile",
+     "state": "done",
+     "parent": "j70-s2",
+     "started": "2026-11-16T19:02:00Z",
+     "seconds": 1320,
+     "usualSeconds": 1293,
+     "samples": 12,
+     "hasLog": false
+    },
+    {
+     "id": "j70-s2-g1",
+     "name": "Import art",
+     "state": "done",
+     "parent": "j70-s2",
+     "started": "2026-11-16T19:24:00Z",
+     "seconds": 960,
+     "usualSeconds": 913,
+     "samples": 12,
+     "hasLog": false
+    },
+    {
+     "id": "j70-s2-g2",
+     "name": "Run tests",
+     "state": "running",
+     "parent": "j70-s2",
+     "started": "2026-11-16T19:40:00Z",
+     "seconds": 1200,
+     "usualSeconds": 1733,
+     "samples": 12,
+     "hasLog": false
+    },
+    {
+     "id": "j70-s3",
+     "name": "Upload",
+     "state": "todo",
+     "parent": null,
+     "started": null,
+     "seconds": null,
+     "usualSeconds": null,
+     "samples": 0,
+     "hasLog": false
+    }
+   ],
+   "runs": [
+    {
+     "seconds": 4559,
+     "result": "success",
+     "at": "2026-11-04T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/501"
+    },
+    {
+     "seconds": 4411,
+     "result": "success",
+     "at": "2026-11-05T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/502"
+    },
+    {
+     "seconds": 4670,
+     "result": "success",
+     "at": "2026-11-06T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/503"
+    },
+    {
+     "seconds": 4522,
+     "result": "failure",
+     "at": "2026-11-07T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/504"
+    },
+    {
+     "seconds": 4374,
+     "result": "success",
+     "at": "2026-11-08T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/505"
+    },
+    {
+     "seconds": 4633,
+     "result": "success",
+     "at": "2026-11-09T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/506"
+    },
+    {
+     "seconds": 4485,
+     "result": "success",
+     "at": "2026-11-10T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/507"
+    },
+    {
+     "seconds": 4337,
+     "result": "success",
+     "at": "2026-11-11T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/508"
+    },
+    {
+     "seconds": 4596,
+     "result": "success",
+     "at": "2026-11-12T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/509"
+    },
+    {
+     "seconds": 4448,
+     "result": "success",
+     "at": "2026-11-13T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/510"
+    },
+    {
+     "seconds": 4300,
+     "result": "success",
+     "at": "2026-11-14T20:00:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/511"
+    },
+    {
+     "seconds": 2280,
+     "result": "failure",
+     "at": "2026-11-16T19:38:00Z",
+     "url": "https://github.com/Tidewater-Games/Harbor/actions/runs/8"
+    }
+   ],
+   "typicalSeconds": 4466,
+   "facts": {
+    "runner": "TIDE-01-build",
+    "machine": "Slipway",
+    "why": "The only machine with these labels",
+    "labels": [
+     "self-hosted",
+     "unreal"
+    ],
+    "queuedSeconds": 120,
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "attempt": 1,
+    "queue": null,
+    "memoryGb": 11.2,
+    "blockers": [],
+    "kind": null,
+    "lane": null,
+    "requestedBy": null,
+    "version": null,
+    "exitCode": null,
+    "result": null,
+    "artifacts": []
+   },
+   "failures": [],
+   "actions": [
+    {
+     "id": "open",
+     "label": "Open on GitHub",
+     "primary": true,
+     "confirm": null,
+     "enabled": true,
+     "whyNot": null,
+     "url": "https://github.com/Tidewater-Games/Harbor/pull/12",
+     "call": null
+    },
+    {
+     "id": "cancel-7",
+     "label": "Cancel run",
+     "primary": false,
+     "confirm": "Cancel PR check? What it has done so far is lost.",
+     "enabled": true,
+     "whyNot": null,
+     "url": null,
+     "call": {
+      "path": "/api/actions/cancel",
+      "data": {
+       "repo": "Tidewater-Games/Harbor",
+       "id": 7
+      }
+     }
+    }
+   ],
+   "partial": [],
+   "title": "Boats leave the harbor",
+   "repo": "Tidewater-Games/Harbor"
+  }
+ },
+ "routing": [
+  {
+   "project": "Harbor",
+   "job": "Compile and test",
+   "order": [
+    "Slipway"
+   ],
+   "ordered": false,
+   "repo": "Tidewater-Games/Harbor",
+   "labels": [
+    "self-hosted",
+    "unreal"
+   ],
+   "last": {
+    "machine": "Slipway",
+    "why": "The only machine with these labels: unreal",
+    "at": "2026-11-16T19:00:00Z"
+   },
+   "editable": false
+  },
+  {
+   "project": "Harbor",
+   "job": "Docs",
+   "order": [
+    "GitHub"
+   ],
+   "ordered": false,
+   "repo": "Tidewater-Games/Harbor",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "last": {
+    "machine": "GitHub",
+    "why": "GitHub's own machines run this job",
+    "at": "2026-11-16T18:00:00Z"
+   },
+   "editable": false
+  }
+ ],
+ "log": {
+  "lines": [
+   "hour 59 done",
+   "hour 60 done",
+   "hour 61 done"
+  ],
+  "at": "2026-11-16T19:20:00Z",
+  "truncated": false,
+  "source": "local",
+  "step": "run",
+  "whyNot": null
+ }
+}

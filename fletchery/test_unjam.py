@@ -62,8 +62,17 @@ class UnjamTest(unittest.TestCase):
             self.restarts.append((name, reason))
             return f"{name} restarts in under a minute."
         k.setdefault("restart", restart)
+        k.setdefault("enabled", True)
         return unjam.Unjam(self.gh, self.lines.append, repos=lambda: ["Other/Repo", REPO], clock=lambda: self.at[0],
                            snapshot=lambda: {"fresh": {"github": iso(self.at[0] - 20), "error": ""}, **state["snap"]}, **k)
+
+    def test_it_is_off_unless_asked_for(self):
+        class Never:
+            def api(self, *a, **k):
+                raise AssertionError("asked GitHub while off")
+        x = unjam.Unjam(Never(), print, repos=lambda: [REPO], snapshot=lambda: {}, restart=lambda n, r: self.fail("restarted"))
+        x.tick()
+        self.assertFalse(x.enabled)
 
     def test_a_running_check_or_one_that_just_finished_is_left_alone(self):
         state = {"snap": {"machines": [machine("NODE", HELD)]}}
@@ -75,8 +84,8 @@ class UnjamTest(unittest.TestCase):
 
     def test_a_machine_that_signs_in_is_restarted_on_the_second_sighting_and_only_once(self):
         # The editor the check left behind is what a restart clears, and another machine's work is not this one's.
-        state = {"snap": {"machines": [machine("NODE", HELD, procs={"unreal": 1, "claude": 2}), machine("Gaming PC", "Tools\\BuildTown.ps1")],
-                          "runners": [{"name": "Gaming PC-unreal-pr", "busy": True, "job": {"id": 9}},
+        state = {"snap": {"machines": [machine("NODE", HELD, procs={"unreal": 1, "claude": 2}), machine("Desk PC", "Tools\\BuildTown.ps1")],
+                          "runners": [{"name": "Desk PC-unreal-pr", "busy": True, "job": {"id": 9}},
                                       {"name": "NODE-unreal-pr", "busy": False, "job": None}]}}
         u = self.make(state, {"77": ("completed", 0)})
         first = u.round()
@@ -117,7 +126,7 @@ class UnjamTest(unittest.TestCase):
         self.assertLessEqual(len(detail), 300)                   # Live cuts a longer one short
         self.assertEqual(sum("only the reservation is left" in line for line in self.lines), 1)   # said once
 
-        fresh = unjam.Unjam(self.gh, self.lines.append, restart=lambda n, r: self.restarts.append((n, r)) or "ok",
+        fresh = unjam.Unjam(self.gh, self.lines.append, enabled=True, restart=lambda n, r: self.restarts.append((n, r)) or "ok",
                             repos=lambda: [REPO], clock=lambda: self.at[0],     # a Fletchery that never restarted it
                             snapshot=lambda: {"fresh": {"github": iso(self.at[0] - 20), "error": ""}, **state["snap"]})
         fresh.round(); fresh.round(); fresh.round()
@@ -221,7 +230,7 @@ class UnjamTest(unittest.TestCase):
 
     def test_a_machine_that_does_not_sign_in_is_flagged_and_never_restarted(self):
         for signs_in in (False, None):
-            state = {"snap": {"machines": [machine("Gaming PC", HELD, signs_in=signs_in)]}}
+            state = {"snap": {"machines": [machine("Desk PC", HELD, signs_in=signs_in)]}}
             u = self.make(state, {"77": ("completed", 0)})
             for _ in range(3):
                 u.round()
@@ -279,7 +288,7 @@ class UnjamTest(unittest.TestCase):
 
 
 def stuck_machine(name, locked=1, presence=None, procs=None, signs_in=True, restart=None):
-    """A machine whose PR checkout's Saved\\StuckFiles holds `locked` files a process will not let go of (LifeShare
+    """A machine whose PR checkout's Saved\\StuckFiles holds `locked` files a process will not let go of (Harbor
     #2530), with nothing holding its lease: the check that hit it moved them aside and went on."""
     return {"name": name, "online": True, "after_restart": {"signs_in": signs_in}, "restart": restart, "procs": procs or {},
             "runners": [f"{name}-unreal-pr"], "activities": [], "presence": presence,
@@ -299,7 +308,7 @@ class StuckProcessTest(unittest.TestCase):
         def restart(name, reason):
             self.restarts.append((name, reason))
             return f"{name} restarts as soon as it has finished what it is running."
-        return unjam.Unjam(FakeGitHub({}), self.lines.append, restart=restart, repos=lambda: [REPO], clock=lambda: self.at[0],
+        return unjam.Unjam(FakeGitHub({}), self.lines.append, enabled=True, restart=restart, repos=lambda: [REPO], clock=lambda: self.at[0],
                            snapshot=lambda: {"fresh": {"github": iso(self.at[0] - 20), "error": ""}, **self.snap})
 
     def rounds(self, u, n):
@@ -310,74 +319,74 @@ class StuckProcessTest(unittest.TestCase):
         return out
 
     def test_files_held_for_ten_minutes_are_a_jam_and_the_node_is_restarted_when_idle(self):
-        u = self.make([stuck_machine("SF-NODE-01")])
+        u = self.make([stuck_machine("NODE-01")])
         self.assertEqual(self.rounds(u, 5), [])                  # 0 to 8 min: the job's own cleanup may still free them
         self.assertEqual(self.restarts, [])
         jams = self.rounds(u, 1)                                 # 10 min: a jam, first sighting
-        self.assertEqual([(j["machine"], j["kind"], j["locked"]) for j in jams], [("SF-NODE-01", "stuck-files", 1)])
+        self.assertEqual([(j["machine"], j["kind"], j["locked"]) for j in jams], [("NODE-01", "stuck-files", 1)])
         self.assertEqual(self.restarts, [])
         self.rounds(u, 1)
         self.assertEqual(len(self.restarts), 1)
         self.assertIn("still held by a process that cannot be ended", self.restarts[0][1])
         row, = u.blockers()
-        self.assertEqual(row["key"], "jam:sf-node-01:stuck")
+        self.assertEqual(row["key"], "jam:node-01:stuck")
         self.assertIn("has held 1 file(s) of its PR checkout", row["title"])
         self.assertIn("Fletchery is restarting it", row["detail"])
-        self.assertIn("sf-node-01", u.notes())
+        self.assertIn("node-01", u.notes())
         self.rounds(u, 3)                                        # still there after the restart: once per AGAIN, no loop
         self.assertEqual(len(self.restarts), 1)
 
     def test_files_that_are_let_go_clear_the_jam_and_its_clock(self):
-        u = self.make([stuck_machine("SF-NODE-01")])
+        u = self.make([stuck_machine("NODE-01")])
         self.rounds(u, 4)
-        self.snap["machines"] = [stuck_machine("SF-NODE-01", locked=0)]
+        self.snap["machines"] = [stuck_machine("NODE-01", locked=0)]
         self.assertEqual(self.rounds(u, 1), [])
-        self.snap["machines"] = [stuck_machine("SF-NODE-01")]
+        self.snap["machines"] = [stuck_machine("NODE-01")]
         self.assertEqual(self.rounds(u, 5), [])                  # the ten minutes start again
         self.assertEqual(self.restarts, [])
 
     def test_a_running_job_is_never_ended(self):
-        u = self.make([stuck_machine("SF-NODE-01", procs={"runner": 1})])
+        u = self.make([stuck_machine("NODE-01", procs={"runner": 1})])
         self.rounds(u, 10)
         self.assertEqual(self.restarts, [])
         self.assertIn("Runner.Worker", u.blockers()[0]["detail"])
 
-    def test_gaming_pc_recent_input_means_no_restart(self):
+    def test_desk_pc_recent_input_means_no_restart(self):
         used = {"attended": True, "input_idle": 4 * 60, "games": []}
-        u = self.make([stuck_machine("Alex_Gaming_PC", presence=used)])
+        u = self.make([stuck_machine("Desk_PC", presence=used)])
         self.rounds(u, 10)
         self.assertEqual(self.restarts, [])
         row, = u.blockers()
         self.assertIn("Waiting until you are away: this PC was used 4 min ago", row["detail"])
-        self.assertIn("Waiting until you are away", u.notes()["alex_gaming_pc"])
-        self.assertEqual(sum("not restarting Alex_Gaming_PC yet" in line for line in self.lines), 1)   # said once
+        self.assertIn("Waiting until you are away", u.notes()["desk_pc"])
+        self.assertEqual(sum("not restarting Desk_PC yet" in line for line in self.lines), 1)   # said once
 
-    def test_gaming_pc_game_running_means_no_restart(self):
+    def test_desk_pc_game_running_means_no_restart(self):
         playing = {"attended": True, "input_idle": 3 * 3600, "games": ["eu5"]}
-        u = self.make([stuck_machine("Alex_Gaming_PC", presence=playing)])
+        u = self.make([stuck_machine("Desk_PC", presence=playing)])
         self.rounds(u, 10)
         self.assertEqual(self.restarts, [])
         self.assertIn("Waiting until you are away: eu5 is running.", u.blockers()[0]["detail"])
 
-    def test_gaming_pc_input_that_cannot_be_read_means_no_restart(self):
-        u = self.make([stuck_machine("Alex_Gaming_PC", presence={"attended": True, "input_idle": None, "games": []})])
+    def test_desk_pc_input_that_cannot_be_read_means_no_restart(self):
+        u = self.make([stuck_machine("Desk_PC", presence={"attended": True, "input_idle": None, "games": []})])
         self.rounds(u, 10)
         self.assertEqual(self.restarts, [])
 
-    def test_gaming_pc_away_means_restart_requested(self):
-        u = self.make([stuck_machine("Alex_Gaming_PC", presence={"attended": True, "input_idle": 4 * 60, "games": []})])
+    def test_desk_pc_away_means_restart_requested(self):
+        u = self.make([stuck_machine("Desk_PC", presence={"attended": True, "input_idle": 4 * 60, "games": []})])
         self.rounds(u, 8)
         self.assertEqual(self.restarts, [])
-        self.snap["machines"] = [stuck_machine("Alex_Gaming_PC", presence=AWAY)]   # 31 min without input, no game
+        self.snap["machines"] = [stuck_machine("Desk_PC", presence=AWAY)]   # 31 min without input, no game
         self.rounds(u, 2)
-        self.assertEqual([name for name, _ in self.restarts], ["Alex_Gaming_PC"])
+        self.assertEqual([name for name, _ in self.restarts], ["Desk_PC"])
 
     def test_the_guard_also_holds_the_finished_check_jam(self):
         used = {"attended": True, "input_idle": 60, "games": []}
-        m = machine("Alex_Gaming_PC", HELD)
+        m = machine("Desk_PC", HELD)
         m["presence"] = used
         self.make([m])
-        u = unjam.Unjam(FakeGitHub({"77": ("completed", 0)}), self.lines.append, restart=lambda n, r: self.restarts.append(n) or "ok",
+        u = unjam.Unjam(FakeGitHub({"77": ("completed", 0)}), self.lines.append, enabled=True, restart=lambda n, r: self.restarts.append(n) or "ok",
                         repos=lambda: [REPO], clock=lambda: self.at[0],
                         snapshot=lambda: {"fresh": {"github": iso(self.at[0] - 20), "error": ""}, **self.snap})
         self.at[0] = T0 + 3600
@@ -385,10 +394,10 @@ class StuckProcessTest(unittest.TestCase):
         self.assertEqual(self.restarts, [])
         m["presence"] = AWAY
         self.rounds(u, 2)
-        self.assertEqual(self.restarts, ["Alex_Gaming_PC"])
+        self.assertEqual(self.restarts, ["Desk_PC"])
 
     def test_off_switch_flags_only(self):
-        u = self.make([stuck_machine("SF-NODE-01")])
+        u = self.make([stuck_machine("NODE-01")])
         u.enabled = False
         self.rounds(u, 10)
         self.assertEqual(self.restarts, [])
@@ -411,7 +420,7 @@ class StuckFilesOnDiskTest(unittest.TestCase):
         import time
         import reporter
         with tempfile.TemporaryDirectory() as tmp:
-            co = Path(tmp) / "LifeShare"
+            co = Path(tmp) / "Harbor"
             aside = co / "Saved" / "StuckFiles" / "20261123T204400Z" / "Binaries" / "Win64"
             aside.mkdir(parents=True)
             held, free = aside / "UnrealEditor-LSBoot.dll", aside / "UnrealEditor-Free.dll"

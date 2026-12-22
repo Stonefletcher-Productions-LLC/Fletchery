@@ -1,33 +1,30 @@
 {
-  "repo": "Stonefletcher-Productions-LLC/LifeShare",
-  "repoAliases": ["ProjektPayne/LifeShare"],
+  "repo": "your-name/your-repo",
+  "repoAliases": [],
   "root": "%USERPROFILE%\\buildlane-local\\data",
   "mode": "shadow",
-  "tokenFile": [
-    "%APPDATA%\\Buildlane\\Stonefletcher-Productions-LLC_LifeShare\\github.token",
-    "%APPDATA%\\LifeShareLane\\github.token"
-  ],
+  "tokenFile": ["%APPDATA%\\Buildlane\\your-name_your-repo\\github.token"],
   "defaultBranch": "main",
   "pollSeconds": 60,
-  "pauseFile": "E:\\GitHubRunner\\PAUSED",
+  "pauseFile": "%USERPROFILE%\\buildlane-local\\PAUSED",
   "commandIssue": 0,
-  "dispatchers": ["ProjektPayne", "stonefletcher"],
-  "skipWorkflows": ["claude-merge-fixer.yml"],
+  "dispatchers": ["your-name"],
+  "skipWorkflows": [],
   "pools": {
     "hosted": {
       "labels": ["ubuntu-latest", "windows-latest"],
       "max": 2
     },
     "lane": {
-      "labels": ["self-hosted", "Windows", "lifeshare-lane"],
+      "labels": ["self-hosted", "Windows", "lane"],
       "max": 1,
       "workRoot": "%USERPROFILE%\\buildlane-local\\data\\_work-lane",
       "shadow": false
     },
     "build": {
-      "labels": ["self-hosted", "Windows", "lifeshare"],
+      "labels": ["self-hosted", "Windows", "build"],
       "max": 1,
-      "workRoot": "E:\\GitHubRunner\\LifeShare\\_work",
+      "workRoot": "%USERPROFILE%\\buildlane-local\\data\\_work-build",
       "shadow": false
     }
   },

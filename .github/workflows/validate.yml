@@ -1,12 +1,6 @@
 name: Windows checks
-# Runs only when started by hand (Actions > Windows checks > Run workflow), since 2026-11-18. On GitHub's Windows
-# machines every push and PR cost double minutes: this workflow used $21.65 of the organisation's $18 of included
-# compute in November, and the $0 budget then blocked every Actions run in the organisation, LifeShare's PR checks
-# included. Fletchery's coder agents and merge rounds are retired (LifeShare Docs/BuildMachines.md, "Every PR is
-# checked on push"), so its code changes rarely. To turn the automatic checks back on, restore the two lines below.
-#   push:
-#     branches: [main]
-#   pull_request:
+# Runs on every pull request and every push to main, on GitHub's own machines. It can only read the repository, uses no
+# secret and no self-hosted machine, so a pull request from a fork is checked the same way.
 #
 # Three jobs run side by side, so one slow part never hits another's time limit:
 #   python  every fletchery/test_*.py, found by name (a new test file runs with no change here; a deleted one just
@@ -15,9 +9,15 @@ name: Windows checks
 #   windows Fletchery.exe compiles, the reservation tool's process checks (Windows PowerShell and PowerShell 7), and
 #           the local runner's checks.
 on:
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: windows-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   python:
     runs-on: windows-latest
@@ -68,6 +68,9 @@ jobs:
       - name: Fletchery.exe compiles
         timeout-minutes: 5
         run: ./shell/Build-Fletchery.ps1
+      - name: Links the window may open
+        timeout-minutes: 2
+        run: ./shell/Test-Fletchery.ps1
       - name: Shared resource and process cleanup checks
         timeout-minutes: 6
         run: ./tools/TestLaneResources.ps1

@@ -4,7 +4,8 @@ For scripts, other dashboards (Grafana) and coding agents that want what the Liv
 callers as the page: the PC itself on the desktop port (`127.0.0.1`), and over Tailscale only the accounts listed in
 `workers.portal.users`. Nothing in it changes anything: the controls stay behind the page's own buttons.
 
-It holds names, numbers and times only: no logs, tokens, file contents or folder paths.
+It holds names, numbers and times only: no tokens, file contents or folder paths. The one exception is the
+[log of a step](#a-steps-log), which is cleaned first.
 
 ## `GET /api/v2/state`
 
@@ -28,6 +29,8 @@ are only ever **added**: a reader that ignores fields it does not know keeps wor
 | `machines`, `runners`, `building` | Machines (CPU, RAM, disks with `full_in`, disk guard, activities), runners, everything building now |
 | `agents`, `changes` | Coding agents working now; changes on their way with their steps |
 | `prs`, `issues` | Open pull requests with checks and cause, open issues |
+| `work` | The Work list: `{"v": 1, "jobs": [...], "partial": [...]}`, one row per piece of work ([below](#the-work-list)); `null` when it could not be made |
+| `routing` | Which machines can take which kind of job, and why the last one went where it did ([below](#routing)) |
 
 `/api/live` is the same document (the page reads it); prefer `/api/v2/state` in scripts.
 
@@ -35,6 +38,85 @@ The dedicated issue catalog is separate from the Live snapshot. The app reads it
 `state` (`open`, `closed` or `all`), optional `repo`, `q`, and a one-based `page` for a selected repository.
 It reports repository groups, matching counts, sync progress and incomplete sources. The Live snapshot's
 `issues` field remains a sample of recent open issues for existing clients.
+
+## The Work list
+
+`work.jobs` has one row for each piece of work. A pull request, its runs, its agents, its place in a queue and the merge
+helper working on it are one row, in the group of its worst current state. A coding agent or a pushed branch has a row of
+its own until its pull request exists. `partial` says what could not be read.
+
+In every field, unknown is `null`: never a guess, 0 or an empty text. Times are ISO 8601 in UTC, durations are seconds.
+A made-up example of every answer in this section is in `fletchery/fixtures/work.json`.
+
+| Field | |
+|---|---|
+| `id` | Stays the same across refreshes and re-runs. When a branch gets its pull request, the old id still finds it |
+| `group` | `attention`, `running`, `waiting`, `coding`, `done`: also the order of the rows. `done` holds today's work |
+| `state` | `stuck`, `failed`, `offline`, `running`, `waiting`, `coding`, `done`, `cancelled` |
+| `kind` | `pr`, `run`, `build`, `local`, `machine`, `agent`. `workKind` is a local job's own word for it |
+| `title`, `project`, `repo`, `pr`, `branch`, `base`, `url`, `version` | What it is |
+| `step`, `since`, `last`, `machine`, `waitingFor` | Where it stands, since when, its last activity, where it runs, what it waits for |
+| `agents` | `[{"name", "state", "since", "note"}]`; `state` is `working`, `waiting`, `idle` or `pushed` |
+| `health`, `note` | The verdict's state (below), and its headline when the row needs attention |
+| `snoozed` | Until when, when every alert about it is snoozed |
+| `stale` | Seconds since this was last confirmed |
+| `detail` | `summary` for a project that shows only a summary ([LOCAL-JOBS.md](LOCAL-JOBS.md#projects-that-show-only-a-summary)) |
+
+Work that does not run on GitHub is described in [LOCAL-JOBS.md](LOCAL-JOBS.md).
+
+### `GET /api/v2/job/<id>`
+
+One job: all fields of its row, and
+
+| Field | |
+|---|---|
+| `verdict` | `state`, `head` and `why` in plain words, and the `rule` that decided |
+| `evidence` | `lastLogAt`, `logSource`, `cpuCores`, `machineCpu`, `busyWith`, `processAlive`, `waitingFor`, `progress`, `etaSeconds`, and `unknown`: what is not known |
+| `steps` | `id`, `name`, `state`, `parent`, `started`, `seconds`, `usualSeconds`, `samples`, `hasLog`. The stages a machine reports inside a step are its children |
+| `runs`, `typicalSeconds` | The last 12 results of the same job, and the usual time from at least three successes |
+| `facts` | `runner`, `machine`, `why`, `labels`, `queuedSeconds`, `commit`, `attempt`, `queue`, `memoryGb`, `blockers` and more |
+| `failures` | `[{"name", "message"}]` |
+| `actions` | `[{"id", "label", "primary", "confirm", "enabled", "whyNot", "url", "call"}]`. `call` is the POST the page's own button sends; the API itself changes nothing |
+| `partial` | What could not be read |
+
+An id that is not in the current list answers 404.
+
+### A step's log
+
+`GET /api/v2/job/<id>/log?step=<step id>&lines=200` answers `{"lines", "at", "truncated", "source", "step", "whyNot"}`, at
+most 1000 lines. `source` is `github`, `machine` or `local`. Without `step` it is the step that runs or failed. When there
+is nothing to show, `lines` is empty and `whyNot` says why: GitHub gives a job's log only after the job has ended.
+
+Credentials, folder paths and control characters are taken out. Cleaning works by pattern, so a secret that looks like
+ordinary text can still get through. A read-only screen (`"controls": false`) gets no logs.
+
+### Stuck, starved, slow
+
+Being slow is never "stuck". Stuck needs one of these:
+
+1. No new log line or progress for longer than this step may be quiet (at least 10 minutes), and almost no processor use.
+2. The process is gone, but the job still says it runs.
+3. It waits for something that cannot happen: no online runner has its labels, a runner that has them stays idle, or the
+   job in front of it is dead.
+4. It has waited over three times the usual wait, and over 30 minutes.
+
+`starved` means it is alive but gets almost no processor time on a machine that is full: `state` stays `running`, the row
+moves to `attention`, and `busyWith` names what uses the rest. When the processor use or the age of the log is not known,
+the verdict is `slow` at most, and `unknown` says what is missing.
+
+### What it costs
+
+The list asks GitHub for nothing: it uses what the Live tab has already read. Opening a job can ask for its steps (one
+call for each run not known yet, at most 8) and its failure messages (one for each failed check, at most 4). That is at
+most 20 calls a minute for all screens together, kept for up to an hour. Opening a log is one call, at most 6 a minute,
+kept for 10 minutes. Nothing is asked when fewer than 300 of the hour's calls are left.
+
+### Routing
+
+`routing` has a row per kind of job seen in the last week: `project`, `repo`, `job`, `labels`, `order` (the machines whose
+runners have the labels), `last` (`machine`, `why`, `at`), `ordered` and `editable`. GitHub has no order of its own and
+publishes no reason, so `ordered` is `false` and `why` says "GitHub chose a free runner with these labels" when that is
+all that is known. `editable` is `false`: this is read-only.
 
 ## `GET /api/v2/history`
 

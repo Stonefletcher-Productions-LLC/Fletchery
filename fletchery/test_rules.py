@@ -46,7 +46,7 @@ class BaseHealthTest(unittest.TestCase):
         return rules.base_health(self.s, REPO, BASE, now=NOW, **kw)
 
     def test_red_since_first_bad_and_suspects(self):
-        h = self.health(notes={"Compile and test": ["LifeShare.Town.Fishing", "RouteScale"]})
+        h = self.health(notes={"Compile and test": ["Harbor.Town.Fishing", "RouteScale"]})
         self.assertEqual(h["state"], "red")
         self.assertEqual(h["first_bad"], "r1")
         self.assertEqual(h["last_green"], "g1")
@@ -55,7 +55,7 @@ class BaseHealthTest(unittest.TestCase):
         self.assertEqual([s["number"] for s in h["suspects"]], [2])
         self.assertTrue(h["suspects"][0]["first_bad"])
         self.assertEqual([f["name"] for f in h["failing"]], ["Compile and test", "Lint docs"])
-        self.assertEqual(h["failing"][0]["tests"], ["LifeShare.Town.Fishing", "RouteScale"])
+        self.assertEqual(h["failing"][0]["tests"], ["Harbor.Town.Fishing", "RouteScale"])
 
     def test_required_checks_only(self):
         h = self.health(required=["Compile and test"])
@@ -150,12 +150,12 @@ class HelpersTest(unittest.TestCase):
     def test_test_names(self):
         notes = [{"annotation_level": "warning", "message": "Node.js 20 is deprecated."},
                  {"annotation_level": "warning", "message": "No files were found with the provided path: result.json"},
-                 {"annotation_level": "failure", "title": "LifeShare.Town.Fishing", "message": "x"},
+                 {"annotation_level": "failure", "title": "Harbor.Town.Fishing", "message": "x"},
                  {"annotation_level": "failure", "title": "", "message": "RouteScale pedestrian 5.0 ms\nmore"},
                  {"annotation_level": "failure", "title": "", "message": "Process completed with exit code 1."},
                  {"annotation_level": "notice", "title": "fyi"},
-                 {"annotation_level": "failure", "title": "LifeShare.Town.Fishing"}]
-        self.assertEqual(rules.test_names(notes), ["LifeShare.Town.Fishing", "RouteScale pedestrian 5.0 ms"])
+                 {"annotation_level": "failure", "title": "Harbor.Town.Fishing"}]
+        self.assertEqual(rules.test_names(notes), ["Harbor.Town.Fishing", "RouteScale pedestrian 5.0 ms"])
 
     def test_named_gates_hide_a_self_tests_deliberate_errors(self):
         """2026-11-20: Test-Staging's banner listed TestPushWithLfs.ps1's fake LFS errors (a passing self-test) as failures."""
@@ -195,7 +195,7 @@ class CausesTest(unittest.TestCase):
 
     def test_classify_order(self):
         c = lambda concl="failure", **k: {"name": "PR check / Compile and test", "conclusion": concl, **k}
-        base = {"compile and test": ["LifeShare.Town.Fishing"]}
+        base = {"compile and test": ["Harbor.Town.Fishing"]}
         self.assertEqual(rules.classify(c("cancelled"), base_failing=base), "cancelled")
         self.assertEqual(rules.classify(c(no_result=True)), "machine")
         self.assertEqual(rules.classify(c("startup_failure")), "machine")
@@ -206,8 +206,8 @@ class CausesTest(unittest.TestCase):
         self.assertEqual(rules.classify(c(), text="ShaderCompileWorker crashed", machine_patterns=(r"shadercompileworker crashed",)), "machine")
         self.assertEqual(rules.classify(c(), base_failing=base), "unconfirmed")
         self.assertEqual(rules.classify(c(), tests=["Hair"], base_failing={"compile and test": []}), "unconfirmed")
-        self.assertEqual(rules.classify(c(), tests=["LifeShare.Town.Fishing"], base_failing=base), "base")
-        self.assertEqual(rules.classify(c(), tests=["LifeShare.Folk.Hair"], base_failing=base), "own")   # a different test
+        self.assertEqual(rules.classify(c(), tests=["Harbor.Town.Fishing"], base_failing=base), "base")
+        self.assertEqual(rules.classify(c(), tests=["Harbor.Folk.Hair"], base_failing=base), "own")   # a different test
         self.assertEqual(rules.classify(c(), retried_ok=True), "flaky")
         self.assertEqual(rules.classify(c()), "own")
 
@@ -245,7 +245,7 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(rules.schedule([], [60]), [(None, None)])
 
     def test_cancel_reason(self):
-        self.assertEqual(rules.cancel_reason([{"message": "The run was canceled by @ProjektPayne."}]), ("person", "ProjektPayne"))
+        self.assertEqual(rules.cancel_reason([{"message": "The run was canceled by @octo-dev."}]), ("person", "octo-dev"))
         self.assertEqual(rules.cancel_reason([{"message": "Canceling since a higher priority waiting request for 'pr-12' exists"}]),
                          ("replaced", ""))
         self.assertEqual(rules.cancel_reason([{"message": "The operation was canceled."}]), ("", ""))

@@ -3,8 +3,11 @@
 // caller's own Authorization header, except the Actions endpoints, which this runner owns now: workflow
 // dispatch, runs, attempts, jobs, logs and artifacts are answered from the local run store, and local job
 // results are added to commits/{ref}/check-runs so policy code that reads checks keeps working.
+// Its address holds a random token made at each start (http://127.0.0.1:<port>/<token>), which only jobs are
+// given: another program or a web page on this PC cannot dispatch, cancel or read anything here without it.
 // In shadow mode, writes outside /actions are refused so a trial run cannot change GitHub.
 const http = require('http');
+const crypto = require('crypto');
 const fs = require('fs');
 
 function json(res, code, body, headers = {}) {
@@ -26,19 +29,34 @@ class ApiProxy {
     this.o = opts; this.upstream = (opts.upstream || 'https://api.github.com').replace(/\/$/, '');
     this.repos = new Set(opts.repos.map(r => r.toLowerCase()));
     this.log = opts.log || (() => {});
+    this.token = crypto.randomBytes(24).toString('hex');
   }
 
   listen(port = 0) {
     this.server = http.createServer((req, res) => this.handle(req, res).catch(err => {
-      this.log(`api error ${req.method} ${req.url}: ${err.stack || err}`);
+      this.log(`api error ${req.method} ${this.hide(req.url)}: ${this.hide(err.stack || err)}`);
       if (!res.headersSent) json(res, 500, { message: String(err.message || err) }); else res.end();
     }));
-    return new Promise(resolve => this.server.listen(port, '127.0.0.1', () => { this.port = this.server.address().port; this.url = `http://127.0.0.1:${this.port}`; resolve(this.url); }));
+    return new Promise(resolve => this.server.listen(port, '127.0.0.1', () => { this.port = this.server.address().port; this.origin = `http://127.0.0.1:${this.port}`; this.url = `${this.origin}/${this.token}`; resolve(this.url); }));
   }
   close() { return new Promise(r => this.server ? this.server.close(() => r()) : r()); }
 
+  hide(text) { return String(text).split(this.token).join('***'); }
+
+  // A job's request: sent to this address by name (a web page that points its own name here fails), with the token.
+  // Takes the token off, so nothing further on sees it.
+  admit(req) {
+    if (![`127.0.0.1:${this.port}`, `localhost:${this.port}`].includes(String(req.headers.host || '').toLowerCase())) return false;
+    const given = /^\/([0-9a-f]+)(?=[/?]|$)/.exec(req.url);
+    if (!given || given[1].length !== this.token.length || !crypto.timingSafeEqual(Buffer.from(given[1]), Buffer.from(this.token))) return false;
+    const rest = req.url.slice(given[0].length);
+    req.url = rest.startsWith('/') ? rest : `/${rest}`;
+    return true;
+  }
+
   async handle(req, res) {
-    const url = new URL(req.url, 'http://local');
+    if (!this.admit(req)) { req.resume(); return json(res, 403, { message: 'This address answers the jobs of the local runner only.' }); }
+    const url = new URL('http://local' + req.url);
     const m = /^\/repos\/([^/]+)\/([^/]+)(\/.*)?$/.exec(url.pathname);
     const ours = m && this.repos.has(`${m[1]}/${m[2]}`.toLowerCase());
     const rest = m ? (m[3] || '') : '';

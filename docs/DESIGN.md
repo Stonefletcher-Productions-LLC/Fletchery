@@ -78,6 +78,18 @@ records.
 
 ## Security
 
-Unchanged rules: the window on `127.0.0.1`; the phone through Tailscale Serve only, for listed accounts; every button
-needs the page's key and the same origin; per-machine revocable keys (hashes only); no tokens stored (the `gh`
-sign-in); the store holds names, numbers and times only; everything started runs hidden at low priority.
+- The window's page answers on `127.0.0.1` only; the phone comes through Tailscale Serve, for listed accounts.
+- A button press must come from the app's own page (Origin and Sec-Fetch-Site). That stops other websites, not other
+  programs on this PC: there is no page key, and one would not change that, because a program running as the same user
+  can read whatever the page can. Treat an account on this PC as an administrator of Fletchery, and do not run the
+  backend on a computer you share with people you would not give the buttons to.
+- Whatever writes to GitHub or restarts a machine without a press is off until the profile turns it on:
+  `workers.mergeHelper` and, in `workers.portal.live`, `autoRerun`, `autoRequeue` and `autoUnjam`. Merging happens only
+  in repositories the profile names in full, into the branch each entry names (else that repository's own default
+  branch), and only when every check on the newest commit has passed (`mergehelp.py`).
+- The merge helper's Claude has file tools only, confined to the PR's worktree, with none of the branch's settings,
+  hooks or instructions. It cannot change workflows or agent configuration, and none of its text is published.
+- The restart guard runs as SYSTEM from a folder only administrators can write to (`restart.py install-guard`).
+- Machine keys are per machine and revocable (hashes only); no tokens are stored (the `gh` sign-in); the store holds
+  names, numbers and times only; everything started runs hidden at low priority.
+- A phone is never sent folder paths or raw error text.

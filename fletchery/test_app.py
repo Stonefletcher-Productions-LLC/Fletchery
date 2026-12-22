@@ -81,6 +81,54 @@ class FakeMachines:
         return [kind] if on else []
 
 
+class DefaultsTests(unittest.TestCase):
+    """The helpers are off until the profile asks, and an older setup is told once which keys it lacks."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def start(self, old=True, portal=None, **merge):
+        if old and not (self.dir / "activity.jsonl").exists():
+            (self.dir / "activity.jsonl").write_text(json.dumps({"at": "x", "line": "started"}) + "\n", encoding="utf-8")
+        cfg = Config()
+        cfg.name, cfg.repo, cfg.state_dir = "Harbor", "example/harbor", self.tmp.name
+        cfg.merge_helper, cfg.portal = merge, portal if portal is not None else {}
+        a = app.App(cfg, log_print=lambda *x, **k: None)
+        return a, [r["line"] for r in a.lines if "Defaults changed" in r["line"]]
+
+    def test_the_helpers_run_only_when_the_profile_says_true(self):
+        keys = ("autoRerun", "autoRequeue", "autoUnjam")
+        for live, want in ((None, False), ({}, False), ({k: False for k in keys}, False), ({k: "yes" for k in keys}, False),
+                           ({k: True for k in keys}, True)):
+            a, _ = self.start(portal={} if live is None else {"live": live})
+            self.assertEqual([a.recheck.enabled, a.requeue.enabled, a.unjam.enabled], [want] * 3, live)
+        self.assertFalse(a.merge.setting("enabled"))
+
+    def test_an_older_setup_is_told_once_which_keys_to_set(self):
+        _, told = self.start()
+        text = " ".join(told)
+        for key in ("enabled", "fixChecks", "fixConflicts", "repos", "autoMerge", "mergeRepos", "budgetUntil", "autoRerun",
+                    "autoRequeue", "autoUnjam", "workers.mergeHelper", "workers.portal.live"):
+            self.assertIn(key, text)
+        self.assertTrue(all(len(x) <= 300 for x in told), [len(x) for x in told])      # the page shows 300 characters
+        a, _ = self.start()
+        self.assertEqual(sum("Defaults changed" in r["line"] for r in a.lines), len(told))    # not again
+
+    def test_a_new_setup_and_one_that_says_what_it_wants_hear_nothing(self):
+        self.assertEqual(self.start(old=False)[1], [])
+        (self.dir / "defaults-notice.json").unlink()
+        keys = {"autoRerun": True, "autoRequeue": False, "autoUnjam": False}
+        _, told = self.start(portal={"live": keys}, enabled=True, fixChecks=True, fixConflicts=True, repos="own", backend="subscription",
+                             autoMerge=True, mergeRepos=[{"repo": "example/harbor"}])
+        self.assertEqual(told, [])
+        (self.dir / "defaults-notice.json").unlink()
+        self.assertEqual(self.start(portal={"live": keys}, enabled=False)[1], [])
+
+
 class AppTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
