@@ -196,6 +196,8 @@ async function checkAlertRows() {
   const errors = [];
   let asked = '', answer = true;   // the last question the page asked, and what to say to the next one
   const watch = page => {
+    const click = page.click.bind(page);   // a tab opens a moment after the click: wait for it, also on a slow machine
+    page.click = async (sel, ...more) => { await click(sel, ...more); if (/^#tab-\w+$/.test(sel)) { await page.waitForSelector(sel.replace('#tab-', '#view-') + ':not([hidden])'); await page.waitForTimeout(50); } };
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
     page.on('pageerror', e => errors.push(String(e)));
     page.on('dialog', d => { asked = d.message(); return answer ? d.accept() : d.dismiss(); });
