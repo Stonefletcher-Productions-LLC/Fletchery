@@ -42,6 +42,7 @@ The file is `<dir>/<source>/<jobId>.json`. Names use letters, digits, `.`, `_` a
 | `kind` | Free text (`simulation`, `render`, `studio-test`, `upload`…); a new one needs no change here |
 | `lane` | `whole-pc`, `light`, `agent-tool` or `remote` |
 | `waitingFor` | `reason`, `detail`, `holder` (the id or title of the job in front), `position`, `since`. A job that has started can still wait inside: set this and it shows as waiting |
+| `machineWhy` | Why it runs on its machine, or waits for it, in one sentence |
 | `pid`, `pidStartedAt` | The job's own process, checked only on the PC Fletchery runs on. Both are needed, because Windows gives process numbers out again |
 | `quietLimitSeconds` | How long this step may normally go without a log line or progress |
 | `usualSeconds` | Used until Fletchery has seen three successful jobs of this kind |
@@ -66,4 +67,5 @@ close" and "waiting behind another job" are normal, however long.
 This goes under `workers.portal.live` too. A name is a project, an `Owner/Repo` or a local source; `match` adds other
 words that mean the same project. Everywhere, in every answer, such a project shows only the kind, machine, short title,
 state, start time, last activity and version of its work. Logs, paths, people, agents' text, branches and file names are
-never sent, not even to the window on this PC, and its controls are refused. Its alerts and phone notifications stop too.
+never sent, not even to the window on this PC, and its controls are refused. Its phone
+notifications stop too, and an alert about it is at most a row without its text.

@@ -45,7 +45,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import api  # beside this file, like every Fletchery module
 from http_request import JsonRequestHandler, MAX_BODY, RequestError
-from privacy import Privacy
+from privacy import Privacy, clean
 
 HERE = Path(__file__).parent
 UI = HERE.parent / "ui" / "portal"
@@ -61,6 +61,7 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/icon-180.png": ("icon-180.png", "image/png"),
           "/icon-192.png": ("icon-192.png", "image/png"),
           "/icon-512.png": ("icon-512.png", "image/png")}
+SIGNED_OUT = re.compile(r"(?:^|[;:] )401\b|requires authentication|bad credentials|not logged in|gh auth login|sign-in is unavailable", re.I)
 HOST = re.compile(r"^[a-z0-9]([a-z0-9.\-]{0,251}[a-z0-9])?$")
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
        "manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -184,7 +185,8 @@ def _automation(s: dict) -> dict | None:
         if not isinstance(v, dict):
             continue
         item = {"enabled": bool(v.get("enabled")), "every": int(v.get("every") or 0),
-                "error": _text(_scrub(v.get("error")), 220), "note": _text(_scrub(v.get("note")), 240)}
+                "error": _text(_scrub(v.get("error")), 220), "note": _text(_scrub(v.get("note")), 240),
+                "can_set": s.get("automation_can_set") is True}
         if isinstance(v.get("done"), list):
             item["done_n"] = len(v["done"])
         if isinstance(v.get("waiting"), list):
@@ -203,7 +205,7 @@ def _merge(m) -> dict | None:
     num = lambda v: round(float(v or 0), 4) if isinstance(v, (int, float)) else 0.0
     return {"enabled": bool(m.get("enabled")), "backend": _text(m.get("backend"), 20), "chosen": _text(m.get("chosen"), 20),
             "model": _text(m.get("model"), 60), "models": [_text(x, 60) for x in (m.get("models") or [])[:8]],
-            "fix_checks": bool(m.get("fix_checks")), "base": _text(m.get("base"), 80), "key_set": bool(m.get("key_set")),
+            "fix_checks": bool(m.get("fix_checks")), "fix_conflicts": bool(m.get("fix_conflicts")), "base": _text(m.get("base"), 80), "key_set": bool(m.get("key_set")),
             "repos": [{"repo": _text(r.get("repo"), 140), "base": _text(r.get("base"), 80),
                        "auto_merge": bool(r.get("auto_merge")), "direct_only": bool(r.get("direct_only"))}
                       for r in (m.get("repos") or [])[:100] if isinstance(r, dict)],
@@ -216,9 +218,16 @@ def _merge(m) -> dict | None:
                                "subscription_equiv_usd", "runs_today")},
             "runs": [{"at": _text(r.get("at"), 40), "repo": _text(r.get("repo"), 140), "pr": int(r.get("pr") or 0),
                       "kind": _text(r.get("kind"), 20),
-                      "result": _text(r.get("result"), 20), "backend": _text(r.get("backend"), 20),
+                      "result": clean(r.get("result"), 200) or "", "backend": _text(r.get("backend"), 20),
                       "model": _text(r.get("model"), 60), "cost_usd": num(r.get("cost_usd")),
                       "detail": _text(_scrub(r.get("detail")), 200)} for r in (m.get("runs") or [])[:12] if isinstance(r, dict)]}
+
+
+def signed_in(fresh: dict) -> bool | None:
+    """Can Fletchery read GitHub with its sign-in? From what the last reads said; nothing is asked for this."""
+    if SIGNED_OUT.search(str(fresh.get("error") or "")):
+        return False
+    return True if fresh.get("github") else None
 
 
 # A folder name may hold spaces ("C:\\Users\\Some One\\x"): a backslash further on says the path goes on.
@@ -283,7 +292,7 @@ class Portal:
         self.push = None
         if conf.get("push") is not None and state_dir is not None:
             import push
-            self.push = push.Push(Path(state_dir) / "portal-push.json", conf["push"], self.summary, self.log, repo)
+            self.push = push.Push(Path(state_dir) / "portal-push.json", conf["push"], self.notices, self.log, repo)
 
     def main_hidden(self, status: dict | None = None) -> bool:
         """Does this backend's own project show only a summary? Its builds and machine jobs name no project themselves."""
@@ -311,6 +320,21 @@ class Portal:
                 out["live_alerts"], out["live_cleared"] = [], []
         return self.privacy.prune(out)
 
+    def notices(self) -> dict:
+        """The summary for notifications (push.py): each alert and build also names its job (`work`), so a tap opens it."""
+        out = self.summary()
+        if self.work is None:
+            return out
+        try:
+            self.live_bytes()                # the list those ids are looked up in
+            for row in out.get("live_alerts", []) + out.get("live_cleared", []):
+                row["work"] = self.work.id_of_alert(row.get("key"))
+            for row in out.get("builds", []):
+                row["work"] = self.work.id_of_build(row.get("id"))
+        except Exception as e:               # the notification matters more than where it leads
+            self.log(f"portal: notifications name no job: {type(e).__name__}: {e}"[:300])
+        return out
+
     def summary_bytes(self) -> bytes:
         """One read serves every screen that asks within two seconds."""
         with self._summary_lock:
@@ -334,6 +358,10 @@ class Portal:
                     except Exception as e:      # the rest of Live does not depend on it
                         extra[name] = None
                         self.log(f"live: no {name}: {type(e).__name__}: {e}"[:300])
+                if extra["work"]:
+                    snapshot = {**snapshot, **self.work.label(snapshot)}
+                fresh = snapshot.get("fresh") or {}
+                snapshot["fresh"] = {**fresh, "signed_in": signed_in(fresh)}
                 body = json.dumps({**self.privacy.prune(snapshot), **extra}).encode("utf-8")
                 self._live_cache = (time.monotonic(), body)
             return body
@@ -362,7 +390,7 @@ class Portal:
         """Is this control for a project that shows only a summary? Such a project is never controlled from here."""
         if not self.privacy or path == "/api/github/account":
             return False
-        if path.startswith(("/api/builds/", "/api/jobs/", "/api/merge/")) and self.main_hidden():
+        if path.startswith(("/api/builds/", "/api/jobs/", "/api/merge/", "/api/automation")) and self.main_hidden():
             return True
         return self.privacy.mentions({k: v for k, v in data.items() if k != "_from"})
 
@@ -504,6 +532,8 @@ class Portal:
                         body = json.loads(portal.summary_bytes())
                         body["desktop"] = desktop
                         body["controls"] = desktop or (port == portal.port and portal.controls)
+                        for helper in (body.get("automation") or {}).values():
+                            helper["can_set"] = helper["can_set"] and body["controls"]
                         return self._json(200, body)
                     except Exception as e:
                         return self._json(503, {"error": f"Fletchery could not report its status ({type(e).__name__})."})

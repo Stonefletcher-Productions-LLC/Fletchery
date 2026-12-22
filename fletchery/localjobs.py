@@ -94,7 +94,7 @@ def parse(data: bytes, source: str, job_id: str, now: float) -> dict:
            "queued": past("queuedAt"), "started": past("startedAt"), "ended": past("endedAt"),
            "requested_by": clean(d.get("requestedBy"), 80), "branch": clean(d.get("branch"), 120),
            "commit": d["commit"].lower() if isinstance(d.get("commit"), str) and SHA.match(d["commit"]) else None,
-           "version": clean(d.get("version"), 40), "verdict": clean(d.get("verdict"), 300),
+           "version": clean(d.get("version"), 40), "machine_why": clean(d.get("machineWhy"), 200), "verdict": clean(d.get("verdict"), 300),
            "exit_code": d["exitCode"] if type(d.get("exitCode")) is int and abs(d["exitCode"]) < 2 ** 33 else None,
            "pid": d["pid"] if type(d.get("pid")) is int and 0 < d["pid"] < 2 ** 32 else None, "pid_started": when(d.get("pidStartedAt")),
            "log": d["logPath"] if isinstance(d.get("logPath"), str) and 0 < len(d["logPath"]) <= 500 else None,

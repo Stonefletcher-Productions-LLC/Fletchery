@@ -224,6 +224,131 @@ class OneRow(Base):
         self.assertIsNone(self.one({"alerts": alerts})["snoozed"])
 
 
+class Alerts(Base):
+    """Branches, issues, stopped merging and every other alert: on the work they are about, else in a row of their own."""
+    def look(self, *blockers, told=True, **snap):
+        blockers = [{"kind": "stuck", "title": b["key"], "detail": "", "url": "", "since": at(30), "repo": "", **b} for b in blockers]
+        return self.rows({"blockers": blockers, "alerts": {"firing": blockers if told else [], "pending": []}, **snap})
+
+    def test_a_failing_branch_takes_its_failed_runs(self):
+        on_main = {"event": "push", "head_branch": "main", "pull_requests": [], "display_title": "Boats (#12)"}
+        self.live.runs = {REPO: [run(9, "completed", conclusion="failure", updated_at=at(20), **on_main),
+                                 run(8, "completed", conclusion="failure", updated_at=at(25), **{**on_main, "name": "Docs", "path": "docs.yml"})]}
+        self.live.jobs = {9: [job(90, "completed", conclusion="failure")]}
+        base = {"repo": REPO, "branch": "main", "state": "red", "sha": "ab" * 6, "since": at(50), "failing": [{"name": "Compile and test", "tests": ["Boats float"]}],
+                "fixes": [{"number": 14}], "held": 2, "waiting": [], "required": True}
+        rows = self.look({"key": f"base:{REPO}:main", "kind": "base", "title": "main is red", "repo": REPO}, bases=[base])
+        self.assertEqual([(r["kind"], r["state"], r["group"], r["title"], r["branch"], r["step"], r["since"]) for r in rows if r["kind"] == "base"],
+                         [("base", "failed", "attention", "main is failing", "main", "Compile and test", at(50))])
+        self.assertEqual(len([r for r in rows if r["kind"] == "run"]), 1)       # the docs run failed something else
+        rid = next(r["id"] for r in rows if r["kind"] == "base")
+        j = self.w.job(rid)
+        self.assertEqual(j["failures"], [{"name": "Boats float", "message": "In Compile and test"}])
+        self.assertEqual(j["verdict"]["why"], "Failing: Compile and test. A fix is in line: #14. 2 open pull requests fail a check with the same name.")
+        self.assertEqual(([a["id"] for a in j["actions"]], j["facts"]["commit"]), (["rerun-9", "open", "snooze"], "a" * 40))
+        self.assertEqual(self.w.job(work.work_id("run", f"{REPO}/9"))["id"], rid)                  # the run's own id still opens it
+        self.assertEqual(self.w.id_of_alert(f"base:{REPO}:main"), rid)
+
+    def test_a_branch_that_waits_for_checks(self):
+        base = {"repo": REPO, "branch": "main", "state": "checking", "sha": "ab" * 6, "waiting": ["Compile and test"], "required": True}
+        rows = self.look(bases=[base, {**base, "branch": "dev", "waiting": [], "reason": "GitHub gave no rules"}, {**base, "branch": "old", "state": "green"}])
+        self.assertEqual(sorted(((r["kind"], r["state"], r["group"], r["title"], r["waitingFor"]) for r in rows), key=str),
+                         [("base", "waiting", "waiting", "dev: check status incomplete", None),
+                          ("base", "waiting", "waiting", "main is waiting for required checks", "Compile and test")])
+        self.live.runs = {REPO: [run(9, "queued", event="push", head_branch="main", pull_requests=[])]}
+        self.assertEqual([r["kind"] for r in self.look(bases=[base])], ["run"])
+
+    def test_issues_merging_runners_and_the_rest_have_rows(self):
+        rows = self.look({"key": f"label:{REPO}:31", "kind": "label", "title": "#31 needs you: Choose a lamp", "repo": REPO, "url": f"https://github.com/{REPO}/issues/31"},
+                         {"key": f"flow:{REPO}", "kind": "flow", "title": "Nothing has merged in Harbor for 9 h", "detail": "every check waits", "repo": REPO},
+                         {"key": "runner:TIDE-01-build", "kind": "runner", "title": "Runner TIDE-01-build is offline"},
+                         {"key": "feed", "kind": "feed", "title": "GitHub can't be read right now"},
+                         {"key": "disk:TIDE-01:E:", "kind": "disk", "title": "Slipway: E: is nearly full"}, {"key": "jam:tide-01:stuck", "title": "Slipway is jammed"},
+                         {"key": f"queued:{REPO}:999", "title": "A run nobody lists", "repo": REPO}, {"key": "new-kind:x", "title": "Something new"})
+        self.assertEqual({(r["kind"], r["state"], r["title"], r["machine"]) for r in rows},
+                         {("issue", "needs", "#31 needs you: Choose a lamp", None), ("flow", "needs", "Nothing has merged in Harbor for 9 h", None),
+                          ("runner", "offline", "Runner TIDE-01-build is offline", "Slipway"), ("feed", "needs", "GitHub can't be read right now", None),
+                          ("machine", "stuck", "Slipway is jammed", "Slipway"), ("alert", "stuck", "A run nobody lists", None),
+                          ("alert", "needs", "Something new", None)})
+        self.assertEqual({r["group"] for r in rows}, {"attention"})
+        for r in rows:
+            self.assertRegex(r["id"], work.ID)
+            j = self.w.job(r["id"])
+            self.assertEqual((j["verdict"]["state"], j["steps"]), (r["state"], []))
+        disk = next(r["id"] for r in rows if r["kind"] == "machine")
+        self.assertEqual([b["title"] for b in self.w.job(disk)["facts"]["blockers"]], ["Slipway: E: is nearly full", "Slipway is jammed"])
+        flow = self.w.job(next(r["id"] for r in rows if r["kind"] == "flow"))
+        self.assertEqual((flow["verdict"]["why"], flow["project"]), ("every check waits", "Harbor"))
+
+    def test_an_alert_about_known_work_makes_no_second_row(self):
+        self.pr_with_run()
+        self.live.checks = {(REPO, "a" * 40): [{"id": 70, "name": "Compile and test", "status": "in_progress"}]}
+        rows = self.look({"key": f"label:{REPO}:12", "kind": "label", "repo": REPO}, {"key": f"step:{REPO}:7:Build", "repo": REPO},
+                         {"key": f"checklong:{REPO}:70", "repo": REPO}, {"key": "problem:own-1", "kind": "check", "repo": REPO},
+                         {"key": f"automerge:{REPO}:12", "repo": REPO}, problems=[{"key": "own-1", "repo": REPO, "prs": [{"number": 12}]}])
+        self.assertEqual([r["kind"] for r in rows], ["pr"])
+        self.assertEqual(len(self.w.job(rows[0]["id"])["facts"]["blockers"]), 5)
+        self.assertEqual(self.w.id_of_alert("problem:own-1"), rows[0]["id"])
+        self.assertIsNone(self.w.id_of_alert(f"flow:{REPO}"))
+
+    def test_a_hold_that_takes_too_long_is_on_that_work(self):
+        m = {"name": "Slipway", "host": "TIDE-01", "online": True, "last_report": at(0),
+             "activities": [{"title": "Harbor film", "kind": "working", "since": at(400), "reservation_holder": True, "alive": True}]}
+        rows = self.look({"key": f"longhold:TIDE-01:{at(400)}"}, machines=[m])
+        self.assertEqual([(r["title"], r["kind"]) for r in rows], [("Harbor film", "machine")])
+        self.assertEqual(len(self.w.job(rows[0]["id"])["facts"]["blockers"]), 1)
+
+    def test_an_alert_rule_that_is_off_still_has_a_row_without_a_snooze(self):
+        rows = self.look({"key": f"flow:{REPO}", "kind": "flow", "repo": REPO}, told=False)
+        self.assertEqual((rows[0]["kind"], rows[0]["snoozed"], self.w.job(rows[0]["id"])["actions"]), ("flow", None, []))
+
+    def test_a_summary_project_says_no_more_than_that(self):
+        self.make(conf={"detail": {"Lantern": "summary"}})
+        secret = {"repo": OTHER, "title": "PRIVATE", "detail": "PRIVATE", "url": f"https://github.com/{OTHER}/issues/3"}
+        rows = self.look({**secret, "key": f"label:{OTHER}:3", "kind": "label"}, {**secret, "key": f"flow:{OTHER}", "kind": "flow"},
+                         {**secret, "key": f"base:{OTHER}:PRIVATE", "kind": "base"}, {**secret, "key": f"queued:{OTHER}:5"},
+                         {"key": "feed", "kind": "feed", "title": "GitHub can't be read right now", "detail": f"{OTHER}: 500"},
+                         bases=[{"repo": OTHER, "branch": "PRIVATE", "state": "red", "sha": "ab" * 6, "failing": [{"name": "PRIVATE", "tests": ["PRIVATE"]}]}])
+        self.assertEqual({r["kind"]: r.get("detail") for r in rows}, {"issue": "summary", "flow": "summary", "base": "summary", "alert": "summary", "feed": None})
+        text = json.dumps([self.view, [self.w.job(r["id"]) for r in rows]])
+        for word in ("PRIVATE", OTHER):
+            self.assertNotIn(word, text)
+        for key in (f"label:{OTHER}:3", f"flow:{OTHER}", f"base:{OTHER}:PRIVATE"):
+            self.assertIsNone(self.w.id_of_alert(key))
+        self.assertTrue(self.w.id_of_alert("feed"))
+
+
+class Queue(Base):
+    """What machines do, in the Live answer: whose it is, and why it waits."""
+    def entries(self, holder="Harbor film", conf=None):
+        self.pr_with_run()
+        self.status = {"project": "Harbor", "repo": REPO, "builds": {"builds": [{"id": "b1", "version": "2.0", "state": "queued", "job": 5, "created": at(3)}]},
+                       "machines": {"jobs": [{"id": 5, "recipe": "package", "state": "queued", "created": at(3)}]}}
+        self.make(conf=conf)
+        acts = [{"title": holder, "kind": "working", "since": at(30), "reservation_holder": True, "alive": True},
+                {"title": "PR check #12 (GitHub run 7)", "kind": "queued", "since": at(9), "position": 1},
+                {"title": "Fletchery build 2.0 (job #5)", "kind": "queued", "since": at(3), "detail": "running job #4 first · from main", "fletchery": True},
+                {"title": "A script", "kind": "queued", "since": at(1)}]
+        snap = {"machines": [{"name": "Slipway", "host": "TIDE-01", "online": True, "last_report": at(0), "activities": acts}],
+                "building": [{**acts[0], "machine": "Slipway"}], "queue": {"pools": [], "holds": [{**a, "machine": "Slipway"} for a in acts[1:]]}}
+        before = json.dumps(snap)
+        self.rows(snap)
+        got = self.w.label(snap)
+        self.assertEqual(json.dumps(snap), before)      # the feed's own rows are not changed
+        self.assertEqual(got["queue"]["holds"], [{**x, "machine": "Slipway"} for x in got["machines"][0]["activities"][1:]])
+        self.assertIn("project", got["building"][0])
+        return [(x["project"], x["why"]) for x in got["queue"]["holds"]]
+
+    def test_project_and_reason(self):
+        self.assertEqual(self.entries(), [("Harbor", "Behind Harbor film"), ("Harbor", "running job #4 first"), (None, "Behind Harbor film")])
+
+    def test_work_behind_a_summary_project_does_not_name_it(self):
+        self.assertEqual(self.entries("Lantern PRIVATE", {"detail": {"Lantern": "summary"}}), [("Harbor", None), ("Harbor", "running job #4 first"), (None, None)])
+        r = next(r for r in self.view["jobs"] if r["pr"] == 12)
+        self.assertEqual((r["project"], r.get("detail")), ("Harbor", None))
+        self.assertNotIn("PRIVATE", json.dumps(self.view))
+
+
 class Verdicts(Base):
     """Every rule through the whole path: machine report to row."""
     def observe(self, cpu, machine, minutes=6, **work_):
@@ -399,6 +524,7 @@ class Local(Base):
         self.assertEqual((r["kind"], r["workKind"], r["project"], r["step"], r["machine"]), ("local", "underwater-basket-check", "Harbor", "Shoot", "Slipway"))
         j = self.w.job(r["id"])
         self.assertEqual(j["evidence"]["progress"], {"done": 40, "total": 100, "unit": "frames"})
+        self.assertEqual(r["progress"], j["evidence"]["progress"])
         self.assertEqual((j["facts"]["artifacts"], [a["id"] for a in j["actions"]]), (["harbor.mp4"], []))
         self.assertEqual([(s["id"], s["hasLog"]) for s in j["steps"]], [("load", False), ("shoot", True)])
         self.assertEqual(self.w.job_log_tail(r["id"], "shoot", 3)["lines"], ["[a folder]", "token=[hidden]", "frame 2"])
@@ -418,6 +544,13 @@ class Local(Base):
         self.put(waitingFor={"reason": "a game to close", "since": at(300)})
         r = self.one()
         self.assertEqual((r["state"], r["waitingFor"], r["health"]), ("waiting", "a game to close", "waiting"))
+
+    def test_why_it_is_on_its_machine(self):
+        self.put(state="waiting", waitingFor={"reason": "a free PC"}, machineWhy="It stays on Slipway: D:\\Harbor\\film is only there\n" + "x" * 400)
+        rid = self.one()["id"]
+        why = self.w.job(rid)["facts"]["why"]
+        self.assertTrue(why.startswith("It stays on Slipway: [a folder]"), why)
+        self.assertLessEqual(len(why), 200)
 
     def test_waiting_behind_a_job_is_normal_until_that_job_is_dead(self):
         self.put()
@@ -463,7 +596,8 @@ class Local(Base):
         log = self.logs / "film.log"
         log.write_text("PRIVATE-LINE\n", encoding="utf-8")
         self.put(source="lantern", project="Lantern", title="Build the PRIVATE-NAME place with a very long description of everything that is in it, on and on and on", version="1.2",
-                 requestedBy="PRIVATE-PERSON", branch="PRIVATE-BRANCH", logPath=str(log), artifacts=["PRIVATE.rbxl"], verdict="PRIVATE-VERDICT",
+                 requestedBy="PRIVATE-PERSON", branch="PRIVATE-BRANCH", logPath=str(log), artifacts=["PRIVATE.rbxl"], verdict="PRIVATE-VERDICT", machineWhy="PRIVATE-WHY",
+                 progress={"done": 1, "total": 2, "unit": "PRIVATE-UNIT"},
                  waitingFor={"reason": "PRIVATE-REASON"}, steps=[{"id": "a", "name": "PRIVATE-STEP", "state": "running"}])
         (self.dir / "lantern" / "PRIVATE-FILE.json").write_text("{", encoding="utf-8")
         self.make(conf={"detail": {"Lantern": "summary"}})
@@ -653,13 +787,13 @@ class Fixture(unittest.TestCase):
         row = t.one()
         self.assertEqual(set(f["work"]), set(t.view))
         for r in f["work"]["jobs"]:
-            self.assertEqual(set(r) - {"detail"}, set(row), r["title"])
+            self.assertEqual(set(r) - {"detail"} | {"progress"}, set(row), r["title"])      # a field added later may be missing there
             self.assertIn(r["group"], work.GROUPS)
             self.assertRegex(r["id"], work.ID)
         self.assertEqual({r["group"] for r in f["work"]["jobs"]}, set(work.GROUPS))
         full = t.w.job(row["id"])
         for j in f["jobs"].values():
-            self.assertEqual(self.shape(j), self.shape(full), j["title"])
+            self.assertEqual({"progress": None, **self.shape(j)}, self.shape(full), j["title"])
             self.assertTrue({"id", "name", "state", "parent", "started", "seconds", "usualSeconds", "samples", "hasLog"} <= set(j["steps"][0]))
         self.assertEqual(set(f["log"]), set(t.w.job_log_tail(row["id"], "j70-s2")))
         self.assertEqual([r["id"] for r in f["work"]["jobs"]], [r["id"] for r in sorted(f["work"]["jobs"], key=lambda r: work.GROUPS.index(r["group"]))])

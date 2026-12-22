@@ -105,6 +105,64 @@ class Endpoints(Base):
         self.assertIsNone(s["work"])
         self.assertTrue(s["prs"])
 
+    def test_is_the_sign_in_good(self):
+        for error, last_ok, want in (("", at(1), True), ("", "", None), ("example/harbor: timed out", at(1), True), ("401 Bad credentials", at(1), False),
+                                     ("example/harbor: 401 Requires authentication", "", False), ("example/harbor-401: 500", "", None),
+                                     ("gh: To get started, please run: gh auth login", "", False)):
+            self.p.live.error, self.p.live.last_ok = error, last_ok
+            self.p._live_cache = (0.0, b"")
+            self.assertIs(self.body("/api/live", PHONE)["fresh"]["signed_in"], want, error)
+
+    def test_what_a_machine_does_names_its_project(self):
+        self.p.live.report("tide", {"host": "TIDE-01", "lease": {"purpose": "Harbor film", "since": at(5), "alive": True},
+                                    "queue": [{"purpose": "PR check #5 (GitHub run 70)", "since": at(2)}]})
+        s = self.body("/api/live", PHONE)
+        self.assertEqual([(x["project"], x["why"]) for x in s["queue"]["holds"]], [("harbor", "Behind Harbor film")])
+
+    def test_notifications_name_the_job(self):
+        alert = {"notify": True, "kind": "stuck", "title": "Slow", "detail": "", "since": at(9), "repo": REPO, "fired": 1, "group": REPO, "snoozed_until": None}
+        real = self.p.live.snapshot
+        self.p.live.snapshot = lambda: {**real(), "alerts": {"firing": [{**alert, "key": f"step:{REPO}:70:x"}, {**alert, "key": "gone:1"}], "pending": [],
+                                                             "cleared": [{**alert, "key": f"automerge:{REPO}:5", "cleared": 1}]}}
+        got = self.p.notices()
+        rid, other = self.row(5)["id"], self.p.work.id_of_alert("gone:1")
+        self.assertRegex(other, "^alert-")
+        self.assertEqual([x["work"] for x in got["live_alerts"] + got["live_cleared"]], [rid, other, rid])
+        self.assertNotIn("work", self.p.summary()["live_alerts"][0])
+        self.p.live_bytes = lambda: 1 / 0
+        self.assertEqual(len(self.p.notices()["live_alerts"]), 2)      # it is still sent
+
+
+class Switches(Base):
+    """POST /api/automation has the checks of every other control."""
+    def setUp(self):
+        super().setUp()
+        self.p.status_fn = lambda: {**STATUS, "automation_can_set": True, "recheck": {"enabled": False}}
+        self.p.actions["/api/automation"] = lambda d: self.calls.append(d) or {"ok": True}
+
+    def post(self, headers, port=None):
+        return self.ask("/api/automation", {"Content-Type": "application/json", **headers}, b'{"name": "recheck", "enabled": true}', port=port)[0]
+
+    def test_only_from_the_page_itself(self):
+        page = {**PHONE, "Origin": f"https://{HOSTNAME}"}
+        for wrong in ({"Origin": ""}, {"Origin": "https://evil.example"}, {"Host": "evil.example"}, {"Tailscale-User-Login": "x@example.com"}, {"Sec-Fetch-Site": "cross-site"}):
+            self.assertEqual(self.post({**page, **wrong}), 403, wrong)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.post(page), 200)
+        self.assertEqual(self.post({"Origin": f"http://127.0.0.1:{self.desk}"}, self.desk), 200)
+        self.assertEqual([c["_from"] for c in self.calls], [f"the phone ({USER})", "the window"])
+        self.assertIs(self.body("/api/summary", PHONE)["automation"]["recheck"]["can_set"], True)
+
+
+class SwitchesReadOnly(Switches):
+    extra = {"controls": False}
+
+    def test_only_from_the_page_itself(self):
+        self.assertEqual(self.post({**PHONE, "Origin": f"https://{HOSTNAME}"}), 403)
+        self.assertEqual(self.calls, [])
+        self.assertIs(self.body("/api/summary", PHONE)["automation"]["recheck"]["can_set"], False)
+        self.assertIs(self.body("/api/summary", port=self.desk)["automation"]["recheck"]["can_set"], True)
+
 
 class ReadOnly(Base):
     extra = {"controls": False}
@@ -136,6 +194,12 @@ class SummaryOnly(Base):
                     self.assertNotIn(word, text, path)
             for path in ("/api/summary", "/metrics", "/api/issues", "/api/v2/history?table=runs"):
                 self.assertNotIn("PRIVATE", answers[path], path)
+
+    def test_its_notifications_name_no_job(self):
+        self.row(5)
+        self.assertTrue(self.p.work.id_of_alert(f"step:{REPO}:70:x"))
+        self.assertIsNone(self.p.work.id_of_alert(f"step:{HIDDEN}:71:x"))
+        self.assertNotIn("lantern", json.dumps(self.p.notices()).lower())
 
     def test_the_row_says_what_a_summary_may(self):
         rows = self.body("/api/live", PHONE)["work"]["jobs"]
@@ -169,6 +233,8 @@ class MainProjectSummaryOnly(Base):
             self.assertEqual(self.ask(f"/api/v2/job/{r['id']}/log", PHONE)[0], 404)
         send = {"Origin": f"http://127.0.0.1:{self.desk}", "Content-Type": "application/json"}
         self.assertEqual(self.ask("/api/jobs/cancel", send, b'{"id": 7}', port=self.desk)[0], 403)
+        self.p.actions["/api/automation"] = self.p.actions["/api/restart"]
+        self.assertEqual(self.ask("/api/automation", send, b'{"name": "unjam", "enabled": true}', port=self.desk)[0], 403)
         self.assertEqual(STATUS["repo"], REPO)
 
 

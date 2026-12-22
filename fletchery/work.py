@@ -7,6 +7,8 @@ someone opens a job whose steps, failures or log are not known yet, a few times 
 - `collect()` takes one consistent look at all of that; `build()` turns it into rows. Both are quick and ask nobody.
 - One piece of work is one row: a PR, its runs, its agents, its place in a queue and the merge helper working on it share
   the PR's row. A branch or agent without a PR has a row of its own until the PR exists; its old id still finds it.
+- A failing branch, an issue that needs someone, a repository where nothing merges and every other alert is on the row of the
+  work it is about, or has a row of its own.
 - Every id is a short hash looked up among the rows made last. It is never part of a path, a command or a request.
 - `Work` keeps the memory between looks (workhist.py) and answers portal.py.
 
@@ -36,8 +38,8 @@ FAILED_DAYS = 7              # a failed run nobody repeated is listed this long
 FEED_LATE = 180
 DETAIL_PER_MINUTE = 20
 GROUPS = ("attention", "running", "waiting", "coding", "done")
-SEVERITY = {"stuck": 0, "failed": 1, "offline": 2, "running": 3, "cancelled": 4}     # inside "attention"
-STATE_GROUP = {"stuck": "attention", "failed": "attention", "offline": "attention", "running": "running", "waiting": "waiting",
+SEVERITY = {"stuck": 0, "failed": 1, "offline": 2, "running": 3, "needs": 3, "cancelled": 4}     # inside "attention"
+STATE_GROUP = {"stuck": "attention", "failed": "attention", "offline": "attention", "needs": "attention", "running": "running", "waiting": "waiting",
                "coding": "coding", "done": "done", "cancelled": "done"}
 HOSTED = re.compile(r"^(?:ubuntu|windows|macos)-[\w.-]+$", re.I)
 RUN_IN_TEXT = re.compile(r"\bGitHub run (\d{1,18})\b", re.I)
@@ -48,6 +50,12 @@ STEP_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,130}$")
 ACTIVE, FAILED = devwatch.ACTIVE, devwatch.FAILED
 RESULT = {"success": "done", "neutral": "done", "skipped": "skipped", "cancelled": "skipped"}
 ts = devwatch._ts
+# Alerts (devwatch.py, app.py, unjam.py) by the first word of their key.
+RUN_ALERTS = ("queued", "step", "long", "closed", "jobless")
+HOLD_ALERTS = ("specstall", "deadhold", "longhold", "idlehold", "queue")
+MACHINE_ALERTS = ("machine", "worker", "disk", "disklow", "diskfull", "diskfc", "commit", "restart", "jam", *HOLD_ALERTS)
+STUCK_ALERTS = ("queued", "jobless", "jam", "deadhold", "queue")
+JOB_NUMBER = re.compile(r"\(job #(\d{1,18})\)")
 
 
 def iso(t) -> str | None:
@@ -106,7 +114,7 @@ def collect(live, status: dict | None = None, snapshot: dict | None = None, loca
 class Card:
     """One piece of work while its row is being made."""
     __slots__ = ("kind", "key", "title", "repo", "pr", "branch", "base", "url", "project", "runs", "agents", "truths", "locals", "build",
-                 "job", "act", "pull", "failed", "last", "machine", "aliases", "partial", "seen", "id", "row", "hidden", "alerts", "words")
+                 "job", "act", "pull", "failed", "last", "machine", "aliases", "partial", "seen", "id", "row", "hidden", "alerts", "words", "health")
 
     def __init__(self, kind, key, title=None, repo=None, **over):
         for name in self.__slots__:
@@ -134,6 +142,8 @@ class Builder:
         self.snap = world["snapshot"]
         self.by_run: dict[int, Card] = {}
         self.by_check: dict[int, Card] = {}
+        self.acts: dict = {}         # (machine, since, title) of a machine's activity -> (its card, why it waits)
+        self.held: list = []         # (host, since, card): what each machine does, for the alerts that name a machine
         projects = self.snap.get("projects") or []
         self.projects = {r.lower(): p.get("name") for p in projects for r in p.get("repos") or []}
         self.org = {r["full_name"].lower(): bool(r.get("org")) for r in world["repos"]}
@@ -199,6 +209,12 @@ class Builder:
             c.project = c.project or self.project_of(c.repo)
         return c
 
+    def named(self, text, *more) -> str | None:
+        """What something waits behind, or None when that is work of a project that shows only a summary."""
+        hit = RUN_IN_TEXT.search(str(text or ""))
+        other = self.by_run.get(int(hit.group(1))) if hit else None
+        return None if self.privacy.of(text, *more, other.repo if other else None) else text
+
     # ---- is one job fine? ----
     def job_truth(self, c: Card, repo: str, run: dict, job: dict) -> None:
         kind, name = runner_kind(job.get("labels")), clean(job.get("name"), 120)
@@ -214,7 +230,7 @@ class Builder:
             m, place, q = ticket
             lease = m["lease"] or {}
             since = ts(q.get("since")) or None
-            holder = clean(lease.get("purpose"), 120)
+            holder = self.named(clean(lease.get("purpose"), 120))
             facts = {"state": "waiting", "waited": self.at - since if since else None, "holder": holder, "holder_alive": lease.get("alive"),
                      "waiting_for": f"its turn on {m['name']}" + (f", behind {holder}" if holder else ""), "normal_wait": True}
             v = stuck.judge(facts)
@@ -316,7 +332,7 @@ class Builder:
         elif online:
             busy = turn[2] if turn else []
             first = next((b for b in busy if b.get("runner") in {x.get("name") for x in online}), None)
-            if first:
+            if first and self.named(first.get("job") or first.get("name"), first.get("repo"), first.get("name")):
                 facts["behind"] = (f"#{first['pr']} " if first.get("pr") else "") + str(first.get("job") or first.get("name") or "")
                 facts["start_in"] = turn[1]
         return facts, turn[0] if turn else None
@@ -554,7 +570,7 @@ class Builder:
         jobs.update({k: {**jobs.get(k, {}), **v} for k, v in running.items() if k})
         why = {}
         for a in ((self.snap.get("queue") or {}).get("holds") or []):
-            hit = re.search(r"\(job #(\d+)\)", str(a.get("title") or "")) if a.get("fletchery") else None
+            hit = JOB_NUMBER.search(str(a.get("title") or "")) if a.get("fletchery") else None
             if hit:
                 why.setdefault(int(hit.group(1)), (a.get("machine"), str(a.get("detail") or "").split(" · ")[0]))
         repo = s.get("repo") or None
@@ -692,7 +708,8 @@ class Builder:
     # ---- machines ----
     def activities(self) -> None:
         """What a machine does that nothing above covers: a hold taken by hand, a script's own activity."""
-        shown = {(str(j["machine"] or "").lower(), n) for j in self.w["local"] for n in (j["title"].lower(), j["id"].lower())}
+        shown = {(str(j["machine"] or "").lower(), n): c for c in self.cards.values() for j in c.locals for n in (j["title"].lower(), j["id"].lower())}
+        by_job = {c.job.get("id"): c for c in self.cards.values() if c.job}
         by_number: dict = {}
         for c in self.cards.values():
             if c.kind == "pr":
@@ -701,9 +718,16 @@ class Builder:
             acts = m.get("activities") or []
             holder = next((a for a in acts if a.get("reservation_holder")), None)
             for a in acts:
-                title = clean(a.get("title"), 200)
-                if not title or a.get("fletchery"):
+                title, queued = clean(a.get("title"), 200), a.get("kind") == "queued"
+                key = (str(m.get("name") or "").lower(), str(a.get("since") or ""), str(a.get("title") or ""))
+                if not title:
                     continue
+                if a.get("fletchery"):
+                    hit, why = JOB_NUMBER.search(title), clean(str(a.get("detail") or "").split(" · ")[0], 120)
+                    self.acts[key] = (by_job.get(int(hit.group(1))) if hit else None, why if queued and why and not why.startswith("from ") else None)
+                    continue
+                behind = self.named(clean((holder or {}).get("title"), 120)) if queued and holder is not a else None
+                why = f"Behind {behind}" if behind else None
                 text = RUN_IN_TEXT.search(title)
                 c = self.by_run.get(a.get("run")) or (self.by_run.get(int(text.group(1))) if text else None)
                 c = c or self.cards.get("pr:" + str(a.get("change") or "").lower())
@@ -711,15 +735,18 @@ class Builder:
                 same = by_number.get(int(number.group(1))) if c is None and number else None
                 c = c or (same[0] if same and len(same) == 1 else None)
                 names = {str(m.get("name") or "").lower(), str(m.get("host") or "").lower()}
-                if c is None and any(host in names and (n == title.lower() or len(n) > 5 and n in title.lower()) for host, n in shown):
+                local = next((x for (host, n), x in shown.items() if host in names and (n == title.lower() or len(n) > 5 and n in title.lower())), None) if c is None else None
+                self.acts[key] = (c or local, why)
+                self.held.append((str(m.get("host") or m.get("name") or "").lower(), str(a.get("since") or ""), c or local))
+                if local is not None:
                     continue
-                queued, since = a.get("kind") == "queued", ts(a.get("since")) or None
+                since = ts(a.get("since")) or None
                 if c is not None and (a.get("run") or c.kind == "run") and any(t.get("job") for t in c.truths):
                     c.machine = c.machine or clean(m.get("name"), 60)
                     continue          # GitHub's own job says it already
                 fresh = bool(m.get("online"))
                 if queued:
-                    facts = {"state": "waiting", "waited": self.at - since if since else None, "holder": clean((holder or {}).get("title"), 120),
+                    facts = {"state": "waiting", "waited": self.at - since if since else None, "holder": behind,
                              "holder_alive": (holder or {}).get("alive"), "waiting_for": f"its turn on {clean(m.get('name'), 60)}", "normal_wait": True}
                 else:
                     gone = self.watch.holds(("gone", m.get("host"), title), a.get("alive") is False)
@@ -730,6 +757,7 @@ class Builder:
                 if c is None:
                     c = self.card("machine", f"{m.get('host')}|{a.get('since') or ''}|{title}", title, machine=clean(m.get("name"), 60), url=web(a.get("url")))
                     c.act = a
+                    self.acts[key], self.held[-1] = (c, why), (*self.held[-1][:2], c)
                 c.machine = c.machine or clean(m.get("name"), 60)
                 c.seen = max(c.seen or 0, ts(m.get("last_report"))) or None
                 v = stuck.judge(facts)
@@ -760,31 +788,118 @@ class Builder:
         c.agents.append({"name": "Merge helper", "state": "working", "since": None, "note": note})
         c.truth("running", "Merge helper", None, {"state": "running", "rule": "merge-helper", "head": "The merge helper works on it", "why": note, "evidence": {}, "unknown": []})
 
+    # ---- branches and alerts ----
+    def bases(self) -> None:
+        """A branch PRs merge into, while it fails or waits for its checks. The failed runs of a failing branch are that same
+        news, so they go into its row."""
+        for h in self.snap.get("bases") or []:
+            repo, branch, state = str(h.get("repo") or ""), clean(h.get("branch"), 120), h.get("state")
+            if not repo or not branch or state not in ("red", "checking"):
+                continue
+            runs = [c for c in self.cards.values() if c.kind == "run" and c.branch == branch and str(c.repo).lower() == repo.lower()]
+            if state == "checking" and any(r.get("status") in ACTIVE for c in runs for r in c.runs):
+                continue                          # the row of that run says it already
+            sha = str(h.get("sha") or "")
+            url = web(f"https://github.com/{repo}/commit/{sha}") if re.fullmatch(r"[0-9a-f]{7,40}", sha) else None
+            waiting = [n for n in (clean(x.get("name") if isinstance(x, dict) else x, 80) for x in h.get("waiting") or []) if n]
+            if state == "checking":
+                title = branch + (": check status incomplete" if not waiting else " is waiting for required checks" if h.get("required") else " has checks in progress")
+                c = self.card("base", f"{repo}@{branch}", title, repo, branch=branch, url=url, health=h)
+                c.truth("waiting", waiting[0] if waiting else None, None, {"state": "waiting", "rule": "branch", "head": "Waiting for its checks",
+                        "why": clean(h.get("reason"), 200) or (f"Waiting for {', '.join(waiting[:4])}." if waiting else None), "evidence": {}, "unknown": []},
+                        waiting=", ".join(waiting[:4]) or None)
+                continue
+            failing = [n for n in (clean(f.get("name"), 120) for f in h.get("failing") or [] if isinstance(f, dict)) if n]
+            fixes = [f"#{f['number']}" for f in h.get("fixes") or [] if isinstance(f, dict) and type(f.get("number")) is int]
+            held = h.get("held") if type(h.get("held")) is int else 0
+            why = " ".join(filter(None, (f"Failing: {', '.join(failing[:4])}." if failing else None, f"A fix is in line: {', '.join(fixes[:3])}." if fixes else "No fix is in line yet.",
+                                         f"{held} open pull request{' fails' if held == 1 else 's fail'} a check with the same name." if held else None)))
+            c = self.card("base", f"{repo}@{branch}", f"{branch} is failing", repo, branch=branch, url=url, health=h)
+            c.words += failing
+            c.truth("failed", failing[0] if failing else None, ts(h.get("since")) or None,
+                    {"state": "failed", "rule": "branch", "head": f"{branch} is failing", "why": why, "evidence": {}, "unknown": []})
+            for x in runs:
+                r = x.runs[0]
+                names = {clean(j.get("name"), 120) for j in self.w["jobs"].get(r["id"]) or [] if j.get("conclusion") in FAILED}
+                if x.truths and x.truths[0]["group"] == "attention" and not x.locals and any(n in names or x.failed and n.startswith(x.failed[0]["name"] or "\0") for n in failing):
+                    c.runs += x.runs
+                    c.failed += x.failed
+                    self.by_run[r["id"]] = c
+                    del self.cards[f"run:{x.key.lower()}"]
+
+    def about(self, key: str) -> list:
+        """The cards an alert is about, by its key. None of them is made here."""
+        kind, _, rest = str(key or "").partition(":")
+        first, _, tail = rest.partition(":")
+        number = int(tail.split(":")[0]) if re.match(r"\d{1,18}(?::|$)", tail) else None
+        get = lambda *names: [c for c in (self.cards.get(n.lower()) for n in names) if c is not None][:1]  # noqa: E731
+        if kind in RUN_ALERTS or kind == "jam" and number:
+            found = [self.by_run.get(number)]
+        elif kind in ("automerge", "label"):
+            found = get(f"pr:{rest.replace(':', '#')}", f"issue:{rest.replace(':', '#')}")
+        elif kind == "checklong":
+            found = [self.by_check.get(number)]
+        elif kind == "job":
+            found = [c for c in self.cards.values() if c.job and str(c.job.get("id")) == first]
+        elif kind == "problem":
+            group = next((g for g in self.snap.get("problems") or [] if g.get("key") == rest), {})
+            found = [c for p in group.get("prs") or [] for c in get(f"pr:{group.get('repo')}#{p.get('number')}")]
+        elif kind in ("base", "flow", "runner"):
+            found = get(f"{kind}:{first}@{tail}" if kind == "base" else f"{kind}:{rest}")
+        elif kind in ("feed", "extra"):
+            found = get("feed:github")
+        elif kind in HOLD_ALERTS:
+            found = [c for host, since, c in self.held if host == first.lower() and since and tail.startswith(since)][:1]
+        else:
+            found = []
+        found = [c for c in found if c is not None]
+        return found or (get(f"machine:{first}|offline", f"machine:{first}|alerts") if kind in MACHINE_ALERTS else get(f"alert:{key}"))
+
+    def alert_row(self, a: dict) -> Card:
+        """A row for an alert that no other row is about."""
+        key, repo, title, why = a["key"], a["repo"] or None, clean(a["title"], 200) or "An alert", clean(a["detail"], 300)
+        kind, _, rest = key.partition(":")
+        first = rest.partition(":")[0]
+        state = "stuck" if kind in STUCK_ALERTS else "offline" if kind in ("machine", "runner") else "failed" if kind == "base" else "needs"
+        over = {"url": web(a["url"])}
+        if kind in ("base", "flow", "runner"):
+            row = (kind, f"{first}@{rest[len(first) + 1:]}" if kind == "base" else rest)
+            if kind == "runner":
+                over["machine"] = clean(next((r.get("machine") for r in self.snap.get("runners") or [] if r.get("name") == rest), None), 60) or self.machine_name(rest)
+            elif kind == "base":
+                over["branch"] = clean(rest[len(first) + 1:], 120)
+        elif kind == "label":
+            row = "issue", rest.replace(":", "#")
+        elif kind in ("feed", "extra"):
+            row, why = ("feed", "github"), self.named(why)
+        elif kind in MACHINE_ALERTS:
+            m = next((m for m in self.snap.get("machines") or [] if first.lower() in (str(m.get("host") or "").lower(), str(m.get("name") or "").lower())), {})
+            row, over["machine"] = ("machine", f"{first}|alerts"), clean(m.get("name") or self.w["display"](first), 60)
+        else:
+            row = "alert", key
+        c = self.card(*row, title, repo, **over)
+        c.words += [x for x in (title, why) if x]
+        c.truth(state, None, ts(a["since"]) or None, {"state": state, "rule": "alert", "head": title, "why": why, "evidence": {}, "unknown": []}, title=title)
+        return c
+
     # ---- rows ----
     def snoozes(self) -> None:
-        """Hang each alert on the work it is about, so a snoozed one is shown as snoozed."""
-        problems = {f"problem:{g.get('key')}": g for g in self.snap.get("problems") or []}
-        jobs = {c.job.get("id"): c for c in self.cards.values() if c.job}
-        alerts = self.snap.get("alerts") or {}
-        for a in (alerts.get("firing") or []) + (alerts.get("pending") or []):
+        """Hang each alert on the work it is about, so a snoozed one is shown as snoozed. One that is about no row gets a row."""
+        alerts, seen, made = self.snap.get("alerts") or {}, set(), set()
+        told = {str(a.get("key") or ""): a for a in (alerts.get("firing") or []) + (alerts.get("pending") or [])}
+        for a in (self.snap.get("blockers") or []) + list(told.values()):
             key = str(a.get("key") or "")
-            hit = re.match(r"^(\w+):(?:([^:/]+/[^:/]+):)?(\d+)", key)
-            found = []
-            if hit and hit.group(2) and hit.group(1) in ("queued", "step", "long", "closed", "jobless"):
-                found = [self.by_run.get(int(hit.group(3)))]
-            elif hit and hit.group(2) and hit.group(1) in ("automerge", "label"):
-                found = [self.cards.get(f"pr:{hit.group(2)}#{hit.group(3)}".lower())]
-            elif hit and hit.group(2) and hit.group(1) == "checklong":
-                found = [self.by_check.get(int(hit.group(3)))]
-            elif hit and hit.group(1) == "job":
-                found = [jobs.get(int(hit.group(3)))]
-            elif key in problems:
-                found = [self.cards.get(f"pr:{problems[key].get('repo')}#{p.get('number')}".lower()) for p in problems[key].get("prs") or []]
-            elif key.startswith("machine:"):
-                found = [self.cards.get(f"machine:{key[8:]}|offline".lower())]
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            a = {**{k: a.get(k) for k in ("kind", "key", "title", "detail", "url", "since", "repo")}, "on": key in told, "snoozed_until": (told.get(key) or {}).get("snoozed_until")}
+            found = self.about(key)
+            # A machine's alerts share one row, which shows the worst of them.
+            if not found or found[0].id in made and found[0].kind == "machine":
+                found = [self.alert_row(a)]
+                made.add(found[0].id)
             for c in found:
-                if c is not None:
-                    c.alerts.append(a)
+                c.alerts.append(a)
 
     def stale(self, c: Card) -> float | None:
         """Seconds since what the row says was last confirmed."""
@@ -807,7 +922,8 @@ class Builder:
         t = min(c.truths, key=lambda t: (GROUPS.index(t["group"]), SEVERITY.get(t["state"], 9) if t["group"] == "attention" else 0,
                                          t["turn"] or 10 ** 7, t["since"] or self.at))
         v, facts = t["verdict"] or {}, t.get("facts") or {}
-        until = [a.get("snoozed_until") for a in c.alerts]
+        until = [a["snoozed_until"] for a in c.alerts if a["on"]]
+        c.title = t.get("title") or c.title
         log_age = facts.get("log_age")
         last = max(filter(None, (c.last, self.at - log_age if log_age is not None else None, c.seen)), default=None)
         c.machine = c.machine or self.machine_name((t.get("job") or {}).get("runner_name"))
@@ -817,7 +933,8 @@ class Builder:
             "snoozed": iso(min(until)) if until and all(until) else None, "kind": c.kind,
             # beyond the contract's row, for the list itself
             "machine": c.machine, "last": iso(last), "waitingFor": t.get("waiting") or (facts.get("waiting_for") if t["state"] in ("waiting", "stuck") else None),
-            "health": v.get("state"), "note": v.get("head") if t["group"] == "attention" else None,
+            "health": v.get("state"), "note": v.get("head") if t["group"] == "attention" and v.get("head") != c.title else None,
+            "progress": facts.get("progress") if t["state"] in ("running", "waiting", "stuck") else None,
             "workKind": next((j["kind"] for j in c.locals if j["kind"]), None), "version": next((j["version"] for j in c.locals if j["version"]), None),
             "stale": None if (s := self.stale(c)) is None else round(s)}
         c.hidden = self.privacy.of(c.project, c.repo, c.title, c.branch, c.machine, *c.words, *(x for a in c.agents for x in (a["name"], a["note"])),
@@ -833,6 +950,7 @@ class Builder:
         self.agents()
         self.runs()
         self.pull_truths()
+        self.bases()
         self.builds()
         self.local_jobs()
         self.activities()
@@ -866,7 +984,9 @@ def summary_row(c: Card) -> dict:
     full = c.row
     # A PR, a build and a local job have a title of their own. A commit message, a reservation's purpose or an agent's
     # thread is somebody's text, so those only say what they are.
-    title = {"agent": f"{c.hidden}: agent at work", "machine": f"{c.hidden}: work on a machine", "run": f"{c.hidden}: GitHub run"}.get(c.kind) or clean(c.title, 80)
+    title = {"agent": f"{c.hidden}: agent at work", "machine": f"{c.hidden}: work on a machine", "run": f"{c.hidden}: GitHub run",
+             "base": f"{c.hidden}: a branch", "issue": f"{c.hidden}: an issue", "flow": f"{c.hidden}: merging", "runner": f"{c.hidden}: a runner", "feed": "GitHub",
+             "alert": f"{c.hidden}: an alert"}.get(c.kind) or clean(c.title, 80)
     return {**dict.fromkeys(full), "id": c.id, "group": full["group"], "state": full["state"], "title": title, "project": c.hidden, "agents": [],
             "kind": c.kind, "machine": full["machine"], "since": full["since"], "last": full["last"], "workKind": full["workKind"],
             "version": full["version"], "detail": "summary"}
@@ -1111,6 +1231,35 @@ class Work:
         with self._lock:
             self._cards, self._builder = found, b
         return {"v": VERSION, "jobs": [c.row for c in cards], "partial": b.partial}
+
+    def label(self, snapshot: dict) -> dict:
+        """The parts of the Live answer that list what machines do, each entry with its `project` and, while it waits, `why`.
+        Call it after `view()` of the same answer. The feed's own lists stay as they are."""
+        with self._lock:
+            b = self._builder
+
+        def one(a, machine):
+            c, why = b.acts.get((str(machine or "").lower(), str(a.get("since") or ""), str(a.get("title") or ""))) or (None, None)
+            return {**a, "project": (c.hidden or clean(c.project, 60)) if c else None, "why": why}
+        out = {}
+        if snapshot.get("machines"):
+            out["machines"] = [{**m, "activities": [one(a, m.get("name")) for a in m.get("activities") or []]} for m in snapshot["machines"]]
+        if snapshot.get("building"):
+            out["building"] = [one(a, a.get("machine")) for a in snapshot["building"]]
+        if (snapshot.get("queue") or {}).get("holds"):
+            out["queue"] = {**snapshot["queue"], "holds": [one(a, a.get("machine")) for a in snapshot["queue"]["holds"]]}
+        return out
+
+    def _open_id(self, cards) -> str | None:
+        with self._lock:
+            return next((c.id for c in cards if c is not None and not c.hidden and self._cards.get(c.id) is c), None)
+
+    def id_of_alert(self, key: str) -> str | None:
+        """The job an alert is about, for a notification. None when it has no row, or its project shows only a summary."""
+        return self._open_id(self._builder.about(str(key or ""))) if self._builder else None
+
+    def id_of_build(self, build_id) -> str | None:
+        return self._open_id([self._cards.get(work_id("build", f"b|{build_id}"))])
 
     def routes(self) -> list:
         at, rows = self._routing
@@ -1363,8 +1512,11 @@ class Work:
                 out["why"] = ("GitHub's own machines run this job" if runner_hosted(job) else
                               "The only machine with these labels" if whole and len(fits) == 1 else "GitHub chose a free runner with these labels")
                 out["machine"] = b.machine_name(job.get("runner_name")) if not runner_hosted(job) else "GitHub"
+        if c.health and not out["commit"] and re.fullmatch(r"[0-9a-f]{7,40}", str(c.health.get("sha") or "")):
+            out["commit"] = c.health["sha"]
         j = t.get("local") or (c.locals[0] if c.locals else None)
         if j:
+            out["why"] = j["machine_why"] or out["why"]
             out.update(kind=j["kind"], lane=j["lane"], requestedBy=j["requested_by"], exitCode=j["exit_code"], result=j["verdict"], artifacts=j["artifacts"],
                        commit=out["commit"] or j["commit"], machine=out["machine"] or j["machine"])
             if out["queuedSeconds"] is None and j["queued"]:
@@ -1384,6 +1536,11 @@ class Work:
 
     def _failures(self, c: Card, partial: list) -> list:
         out = []
+        if c.health and c.health.get("state") == "red":      # the feed knows which checks and tests: GitHub is not asked again
+            for f in c.health.get("failing") or []:
+                name = clean(f.get("name"), 160)
+                out += [{"name": clean(n, 160), "message": f"In {name}"} for n in f.get("tests") or [] if clean(n, 160)] or [{"name": name, "message": None}]
+            return out[:30]
         for f in c.failed[:4]:
             if f.get("again"):
                 continue
@@ -1440,7 +1597,7 @@ class Work:
                 add("job-cancel", "Cancel job", {"path": "/api/jobs/cancel", "data": {"id": c.job["id"]}}, confirm="Cancel this job?")
             else:
                 add("job-retry", "Run again", {"path": "/api/jobs/retry", "data": {"id": c.job["id"]}})
-        for a in c.alerts[:1]:
+        for a in [a for a in c.alerts if a["on"]][:1]:
             on = bool(a.get("snoozed_until"))
             add("snooze", "Show alerts again" if on else "Snooze for an hour", {"path": "/api/alerts/snooze", "data": {"key": a["key"], "hours": 0 if on else 1}})
         return out
