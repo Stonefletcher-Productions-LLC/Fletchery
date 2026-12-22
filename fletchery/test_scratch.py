@@ -23,7 +23,7 @@ def git(cwd, *args):
 class ScratchTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="fletchery-scratch-")).resolve()
-        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.addCleanup(scratch._remove_tree, self.tmp)
         # Rechecks use the same controlled process view as the initial pass in these fixtures.
         process_view = patch.object(scratch, "command_lines", return_value=[])
         process_view.start()
@@ -55,6 +55,41 @@ class ScratchTest(unittest.TestCase):
             (path / folder).mkdir(parents=True)
             (path / folder / "big.bin").write_bytes(b"x" * 1000)
         return path
+
+    def test_scoped_nested_project(self):
+        import collector
+        path = self.worktree("nested")
+        other = self.worktree("dirty")
+        (other / "Source.cpp").write_text("changed")
+        for wt in (path, other):
+            (wt / "ue").mkdir()
+            (wt / "Intermediate").rename(wt / "ue" / "Intermediate")
+        foreign = self.root / "foreign"
+        git(self.tmp, "clone", "-q", str(self.remote), str(foreign))
+        (foreign / "ue" / "Intermediate").mkdir(parents=True)
+        policy = dict(repository=str(self.host), roots=[str(self.root)], engine="ue", mode="trim")
+        with patch.object(time, "time", return_value=self.later):
+            preview = collector.collect(policy, self.tmp / "state", False)
+            self.assertEqual(len(preview["trimmed"]), 1, preview)
+            self.assertTrue((path / "ue" / "Intermediate").exists())
+            result = collector.collect(policy, self.tmp / "state", True)
+        self.assertFalse(result["error"])
+        self.assertFalse((path / "ue" / "Intermediate").exists())
+        for wt in (foreign, other):
+            self.assertTrue((wt / "ue" / "Intermediate").exists())
+
+    def test_capture_rules_are_a_list(self):
+        import collector
+        with self.assertRaisesRegex(ValueError, "lists of rules"):
+            collector.collect(dict(repository=str(self.host), roots=[str(self.root)], captures=str(self.root)),
+                              self.tmp / "state", True)
+
+    def test_scoped_unreadable_process(self):
+        import collector
+        with patch.object(scratch, "command_lines", side_effect=scratch.Blind("hidden", [], ["git"])):
+            result = collector.collect(dict(repository=str(self.host), roots=[str(self.root)], mode="remove"),
+                                       self.tmp, True)
+        self.assertEqual(result["waiting"], "hidden")
 
     def run_pass(self, **kw):
         kw.setdefault("lines", [])

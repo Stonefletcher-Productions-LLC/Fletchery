@@ -1,0 +1,105 @@
+# Machine garbage collection
+
+Use one scheduled invocation of Fletchery per machine. This runs independently of the selected dashboard project and the desktop window. Use a private JSON file outside all checkouts.
+
+    python -m fletchery collect --profile machine.json
+    python -m fletchery collect --profile machine.json --apply
+
+The first command previews actions. The second writes collection/latest.json, a summary and a per-project quarantine plan beside the profile. It shares the scratch engine with the backend and worker. Give each path one owner. Do not register the same roots for a worker, backend and machine pass.
+
+~~~json
+{
+  "projects": {
+    "Sample": {
+      "repository": "E:/Repos/Sample",
+      "roots": ["E:/Worktrees"],
+      "engine": "ue",
+      "mode": "remove",
+      "removeDays": 7,
+      "keep": ["Sample-Shipping-*"],
+      "captures": [{"root": "E:/Scratch/Sample-captures", "thin": "report"}]
+    },
+    "Existing": {"nightlyTask": "Existing maintenance"}
+  }
+}
+~~~
+
+The default mode is report. Other modes are off, trim and remove. Only registered linked worktrees of the specified primary checkout directly under a listed root qualify. Use engine "." for a root-level Unreal project. Trim clears ignored compiler output after 24 idle hours. Removal requires a clean pushed checkout, a day on the plan and a week in quarantine beside the primary repository. Keep quarantine and worktrees on the same volume. Branches remain. Lock a worktree with git worktree lock or put a .keep file inside to protect it. Hidden processes defer worktree changes.
+
+Unknown settings are refused, so a misspelt one is an error and never a silent default.
+
+## Drives
+
+Name every drive in `drives`. Each run records its size, free space, the change since the last run and an estimate of the days until it is full (from the last week, once there are six hours of history). `folders` lists the biggest known folders with an owner and a policy; each is measured about once a day, or every `everyHours`.
+
+~~~json
+"maxMinutes": 30,
+"drives": {
+  "E:": {"lowGB": 150, "floorGB": 60, "folders": [{"path": "E:/Scratch", "owner": "Sample", "policy": "frame rules"}]},
+  "F:": {"lowGB": 100, "floorGB": 40, "floorAction": "Pause the capture queue."}
+}
+~~~
+
+Below `lowGB` a rule on that drive uses its own `low` times, if it states any. They may only be shorter than the normal ones, and never under 8 hours. Other drives are not affected. Below `floorGB` the summary warns and repeats `floorAction`. Keep `maxMinutes` under the scheduled task's time limit.
+
+## Captured frames
+
+`captures` is a list of roots. Only files named `frame-<digits>.bmp` or `.png` are ever changed. `convert` and `thin` are each `off`, `report` or `on`.
+
+~~~json
+"captures": [{
+  "root": "F:/Captures", "owner": "Sample", "convert": "report", "thin": "report",
+  "convertIdleHours": 24, "thinIdleHours": 168, "low": {"thinIdleHours": 72}, "convertMinutes": 10,
+  "only": ["batch1/take1"], "hold": {"batch1/keep": "still in review"}, "skip": ["slot"],
+  "queue": "F:/Captures/slot",
+  "gameHold": {"log": "F:/Captures/slot/game-watch.log", "process": "game-watch.ps1"}
+}]
+~~~
+
+- `convert` writes a PNG, reads it back, compares every pixel and then removes the BMP. It leaves CONVERTED-TO-PNG.txt in the folder and keeps file times. It needs Pillow. Scripts that read frame-*.bmp by name must accept PNG first.
+- `thin` keeps the first frame, the last and every twelfth of a run of at least `minFrames` (60) with no number missing. A thinned run is recognised and left. While `convert` is on, BMP runs are converted first.
+- With `only`, everything else under the root is held. `hold` gives a reason; `skip` is never entered. A .keep file protects its folder and everything below it.
+- `queue` is a folder with tickets, waiting and jobs. Conversion waits while tickets holds a .running file. Folders that a waiting job's run.ps1 names are in use. `gameHold` makes conversion wait unless its process runs and the last line of its log is not "holding".
+- A folder is in use when a process names it, anything else in the same folder directly under the root, or the root itself.
+- A file that appears, changes or is open stops work in that folder. The next run goes on.
+
+## Build output
+
+Build folders that are not checkouts are held unless released by name. The contents of the listed subfolders go; the subfolders stay, so junctions to them keep working.
+
+~~~json
+"builds": [{
+  "root": "F:/Builds", "owner": "Sample", "mode": "report", "idleHours": 72,
+  "release": {"SampleOld": ["Binaries", "Intermediate"]}, "hold": {"SampleNew": "in use"},
+  "linkedFrom": ["E:/Worktrees/sample/out"]
+}]
+~~~
+
+Junctions up to five levels under `linkedFrom` are resolved, so a process that names only the source tree still counts as using the build. A target that holds a link, a .keep file or a checkout is refused. `ignoredByGit` is for a root that is itself a checkout: a target must also be ignored and hold no tracked file.
+
+## Results
+
+An applied run writes `collection/latest.json`, `summary.txt` and one line in `history.jsonl` (the last 1000 runs). A preview writes `preview.json` and `preview.txt` instead. Both keep the folder sizes in `folders.json`. `running.json` exists only during an applied run; if the next run finds one, it reports that the last did not finish.
+
+Stable keys of the receipt, `schema` 2. New keys may be added; these keep their meaning. Sizes are bytes.
+
+| Key | Meaning |
+|---|---|
+| `schema`, `checked_at`, `finished_at`, `apply` | Version, UTC times, and whether changes were allowed |
+| `drives.<name>` | `total_bytes`, `free_bytes`, `level` (ok, low, floor, unknown), `change_bytes`, `loses_bytes_per_day`, `days_until_full` (null: not known, or not filling) |
+| `folders[]` | `path`, `drive`, `owner`, `policy`, `bytes`, `measured_at`, `change_bytes`, `error`, biggest first |
+| `freed_bytes` | `total` and `by_drive`: what was really freed |
+| `why_nothing.<drive>[]` | For each rule that freed nothing, why |
+| `seconds` | How long each project and the folder sizes took |
+| `summary[]`, `needs_person[]`, `errors[]` | Plain sentences to show as they are |
+| `projects.<name>` | The worktree pass as before (`kept`, `planned`, `trimmed`, `quarantined`, `removed`, `attention`, `waiting`), plus `frames[]` and `builds[]`, one per rule |
+| `projects.<name>.frames[]` | `root`, `convert` and `thin` (each `mode`, `waiting`, `stopped`, `freed_bytes`, `errors`, `groups`), `folders[]` with a verdict for each step |
+| `projects.<name>.builds[]` | `root`, `mode`, `waiting`, `would_free_bytes`, `freed_bytes`, `folders[]` with a `status` |
+
+A verdict or status is one word, then a colon and the detail: ready, done, held, young, busy, unusual, short, later, cleared or error. `groups` adds up `folders`, `bytes` and `saves` for each word.
+
+Windows hides the command lines of elevated programs from a normal account. The pass then reports everything and changes nothing. Run the task with highest privileges to avoid this.
+
+## Existing maintenance
+
+For a project with additional LFS, alert or build-slot policies, nightlyTask names an existing Task Scheduler action at the Windows task root. Fletchery observes it while its triggers are enabled. When an administrator disables all its triggers but leaves the action enabled, Fletchery starts it on the first applied pass from 03:15 local time if it has not run since then. The collector account must have permission to start the action. Check managed, state and lastResult in the receipt. Restore the original triggers to return ownership. Never configure a task that starts the collector itself. With nightlyLogs, the folder of its logs, error lines in the newest log are shown as errors even when the task ended with code 0.

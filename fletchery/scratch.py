@@ -189,9 +189,24 @@ def readable_lines(rows: list[tuple[int, str, str]], own_pid: int | None = None)
     return lines
 
 
+LOOKS, LOOK_PAUSE = 4, 3.0
+
+
 def command_lines() -> list[str]:
     """Every process's command line, forward slashes, lower case. Raises when Windows cannot be asked or the answer
-    is not whole (readable_lines): a pass that cannot see who is running touches nothing."""
+    is not whole (readable_lines): a pass that cannot see who is running touches nothing. A program that is just
+    starting or ending shows no command line for a moment (one shell is enough to hold up a whole pass), so an
+    incomplete list is asked for again. Only a list that is whole by itself is ever used."""
+    for look in range(LOOKS):
+        try:
+            return _ask_command_lines()
+        except Blind:
+            if look == LOOKS - 1:
+                raise
+            time.sleep(LOOK_PAUSE)
+
+
+def _ask_command_lines() -> list[str]:
     if os.name != "nt":
         lines = []
         for proc in Path("/proc").glob("[0-9]*/cmdline"):
@@ -312,8 +327,17 @@ def _worktree_entry(path: Path) -> dict:
     return mine
 
 
-def _removable(path: Path) -> str:
+def _check_project(path, repository):
+    expected = Path(_git(Path(repository), "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    actual = Path(_git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    if actual != expected or not _git(path, "branch", "--show-current"):
+        raise RuntimeError("Different repository or detached checkout")
+
+
+def _removable(path: Path, repository="") -> str:
     """Raise unless every byte of work in this worktree is provably elsewhere. Returns the branch (or the HEAD)."""
+    if repository:
+        _check_project(path, repository)
     entry = _worktree_entry(path)
     if entry["locked"]:
         raise RuntimeError("locked worktree")
@@ -329,6 +353,15 @@ def _removable(path: Path) -> str:
     head = _git(path, "rev-parse", "HEAD")
     if not _git(path, "for-each-ref", "--count=1", "--contains", head, "refs/remotes"):
         raise RuntimeError("unpushed commits (HEAD is in no remote branch)")
+    if repository:
+        # Only allow disposable compiler output in scoped worktrees.
+        for name in _git(path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z").split("\0"):
+            if name == "ue/Saved/UnrealBuildTool/BuildConfiguration.xml":
+                continue  # Copied outside quarantine before final deletion.
+            if name and not name.startswith(tuple(prefix + folder + "/" for prefix in ("", "ue/")
+                                                  for folder in ("Intermediate", "Binaries", "DerivedDataCache"))):
+                raise RuntimeError(f"unique ignored files ({name[:80]})")
+        return _git(path, "branch", "--show-current") or head
     ignored = _git(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
     for name in ignored.split("\0"):
         parts = Path(name.rstrip("/")).parts if name else ()
@@ -382,7 +415,7 @@ def _candidates(root: Path, keep, disposable, guard) -> list[Path]:
 def retain(roots, keep=(), mode: str = "trim", trim_hours: float = 24.0, remove_days: float = 7.0, disposable=(),
            protected=(), backup_dir: str = "", urgent: bool = False, dry_run: bool = False, sizes: bool = False,
            trim_dirs=TRIM_DIRS, lines=None, now: float | None = None, plan_file: str = "", plan_hours: float = 24.0,
-           quarantine_dir: str = "", quarantine_days: float = 7.0) -> dict:
+           quarantine_dir: str = "", quarantine_days: float = 7.0, repository: str = "") -> dict:
     """One pass over the folders directly under each root. See the module text for the rules. `keep` and `disposable`
     are folder-name patterns (fnmatch, case-insensitive); `protected` are paths never entered (a folder that is, or
     holds, one is skipped). `lines` are process command lines (tests); by default they are read once per pass.
@@ -425,6 +458,13 @@ def retain(roots, keep=(), mode: str = "trim", trim_hours: float = 24.0, remove_
                 children = []
             summary["named"] += [str(c) for c in children if named_by(c, lines)]
         guard = [Path(p).resolve() for p in protected if p]
+        # On shared drives only consider linked checkouts registered by this project.
+        registered = None
+        if repository:
+            records = _git(Path(repository), "worktree", "list", "--porcelain", "-z").split("\0\0")
+            registered = {Path(row.split("\0", 1)[0][9:]) for row in records[1:]
+                          if row.startswith("worktree ") and "\0branch refs/heads/" in row
+                          and "\0locked" not in row and "\0prunable" not in row}
         before = _read_plan(plan_file)
         backup_root = Path(backup_dir).resolve() if backup_dir else None
         if backup_root:
@@ -437,7 +477,9 @@ def retain(roots, keep=(), mode: str = "trim", trim_hours: float = 24.0, remove_
                 summary["kept"].append({"path": str(root), "reason": "Scratch root is a link"})
                 continue
             root = root.resolve()
-            for path in _candidates(root, keep, disposable, guard):
+            candidates = (_candidates(root, keep, disposable, guard) if registered is None else
+                          sorted(p for p in registered if p.parent == root))
+            for path in candidates:
                 try:
                     entry = {"path": str(path)}
                     if _reparse(path):
@@ -449,12 +491,24 @@ def retain(roots, keep=(), mode: str = "trim", trim_hours: float = 24.0, remove_
                         raise RuntimeError("Fletchery's own or a protected folder")
                     kind = _kind(path)
                     entry["kind"] = kind
+                    if registered is not None:
+                        if named_by(resolved, lines):
+                            raise RuntimeError("A running process names it")
+                        if kind != "worktree" or _has_links(path):
+                            raise RuntimeError("Not a linked checkout or contains links")
+                        _check_project(path, repository)
+                        if _git(path, "status", "--porcelain", "--untracked-files=all"):
+                            raise RuntimeError("Uncommitted work")
+                        if any(x[0] != "H" for x in _git(path, "ls-files", "-v").splitlines() if x):
+                            raise RuntimeError("Hidden index entries")
+                        if any(p.name.lower() in (".keep", ".git") and p != path / ".git" for p in path.rglob("*")):
+                            raise RuntimeError("Protected or nested checkout")
                     is_disposable = kind == "plain" and _matches(path.name, disposable)
                     if kind == "plain" and not is_disposable:
                         raise RuntimeError("Not a git checkout and not a disposable pattern; left alone")
                     # A file time in the future (a clock change, a copied tree) counts as used just now.
                     # A job that writes only to <folder>-results or <folder>-logs is still this folder's job.
-                    newest = max([_shallow_newest(path), _git_activity(path) if kind == "worktree" else 0]
+                    newest = max([_shallow_newest(path, 1000 if registered is not None else 3), _git_activity(path) if kind == "worktree" else 0]
                                  + [_shallow_newest(sibling) for sibling in _siblings(path)])
                     idle_hours = max(0.0, now - newest) / 3600
                     entry["idle_hours"] = round(idle_hours, 1)
@@ -475,7 +529,7 @@ def retain(roots, keep=(), mode: str = "trim", trim_hours: float = 24.0, remove_
                     block = ""
                     if old_enough and kind == "worktree":
                         try:
-                            branch = _removable(path)
+                            branch = _removable(path, repository)
                         except RuntimeError as exc:
                             block = str(exc)
                         else:
@@ -532,8 +586,8 @@ def retain(roots, keep=(), mode: str = "trim", trim_hours: float = 24.0, remove_
                     continue
                 seen_q.add(str(qroot))
                 backup_to = backup_root if backup_root else None
-                _purge(qroot, now, purge_dry, backup_to, summary)
-        if plan_file:
+                _purge(qroot, now, purge_dry or bool(summary["waiting"] and repository), backup_to, summary, repository, lines)
+        if plan_file and not dry_run and act:
             _write_plan(plan_file, summary["planned"])
     except Exception as exc:
         summary["error"] = f"{type(exc).__name__}: {exc}"[:1000]
@@ -588,7 +642,7 @@ def _quarantine(path: Path, qroot: Path, branch: str, head: str, now: float, day
     return target
 
 
-def _purge(qroot: Path, now: float, dry_run: bool, backup_root, summary: dict) -> None:
+def _purge(qroot: Path, now: float, dry_run: bool, backup_root, summary: dict, repository="", lines=()) -> None:
     """Remove this module's own quarantined worktrees whose time is up. Only entries it moved itself, only worktrees,
     only while still clean and pushed, and with `git worktree remove` without --force."""
     if not qroot.is_dir() or _reparse(qroot):
@@ -599,7 +653,7 @@ def _purge(qroot: Path, now: float, dry_run: bool, backup_root, summary: dict) -
             if doc.get("by") != BY or float(doc.get("purgeAfter") or 0) <= 0 or now < float(doc["purgeAfter"]):
                 continue
             target = qroot / str(doc.get("entry") or "")
-            if target.parent != qroot or not doc.get("entry"):
+            if target.parent != qroot or not doc.get("entry") or target.name != doc["entry"] or target.name in (".", ".."):
                 continue
             entry = {"path": str(target), "original": doc.get("original"), "kind": "worktree"}
             if not target.exists():
@@ -609,9 +663,20 @@ def _purge(qroot: Path, now: float, dry_run: bool, backup_root, summary: dict) -
             try:
                 if _reparse(target) or _kind(target) != "worktree":
                     raise RuntimeError("no longer a worktree")
-                branch = _removable(target)
+                if repository and (_has_links(target) or named_by(target, lines) or
+                                   _git(target, "rev-parse", "HEAD") != doc.get("head")):
+                    raise RuntimeError("Quarantined checkout changed or busy")
+                branch = _removable(target, repository)
                 size = _quick_size(target)
                 if not dry_run:
+                    if repository:
+                        config = target / "ue/Saved/UnrealBuildTool/BuildConfiguration.xml"
+                        if config.is_file():
+                            if not backup_root:
+                                raise RuntimeError("No backup location for build settings")
+                            dest = Path(backup_root) / str(doc["entry"])
+                            dest.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(config, dest / config.name)
                     if backup_root:
                         _backup_logs(target, Path(backup_root) / str(doc["entry"]))
                     common = Path(_git(target, "rev-parse", "--path-format=absolute", "--git-common-dir"))
