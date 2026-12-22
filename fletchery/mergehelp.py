@@ -95,6 +95,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import threading
 import time
@@ -991,8 +992,7 @@ class MergeHelper:
         wt = self.work_root(pr.get("repo") or "") / f"pr-{pr['number']}"
         base = self._job_base(pr, self.setting("base"))
         if wt.exists():
-            self._git(["worktree", "remove", "--force", str(wt)], repo_dir, check=False)
-            shutil.rmtree(wt, ignore_errors=True)
+            self._drop_worktree(repo_dir, wt)
         self._git(["fetch", "--no-tags", "origin", f"+refs/heads/{base}:refs/remotes/origin/{base}",
                    f"+refs/heads/{pr['head']}:refs/remotes/origin/{pr['head']}"], repo_dir, timeout=3600)
         got = self._git(["rev-parse", f"refs/remotes/origin/{pr['head']}"], repo_dir).stdout.strip()
@@ -1004,8 +1004,16 @@ class MergeHelper:
         return wt
 
     def _drop_worktree(self, repo_dir: Path, wt: Path) -> None:
-        self._git(["worktree", "remove", "--force", str(wt)], repo_dir, check=False)
-        shutil.rmtree(wt, ignore_errors=True)
+        # Python first: it removes a junction itself, while git on Windows empties the folder the junction points to.
+        def writable(func, name, _exc):
+            try:
+                os.chmod(name, stat.S_IWRITE)
+                func(name)
+            except OSError:
+                pass
+        shutil.rmtree(wt, onerror=writable)
+        if not wt.exists():
+            self._git(["worktree", "remove", "--force", str(wt)], repo_dir, check=False)   # only git's own record is left
 
     # ---- model providers ----
     def claude(self, prompt: str, cwd: Path) -> dict:

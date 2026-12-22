@@ -314,6 +314,22 @@ class ConflictTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    @unittest.skipUnless(os.name == "nt", "junctions are a Windows thing")
+    def test_dropping_a_worktree_leaves_what_a_junction_points_to(self):
+        repo, wt = self.state / "merge-helper" / "repo", self.state / "merge-helper" / "pr-9"
+        git(repo, "worktree", "add", "--detach", str(wt), "origin/Test-Staging")
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("keep\n")
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(wt / "link"), str(outside)], check=True, capture_output=True)
+        (wt / "read-only.txt").write_text("x\n")
+        os.chmod(wt / "read-only.txt", 0o444)
+        h = mergehelp.MergeHelper(cfg(self.state), self.gh, lambda *_: None, key_reader=lambda: "k")
+        h._drop_worktree(repo, wt)
+        self.assertFalse(wt.exists())
+        self.assertTrue((outside / "keep.txt").exists())
+        self.assertNotIn("pr-9", git(repo, "worktree", "list"))
+
     def helper(self, resolve, act=None, says="Kept both."):
         """`act(folder)`: what the stand-in for Claude does instead of resolving a.txt; `says`: its answer."""
         real = subprocess.run
