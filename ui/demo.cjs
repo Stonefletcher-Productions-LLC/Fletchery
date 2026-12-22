@@ -53,10 +53,11 @@ function summary() {
           {at: ago(12), line: 'recheck: Orchard PR #22 ran again: the machine lost its connection'}, {at: ago(3), line: 'merge helper: Orchard #40 conflicts resolved and pushed'}],
     merge: {enabled: true, backend: 'api', chosen: 'api', model: 'claude-opus-5-5', models: ['opencode-go/deepseek-v4.1-flash', 'claude-opus-5-5', 'claude-sonnet-5-5'],
       fix_checks: true, base: 'main', key_set: true, busy: '', waiting: '', note: '#40 conflict: pushed', error: '', last_pass: ago(3),
-      repos: [{repo: 'example/harbor', base: 'main', auto_merge: true}, {repo: 'example/orchard', base: 'main', auto_merge: false}],
+      repos: [{repo: 'example/harbor', base: 'main', auto_merge: true, direct_only: true}, {repo: 'example/orchard', base: 'main', auto_merge: false, direct_only: false}],
       spend: {api_total_usd: 12.4, api_today_usd: 3.1, budget_usd: 230, budget_left_usd: 217.6, budget_until: day(11), days_left: 11,
         per_day_to_use_it: 19.78, daily_cap_usd: 40, per_run_cap_usd: 6, subscription_runs: 0, subscription_equiv_usd: 0, runs_today: 4},
-      runs: [{at: ago(3), repo: 'example/orchard', pr: 40, kind: 'conflict', result: 'pushed', backend: 'api', model: 'claude-opus-5-5', cost_usd: 1.37, detail: 'resolved 2 files.'}]},
+      runs: [{at: ago(3), repo: 'example/orchard', pr: 40, kind: 'conflict', result: 'pushed', backend: 'api', model: 'claude-opus-5-5', cost_usd: 1.37, detail: 'resolved 2 files.'},
+        {at: ago(21), repo: 'example/harbor', pr: 9, kind: 'merge', result: 'merged (every check p', backend: '', model: '', cost_usd: 0, detail: ''}]},
   };
 }
 function issues() {

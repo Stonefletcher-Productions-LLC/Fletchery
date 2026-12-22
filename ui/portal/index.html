@@ -156,7 +156,7 @@
       </div>
       <div>
     <section id="mergeCard" aria-labelledby="h-merge" hidden><h2 id="h-merge">Merge helper <span class="count" id="n-merge"></span></h2>
-      <p class="sub lead">An AI agent on the PC that fixes merge conflicts and failed checks by pushing commits to your pull requests. It turns on auto-merge for every pull request that is not a draft, and never skips a required check.</p>
+      <p class="sub lead">An AI agent on the PC that fixes merge conflicts and failed checks by pushing commits to your pull requests. Turning it on first lists every repository and whether it also merges there. It never skips a check.</p>
       <ul class="box rows" id="mergeStatus"></ul>
       <form id="mergeForm" class="form box pad ctrl" hidden>
         <label class="check"><input type="checkbox" role="switch" id="mOn"> Merge helper on</label>
@@ -195,7 +195,7 @@
   <h2 id="mergeAskTitle">Turn on the merge helper?</h2>
   <p id="mergeAskText"></p>
   <ul class="repo-list" id="mergeAskRepos"></ul>
-  <p class="sub">It pushes commits and turns on auto-merge there. You can turn it off here at any time.</p>
+  <p class="sub">It pushes commits to pull requests there. You can turn it off here at any time.</p>
   <div class="actions row"><button type="button" id="mergeAskNo">Cancel</button><button type="button" class="primary" id="mergeAskYes">Turn on</button></div>
 </dialog>
 <script src="kit.js"></script>

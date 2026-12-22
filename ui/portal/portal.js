@@ -428,7 +428,7 @@
           el('ul', {class: 'box rows fails'}, d.failures.map((f, i) => el('li', {key: f.name + i}, el('b', {class: 'mono', text: f.name}), f.message ? el('pre', {text: f.message}) : null)))) : null,
         steps.length ? el('section', {key: 'steps'}, el('h2', {text: 'Steps'}), el('div', {class: 'box'},
           el('div', {class: 'th', key: 'th', 'aria-hidden': 'true'}, el('span'), el('span', {text: d.steps.some(s => s.hasLog) ? 'Select a step for its log' : 'Step'}), el('span', {text: 'Took'}), el('span', {text: 'Usual'})),
-          el('ol', {class: 'steps', key: 'steps'}, steps)), noLog ? el('p', {class: 'sub', key: 'nolog', text: noLog}) : null) :
+          el('ol', {class: 'steps', key: 'steps'}, steps)), noLog ? el('p', {class: 'sub under', key: 'nolog', text: noLog}) : null) :
           runs ? el('p', {class: 'sub', key: 'nosteps', text: r.state === 'waiting' ? 'It has not started, so there are no steps yet.' : 'This job does not report its steps.'}) : null,
         d.runs.length ? runsBlock(d) : null),
       el('div', {class: 'job-side', key: 'side'}, facts, it.change ? stagesBlock(it.change) : null, ...relatedBlocks(it),
@@ -758,6 +758,7 @@
   // The merge helper (fletchery/mergehelp.py): which backend pays, what it spent, what it did.
   const usd = v => '$' + Number(v || 0).toFixed(2);
   const helperWork = r => ({conflict: 'Conflicts', fix: 'Check fix'}[r.kind] || work.kindName(r.kind));
+  const helperResult = r => (/^merged/.test(r.result) ? 'merged' : /^could not merge/.test(r.result) ? 'could not merge' : r.result || 'Result unknown');   // sent cut to 20 characters
   let mergeModels = [], mergeNow = null;
   function chooseModels(backend, current) {
     const choices = mergeModels.filter(x => x.includes('/') === (backend === 'opencode'));
@@ -774,7 +775,7 @@
     const rows = [
       el('li', {key: 'state'}, el('div', {class: 'line'}, el('b', {class: 'grow', text: m.busy || (open ? 'Uses OpenCode on the PC' : api ? 'Paid from the API credit' : 'Uses the Claude subscription on the PC')}), chip(state[0], state[1])),
         el('p', {class: 'sub', text: [m.model, 'into ' + m.base, list(m.repos).length > 1 ? 'and ' + plural(m.repos.length - 1, 'more repository', 'more repositories') : '',
-          m.fix_checks ? 'conflicts and check fixes' : 'conflicts only', m.last_pass ? 'last check ' + FORM.ago(m.last_pass) : ''].filter(Boolean).join(' · ')}),
+          m.fix_checks ? 'also fixes failed checks' : 'does not fix failed checks', m.last_pass ? 'last check ' + FORM.ago(m.last_pass) : ''].filter(Boolean).join(' · ')}),
         m.enabled && (m.waiting || m.error || m.note) ? el('p', {class: 'sub', text: m.error || m.waiting || m.note}) : null),
       el('li', {key: 'credit'}, el('div', {class: 'line'}, el('b', {class: 'grow', text: 'API credit: ' + usd(sp.api_total_usd) + ' spent of ' + usd(sp.budget_usd) + ', ' + usd(sp.budget_left_usd) + ' left'}), chip(m.key_set ? 'Key saved' : 'No key', m.key_set ? 'run' : 'need')),
         el('p', {class: 'sub', text: 'Today ' + usd(sp.api_today_usd) + ' of ' + usd(sp.daily_cap_usd) + ' a day, at most ' + usd(sp.per_run_cap_usd) + ' a run' +
@@ -782,8 +783,8 @@
           (sp.subscription_runs ? ' · subscription: ' + plural(sp.subscription_runs, 'run') + ' (about ' + usd(sp.subscription_equiv_usd) + ' at API prices)' : '')}))];
     patch($('mergeStatus'), api || (m.key_set && !open) ? rows : rows.slice(0, 1));
     patch($('mergeRuns'), list(m.runs).length ? m.runs.map(r => el('li', {key: r.at + r.repo + r.pr}, el('div', {class: 'line'}, el('b', {class: 'grow', text: (r.pr ? (r.repo ? projectName(r.repo) + ' ' : '') + '#' + r.pr + ' ' : '') + helperWork(r).toLowerCase()}),
-      chip(r.result || 'Result unknown', r.result === 'pushed' || r.result === 'ok' ? 'run' : r.result === 'no change' ? '' : 'bad')),
-    el('p', {class: 'sub', text: [clock(r.at), r.backend, r.model, usd(r.cost_usd)].filter(Boolean).join(' · ')}), r.detail ? el('p', {class: 'sub', text: r.detail}) : null)) :
+      chip(helperResult(r), ['pushed', 'ok', 'merged'].includes(helperResult(r)) ? 'run' : r.result === 'no change' ? '' : 'bad')),
+    el('p', {class: 'sub', text: [clock(r.at), r.backend, r.model, r.kind === 'merge' ? '' : usd(r.cost_usd)].filter(Boolean).join(' · ')}), r.detail ? el('p', {class: 'sub', text: r.detail}) : null)) :
       [el('li', {class: 'empty', key: 'empty', text: 'It has not changed anything yet.'})]);
     if (document.activeElement && $('mergeForm').contains(document.activeElement)) return;   // don't fight the user's edit
     $('mOn').checked = m.enabled;
@@ -806,9 +807,9 @@
     if (!$('mOn').checked) return mergeSave(event);
     const repos = list((mergeNow || {}).repos);
     $('mergeAskText').textContent = repos.length ? 'It will act on pull requests in ' + (repos.length === 1 ? 'this repository:' : 'these ' + repos.length + ' repositories:') :
-      'Fletchery did not say which repositories it covers. It may act on every repository Fletchery watches.';
-    patch($('mergeAskRepos'), repos.map(r => el('li', {key: r.repo}, el('b', {text: r.repo}), ' ',
-      el('span', {class: 'sub', text: (r.base ? 'into ' + r.base : 'into its main branch') + (r.auto_merge === false ? ' · repairs only, no auto-merge' : '')}))));
+      'Fletchery names no repository. Check the settings file on the PC before you turn it on.';
+    patch($('mergeAskRepos'), repos.map(r => el('li', {key: r.repo + ' ' + r.base}, el('b', {text: r.repo}), ' ',
+      el('span', {class: 'sub', text: (r.base ? 'into ' + r.base : 'into its main branch') + (!r.auto_merge ? ' · repairs only, it does not merge' : r.direct_only ? ' · it also merges, once every check has passed' : ' · it also turns on GitHub’s auto-merge')}))));
     $('mergeAskYes').textContent = repos.length > 1 ? 'Turn on for ' + repos.length + ' repositories' : 'Turn on';
     $('mergeAsk').returnValue = '';
     $('mergeAsk').showModal();

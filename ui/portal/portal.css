@@ -152,6 +152,7 @@ progress { flex: 0 1 18rem; min-width: 6rem; height: 8px; accent-color: var(--ac
 .job-side { display: grid; gap: 20px; align-content: start; }
 .job-side h2 { margin-top: 0; }
 .job-main > section + section { margin-top: 20px; }
+.under { margin-top: 8px; }
 .where { margin: 3px 0 12px; }
 .back { display: none; align-items: center; min-height: 44px; margin: -10px 0 0; font-weight: 600; text-decoration: none; }
 .back::before { content: "‹"; font-size: 1.3em; line-height: 1; margin-right: 6px; }

@@ -474,7 +474,7 @@ const server = http.createServer((req, res) => {
     await page.click('#tab-settings');
     await page.waitForFunction(() => document.getElementById('accountName').textContent === 'demo-user');
     assert.match(await text(page, '#mergeStatus'), /\$12\.40 spent of \$230\.00, \$217\.60 left[\s\S]*Key saved[\s\S]*credit ends/);
-    assert.match(await text(page, '#mergeRuns'), /Orchard #40 conflicts[\s\S]*pushed[\s\S]*\$1\.37/);
+    assert.match(await text(page, '#mergeRuns'), /Orchard #40 conflicts[\s\S]*pushed[\s\S]*\$1\.37[\s\S]*Harbor #9 merge\s*merged\s/);
     assert.equal(await page.isVisible('#mKeyBox'), false, 'no key box on the phone');
     await page.selectOption('#mBackend', 'opencode');
     await until(() => (lastPost()[1] || {}).backend === 'opencode', 'the provider is saved');
@@ -485,7 +485,7 @@ const server = http.createServer((req, res) => {
     await until(() => lastPost()[1].enabled === false, 'off needs no question');
     count = posts.length;
     await page.click('#mOn');
-    assert.match(await text(page, '#mergeAsk'), /Turn on the merge helper\?[\s\S]*these 2 repositories:[\s\S]*example\/harbor[\s\S]*example\/orchard[\s\S]*no auto-merge/);
+    assert.match(await text(page, '#mergeAsk'), /Turn on the merge helper\?[\s\S]*these 2 repositories:[\s\S]*example\/harbor\s*into main · it also merges, once every check has passed[\s\S]*example\/orchard\s*into main · repairs only, it does not merge/);
     await page.click('#mergeAskNo');
     assert.equal(await page.isChecked('#mOn'), false);
     assert.equal(posts.length, count, 'cancel changes nothing');
