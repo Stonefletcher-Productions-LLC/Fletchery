@@ -7,8 +7,8 @@ runners or an existing control already does it.
 ## Before you open a pull request
 
 1. Run the Python tests: `python -m pytest fletchery/test_*.py` (or each file with `python`). They need no network.
-2. Run the page checks: `npm ci --prefix ui`, then `FLETCHERY_BROWSER=<path to Chromium or Edge> node
-   ui/test-portal.cjs`. They serve the page from the made-up data in `ui/demo.cjs`, never a live backend, and cover
+2. Run the page checks: `npm ci --prefix ui`, then `FLETCHERY_BROWSER=<path to Chromium or Edge> npm
+   test --prefix ui` (Edge is used when it is not set). They serve the page from the made-up data in `ui/demo.cjs`, never a live backend, and cover
    phone and desktop layouts, light and dark, every control, long lists, offline use and read-only mode.
 3. If the page changed, refresh the pictures: set `FLETCHERY_PORTAL_SHOTS` to a folder, run the page checks again and
    copy the shots the README uses into `docs/images/fletchery/`.
