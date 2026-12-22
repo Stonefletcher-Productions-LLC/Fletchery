@@ -1,10 +1,12 @@
 // Fletchery's page kit, loaded before portal.js and live.js:
 //  - every card folds: its heading is a button;
 //  - every card moves: drag it by the grip (⠿) in its heading, up and down and between columns, or focus the grip and
-//    use the arrow keys. A wide window has 1-3 columns (Activity > Page layout);
+//    use the arrow keys. A wide window has 1-3 columns (Settings > Page layout);
 //  - where the cards sit and what is folded is saved on the PC (GET/POST /api/layout, a file beside the profile, so
 //    a new install keeps it) and on this device (localStorage), which is all a read-only phone keeps;
-//  - long lists show their first few rows and a "Show N more" button; open, a list scrolls and can be resized.
+//  - long lists show their first few rows and a "Show N more" button; open, a list scrolls and can be resized;
+//  - a redraw changes only what is different (patch), so the keyboard focus, a scrolled list and an open panel stay put;
+//  - Machines, Runners, Agents, Queue and Builds show only once they hold something or someone adds them (sections).
 (function () {
   'use strict';
   const FOLD_KEY = 'fletchery-folded';
@@ -23,6 +25,70 @@
     document.body.append(live);
     return text => { live.textContent = ''; setTimeout(() => { live.textContent = text; }, 30); };
   })();
+
+  // ---- drawing without losing the reader's place ----
+  // A node made by el() can carry a key (the thing it shows) and handlers. patch() makes a parent's children match a
+  // freshly drawn list: the row with the same key is kept and only its differences are written, so the focused button,
+  // the scroll position and an open <details> survive. Text always goes in as text, never as markup.
+  const KEY = Symbol('key'), ON = Symbol('on'), BUSY = Symbol('busy');
+  function listen(node, handlers) {
+    const had = node[ON] || {};
+    for (const type of Object.keys(handlers)) if (!(type in had)) node.addEventListener(type, e => node[ON][type]?.(e, node));
+    node[ON] = {...Object.fromEntries(Object.keys(had).map(type => [type, null])), ...handlers};
+  }
+  const flat = kids => kids.flat(Infinity).filter(k => k != null && k !== false && k !== '')
+    .map(k => (k.nodeType ? k : document.createTextNode(String(k))));
+  function el(tag, props, ...kids) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) {
+      if (v == null || v === false) continue;
+      if (k === 'class') node.className = v;
+      else if (k === 'text') node.textContent = v;
+      else if (k === 'key') node[KEY] = String(v);
+      else if (k === 'on') listen(node, v);
+      else node.setAttribute(k, v === true ? '' : v);
+    }
+    node.append(...flat(kids));
+    return node;
+  }
+  function morph(old, now) {
+    if (old === now) return;
+    if (old.nodeType === 3) { if (old.data !== now.data) old.data = now.data; return; }
+    for (const {name, value} of [...now.attributes]) {
+      if (old.getAttribute(name) === value) continue;
+      if (name === 'style') old.style.cssText = now.style.cssText;   // the CSP refuses a style attribute, not the object
+      else old.setAttribute(name, value);
+    }
+    for (const {name} of [...old.attributes]) {
+      if (!now.hasAttribute(name) && !(name === 'disabled' && old[BUSY])) old.removeAttribute(name);
+    }
+    if (now[ON] || old[ON]) listen(old, now[ON] || {});
+    old[KEY] = now[KEY];
+    patch(old, [...now.childNodes]);
+  }
+  function patch(parent, kids) {
+    const want = flat(kids), focused = document.activeElement;
+    const pool = [...parent.childNodes], used = new Set();
+    const keyed = new Map(pool.filter(n => n[KEY] != null).map(n => [n[KEY], n]));
+    const next = want.map(now => {
+      const old = pool.includes(now) ? now : now[KEY] != null ? keyed.get(now[KEY]) :
+        pool.find(n => n[KEY] == null && n.nodeName === now.nodeName && !used.has(n));
+      if (!old || used.has(old) || old.nodeName !== now.nodeName) return now;
+      used.add(old);
+      morph(old, now);
+      return old;
+    });
+    for (const n of pool) if (!used.has(n)) n.remove();
+    let at = parent.firstChild;
+    for (const n of next) { if (n === at) at = at.nextSibling; else parent.insertBefore(n, at); }
+    // Moving a node blurs it: give the focus back when what had it is still on the page.
+    if (focused && focused !== document.activeElement && focused.isConnected && parent.contains(focused)) focused.focus({preventScroll: true});
+  }
+  // A button stays disabled while what it asked for is on its way, across redraws.
+  async function hold(node, work) {
+    node[BUSY] = true; node.disabled = true;
+    try { await work(); } finally { node[BUSY] = false; node.disabled = false; }
+  }
 
   const folds = new Map();   // heading id -> {card, h2, button}
   function setFolded(card, h2, button, on) {
@@ -68,11 +134,13 @@
   const colsOf = view => view.querySelector(':scope > .cols');
   const cardsOf = view => [...view.querySelectorAll(':scope > .cols > .col > .card[id]')];
 
-  // The page's own arrangement: Live and Builds split in two (as they always were), Queue and Activity in one.
+  // The page's own arrangement: Queue and Activity in one column, the rest in two. data-col="2" in index.html puts a
+  // card in the second one, so that read top to bottom, column by column, the order is the phone's.
   function defaults(view, cards, n) {
     cards = cards.slice().sort((a, b) => ORDER.get(a.id) - ORDER.get(b.id));
     const out = Array.from({length: n}, () => []);
-    if (n === 1 || !['live', 'builds'].includes(viewName(view))) { out[0] = cards.map(c => c.id); return out; }
+    if (n === 1 || !['live', 'builds', 'settings'].includes(viewName(view))) { out[0] = cards.map(c => c.id); return out; }
+    if (n === 2) { cards.forEach(c => out[c.dataset.col === '2' ? 1 : 0].push(c.id)); return out; }
     const per = Math.ceil(cards.length / n);
     cards.forEach((c, i) => out[Math.min(n - 1, Math.floor(i / per))].push(c.id));
     return out;
@@ -156,7 +224,7 @@
     })
     .catch(() => {});
 
-  // Columns and reset (Activity > Page layout).
+  // Columns and reset (Settings > Page layout).
   document.querySelectorAll('.layout-cols button').forEach(b => b.addEventListener('click', () => {
     const n = Number(b.dataset.cols);
     if (n === columns) return;
@@ -271,28 +339,68 @@
 
   // ---- long lists ----
   const open = new Set();   // lists opened in full on this page
-  // Keep the first `n` rows of `node` (a <ul> or <ol> already filled) and add a button for the rest.
-  function cap(node, n) {
-    const rows = [...node.children].filter(li => !li.classList.contains('more'));
-    node.querySelectorAll(':scope > li.more').forEach(li => li.remove());
-    const all = open.has(node.id);
-    node.classList.toggle('all', all && rows.length > n);
+  // `rows` with all but the first `n` hidden, and a button for the rest.
+  function cap(node, rows, n) {
+    const all = open.has(node.id), long = rows.length > n;
+    node.classList.toggle('all', all && long);
     rows.forEach((li, i) => { li.hidden = !all && i >= n; });
-    if (rows.length <= n) return;
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'small more-btn';
-    b.textContent = all ? 'Show fewer' : 'Show ' + (rows.length - n) + ' more';
-    b.setAttribute('aria-controls', node.id);
-    b.addEventListener('click', () => {
-      if (open.has(node.id)) open.delete(node.id); else open.add(node.id);
-      cap(node, n);
-      if (!open.has(node.id)) node.closest('.card')?.scrollIntoView({block: 'nearest'});
-    });
-    const li = document.createElement('li');
-    li.className = 'more';
-    li.append(b);
-    node.append(li);
+    if (!long) return rows;
+    return [...rows, el('li', {class: 'more', key: 'more'}, el('button', {type: 'button', class: 'small more-btn', 'aria-controls': node.id,
+      text: all ? 'Show fewer' : 'Show ' + (rows.length - n) + ' more', on: {click: () => {
+        if (all) open.delete(node.id); else open.add(node.id);
+        patch(node, cap(node, [...node.children].filter(li => !li.classList.contains('more')), n));
+        if (all) node.closest('.card')?.scrollIntoView({block: 'nearest'});
+      }}}))];
   }
-  window.fletcheryKit = {cap};
+  function fill(node, rows, empty, n) {
+    if (!rows.length && empty) rows = [el('li', {class: 'empty', key: 'empty', text: empty})];
+    patch(node, n ? cap(node, rows, n) : rows);
+  }
+
+  // ---- sections that are not for everyone ----
+  // 'data': it has held something, so it stays (an agent pausing must not make the card jump away); 'on' / 'off': the
+  // person's own choice in Settings or with "Add more". Kept on this device.
+  const SECTION_KEY = 'fletchery-sections';
+  const SECTIONS = {
+    machines: ['Machines', 'liveMachinesCard'], runners: ['Runners', 'liveRunnersCard'], agents: ['Agents', 'liveAgentsCard'],
+    queue: ['Queue', 'tab-queue'], builds: ['Builds', 'tab-builds'],
+  };
+  let chosen = read(SECTION_KEY);
+  if (!chosen || typeof chosen !== 'object' || Array.isArray(chosen)) chosen = {};
+  const shows = name => chosen[name] === 'on' || chosen[name] === 'data';
+  function section(name, holds) {
+    if (holds && !chosen[name]) { chosen[name] = 'data'; keep(SECTION_KEY, chosen); }
+    drawSections();
+  }
+  function choose(name, on) {
+    chosen[name] = on ? 'on' : 'off';
+    keep(SECTION_KEY, chosen);
+    drawSections();
+    if (!on) return;
+    say(SECTIONS[name][0] + ' added.');
+    const node = document.getElementById(SECTIONS[name][1]);
+    if (node?.dataset.tab) node.click(); else node?.scrollIntoView({block: 'center'});
+  }
+  function drawSections() {
+    const names = Object.keys(SECTIONS);
+    for (const name of names) {
+      const node = document.getElementById(SECTIONS[name][1]);
+      if (node) node.hidden = !shows(name) && node.getAttribute('aria-current') !== 'page';   // a tab someone is on stays
+    }
+    const left = names.filter(name => !shows(name)), row = document.getElementById('addMore');
+    if (row) {
+      row.hidden = !left.length;
+      patch(row, left.length ? [el('span', {class: 'sub', text: 'Add more:'}), ...left.map(name =>
+        el('button', {type: 'button', class: 'small', key: name, text: SECTIONS[name][0], on: {click: () => choose(name, true)}}))] : []);
+    }
+    const list = document.getElementById('sectionList');
+    if (list) {
+      patch(list, names.map(name => el('label', {class: 'check', key: name}, el('input', {type: 'checkbox', 'data-section': name,
+        on: {change: e => { chosen[name] = e.target.checked ? 'on' : 'off'; keep(SECTION_KEY, chosen); drawSections(); }}}), ' ' + SECTIONS[name][0])));
+      for (const box of list.querySelectorAll('input')) box.checked = shows(box.dataset.section);
+    }
+  }
+  drawSections();
+  const plural = (n, one, many) => n.toLocaleString() + ' ' + (n === 1 ? one : many || one + 's');
+  window.fletcheryKit = {el, patch, fill, hold, say, section, sections: drawSections, plural};
 })();

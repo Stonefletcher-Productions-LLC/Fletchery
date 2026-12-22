@@ -1,18 +1,18 @@
-// Fletchery's page, on the phone and in the desktop window: reads /api/summary and draws Builds and Activity (live.js
-// draws Live). Controls (start, stop, pause, re-run, restart) show when the backend says this screen may use them: the
-// desktop window always, the phone unless workers.portal.controls is false.
+// Fletchery's page, on the phone and in the desktop window: reads /api/summary and draws Builds, Activity and Settings
+// (live.js draws Live, Queue and Issues). Controls (start, stop, pause, re-run, restart) show when the backend says
+// this screen may use them: the desktop window always, the phone unless workers.portal.controls is false.
 
 // Theme: System (follows Windows / the phone), Light or Dark. The header button steps through them; the choice is kept
 // on this device. portal.css reads <html data-theme>.
 (function () {
   'use strict';
   // Old cached HTML and newer scripts must not leave startup stuck on Connecting.
-  if (!document.getElementById('view-issues')) {
+  if (!document.getElementById('view-settings')) {
     window.fletcheryRecovering = true;
     const status = document.getElementById('freshText');
     const say = text => { if (status) status.textContent = text; };
     const url = new URL(location.href);
-    if (url.searchParams.get('shell-recovery') === '42') {
+    if (url.searchParams.get('shell-recovery') === '48') {
       say('The saved page could not be updated. Close Fletchery and reopen it in Safari.');
       return;
     }
@@ -23,7 +23,7 @@
         const names = await caches.keys();
         await Promise.all(names.filter(name => name.startsWith('fletchery-portal-')).map(name => caches.delete(name)));
       }
-      url.searchParams.set('shell-recovery', '42');
+      url.searchParams.set('shell-recovery', '48');
       location.replace(url.href);
     })().catch(() => say('Could not update the saved page. Check Tailscale, then reopen Fletchery.'));
     return;
@@ -54,13 +54,13 @@
 (function () {
   'use strict';
   if (window.fletcheryRecovering) return;
-  const POLL_MS = 5000;      // while Builds or Activity is open
+  const POLL_MS = 5000;      // while Builds, Activity or Settings is open
   const QUIET_MS = 60000;    // on Live (live.js reads its own feed): just the badges
   const RETRY_MS = 3000;     // ask again sooner while the PC cannot be reached (Tailscale may still be connecting)
   const WAIT_MS = 12000;     // give up on one read after this long
   const KEEP = 'fletchery-portal-last';
   const KEEP_MS = 24 * 3600 * 1000;
-  const TABS = ['live', 'queue', 'issues', 'builds', 'activity'];
+  const TABS = ['live', 'queue', 'issues', 'builds', 'activity', 'settings'];
   const $ = id => document.getElementById(id);
   let last = null;        // the newest summary
   let lastOk = 0;         // when it arrived (ms)
@@ -69,29 +69,13 @@
   let timer = 0;
 
   // ---- small helpers ----
-  function el(tag, props, ...kids) {
-    const node = document.createElement(tag);
-    for (const [k, v] of Object.entries(props || {})) {
-      if (v == null || v === false) continue;
-      if (k === 'class') node.className = v;
-      else if (k === 'text') node.textContent = v;
-      else node.setAttribute(k, v);
-    }
-    for (const kid of kids.flat()) {
-      if (kid == null || kid === false || kid === '') continue;
-      node.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
-    }
-    return node;
-  }
+  const {el, patch, plural} = window.fletcheryKit;
   const web = url => typeof url === 'string' && url.startsWith('https://') ? url : '';
   function link(url, cls, ...kids) {
     return web(url) ? el('a', {class: cls, href: url, target: '_blank', rel: 'noopener noreferrer'}, ...kids) : el('div', {class: cls}, ...kids);
   }
   const CAP = {buildsOpen: 6, buildsDone: 4, buildMachines: 6, jobs: 4, log: 40};
-  function fill(node, rows, empty) {
-    node.replaceChildren(...(rows.length ? rows : [el('li', {class: 'empty', text: empty})]));
-    if (CAP[node.id] && window.fletcheryKit) window.fletcheryKit.cap(node, CAP[node.id]);
-  }
+  const fill = (node, rows, empty) => window.fletcheryKit.fill(node, rows, empty, CAP[node.id]);
   function ago(iso) {
     const t = Date.parse(iso || '');
     if (!t) return '';
@@ -148,13 +132,8 @@
   }
   window.fletcheryAct = act;
   function button(text, path, body, done, ask) {
-    const b = el('button', {type: 'button', class: 'small', text});
-    b.addEventListener('click', async () => {
-      b.disabled = true;
-      await act(path, body, done, ask);
-      b.disabled = false;
-    });
-    return b;
+    return el('button', {type: 'button', class: 'small', key: text, text, on: {click: e =>
+      window.fletcheryKit.hold(e.currentTarget, () => act(path, body, done, ask))}});
   }
   let jobsById = {};
   function buildRow(b) {
@@ -163,7 +142,7 @@
     const time = b.finished ? 'Finished ' + when(b.finished) : b.started ? 'Started ' + when(b.started) + ' (' + lasted(b.started) + ')' : b.at ? 'Planned for ' + when(b.at) : '';
     const publish = {zipping: 'Zipping the download', uploading: 'Uploading the download', failed: 'Upload failed', skipped: 'Not uploaded'}[b.publish];
     const open = !['done', 'failed', 'cancelled'].includes(b.state);
-    return el('li', null,
+    return el('li', {key: b.id},
       el('div', {class: 'title', text: 'Build ' + b.version}),
       el('span', {class: 'chip ' + cls, text: word}),
       publish ? el('span', {class: 'chip ' + (b.publish === 'failed' ? 'bad' : 'wait'), text: publish}) : null,
@@ -172,7 +151,7 @@
       can && b.state === 'scheduled' && !b.repeat ? button('Start now', '/api/builds/now', {id: b.id}, 'Starting ' + b.version + ' now.') : null,
       can && b.state === 'scheduled' && b.repeat ? button('Run once now', '/api/builds/now', {id: b.id}, 'Starting ' + b.version + ' now.') : null,
       can && open ? button(b.repeat ? 'Stop repeating' : b.state === 'running' ? 'Stop' : 'Cancel', '/api/builds/cancel', {id: b.id}, 'Done.',
-        b.state === 'running' ? 'Stop build ' + b.version + '? The machine stops it and the work so far is lost.' : b.repeat ? 'Stop the daily ' + b.version + ' build?' : '') : null,
+        b.state === 'running' ? 'Stop build ' + b.version + '? The machine stops it and the work so far is lost.' : b.repeat ? 'Stop the daily ' + b.version + ' build?' : 'Cancel build ' + b.version + '? It has not started yet, and will not start.') : null,
       can && ['failed', 'cancelled'].includes(b.state) ? button('Build again', '/api/builds/retry', {id: b.id}, 'Build ' + b.version + ' queued again.') : null,
       el('p', {class: 'sub', text: [time, b.machine && 'on ' + b.machine, b.ref && 'from ' + b.ref + (b.sha ? ' (' + b.sha + ')' : '')].filter(Boolean).join(' · ')}),
       b.reason && !(b.state === 'done' && b.links.length) ? el('p', {class: 'sub', text: b.reason}) : null,
@@ -194,12 +173,12 @@
   function jobRow(j) {
     const [word, cls] = JOB[j.state] || [j.state, ''];
     const what = j.recipe === 'package' ? 'Build ' + (j.version || '') : j.recipe;
-    return el('li', null,
+    return el('li', {key: j.id},
       el('div', {class: 'title'}, el('span', {class: 'num', text: '#' + j.id}), what),
       el('span', {class: 'chip ' + cls, text: word + (j.cancel && j.state === 'running' ? ' (stopping)' : '')}),
       can && ['queued', 'running'].includes(j.state) && !j.cancel ? button(j.state === 'running' ? 'Stop' : 'Cancel', '/api/jobs/cancel', {id: j.id},
         j.state === 'running' ? 'The machine stops job #' + j.id + ' at its next check-in (within a minute).' : 'Job #' + j.id + ' cancelled.',
-        j.state === 'running' ? 'Stop job #' + j.id + ' now? Its processes on ' + (j.machine || 'the machine') + ' are ended.' : '') : null,
+        j.state === 'running' ? 'Stop job #' + j.id + ' now? Its processes on ' + (j.machine || 'the machine') + ' are ended.' : 'Cancel job #' + j.id + '? It has not started yet, and will not start.') : null,
       can && ['failed', 'cancelled', 'lost'].includes(j.state) && j.recipe !== 'package' ? button('Run again', '/api/jobs/retry', {id: j.id}, 'Queued again.') : null,
       can && j.log_bytes ? el('a', {class: 'small-link', href: '/api/jobs/log?id=' + j.id, target: '_blank', rel: 'noopener', text: 'Log'}) : null,
       el('p', {class: 'sub', text: [j.machine && 'on ' + j.machine, j.started ? 'started ' + when(j.started) : 'queued ' + ago(j.created),
@@ -212,7 +191,7 @@
     const off = m.paused.includes('builds');
     const doing = m.job ? (m.job.recipe === 'package' ? 'Building ' + m.job.version : 'Running ' + m.job.recipe) : '';
     const [word, cls] = !m.online ? ['Offline', 'bad'] : doing ? [doing, 'wait'] : off ? ['Paused', 'hold'] : ['Ready', 'run'];
-    return el('li', {class: 'm-line'},
+    return el('li', {class: 'm-line', key: m.name},
       el('div', {class: 'title', text: m.name}),
       el('span', {class: 'chip ' + cls, text: word}),
       off && (doing || !m.online) ? el('span', {class: 'chip hold', text: 'Paused'}) : null,
@@ -228,9 +207,8 @@
     document.body.classList.toggle('controls', can);
     for (const n of document.querySelectorAll('.ctrl')) n.hidden = !can || (n.id === 'newBuildCard' && !d.machines_on);
     const login = d.github_login || '';
-    const label = login.toLowerCase() === 'stonefletcher' ? 'Stone Fletcher' : login;
     const account = $('accountPick');
-    account.textContent = label || 'GitHub account';
+    $('accountName').textContent = login || 'Choose account';
     if (login && $('accountDialog').dataset.pending === login) {
       delete $('accountDialog').dataset.pending;
       if ($('accountDialog').open) $('accountDialog').close();
@@ -238,16 +216,16 @@
     account.dataset.login = login;
     account.hidden = !login && !can;
     account.disabled = !can;
-    account.setAttribute('aria-label', can ? 'Switch GitHub account, currently ' + (login || 'unknown') : label);
-    $('accountSep').hidden = account.hidden;
+    account.setAttribute('aria-label', can ? 'GitHub account ' + login + '. Switch account' : 'GitHub account ' + login);
+    $('notifyFine').textContent = can ? 'Buttons in this app do the same here as in the window on the PC.' : 'This screen can look at everything but not change it: the PC has its controls turned off.';
     const alerts = d.errors.map(t => el('div', {class: 'alert bad', role: 'status'}, el('strong', {text: 'Problem'}), t));
     if (d.restarting) alerts.unshift(el('div', {class: 'alert', role: 'status'}, el('strong', {text: 'Restarting'}), d.restarting));
-    $('alerts').replaceChildren(...alerts);
+    patch($('alerts'), alerts);
     const open = d.builds.filter(b => !['done', 'failed', 'cancelled'].includes(b.state)).length;
     const badge = $('b-builds');
     badge.hidden = !open;
     badge.textContent = open;
-    badge.setAttribute('aria-label', open + ' builds scheduled or running');
+    badge.setAttribute('aria-label', plural(open, 'build') + ' scheduled or running');
     const ab = $('b-activity');
     ab.hidden = !d.errors.length;
     ab.textContent = d.errors.length ? '!' : '';
@@ -259,10 +237,14 @@
     const openRows = d.builds.filter(isOpen).sort((a, b) => (a.state === 'scheduled') - (b.state === 'scheduled') || Date.parse(a.at || 0) - Date.parse(b.at || 0));
     const doneRows = d.builds.filter(b => !isOpen(b));
     $('n-bnow').textContent = openRows.length ? '(' + openRows.length + ')' : '';
-    fill($('buildsOpen'), openRows.map(buildRow), d.machines_on ? 'Nothing building or scheduled.' : 'No build machines are set up (workers.machines in the profile).');
+    fill($('buildsOpen'), openRows.map(buildRow), d.machines_on ? 'Nothing building or scheduled.' : 'No build machines are set up yet. Add one under workers.machines in the project’s settings file; docs/MACHINES.md shows how.');
     $('n-bdone').textContent = doneRows.length ? '(' + doneRows.length + ')' : '';
     fill($('buildsDone'), doneRows.map(buildRow), 'No finished builds yet.');
     fill($('buildMachines'), d.machines.map(machineRow), 'No build machines are registered.');
+    const anyBuilds = d.builds.length > 0;
+    window.fletcheryKit.section('builds', d.machines_on || anyBuilds || d.jobs.length > 0);
+    $('buildsDoneCard').hidden = !d.machines_on && !doneRows.length;
+    $('buildMachinesCard').hidden = !d.machines_on && !d.machines.length;
     $('heldNote').hidden = !d.held;
     $('holdAll').textContent = d.held ? 'Resume all machines' : 'Pause all machines';
     $('holdAll').dataset.on = d.held ? '' : '1';
@@ -270,32 +252,45 @@
     $('otherJobsCard').hidden = !other.length;
     fill($('jobs'), other.slice(0, 15).map(jobRow), '');
     const sc = d.scratch || {};
-    const auto = d.automation || {};
-    const autoRow = (title, a, countWord) => {
-      if (!a) return null;
-      const cls = a.error ? 'bad' : !a.enabled ? '' : (a.jams_n || a.waiting_n) ? 'wait' : 'run';
-      const label = a.error ? 'Error' : !a.enabled ? 'Off' : a.jams_n ? (a.jams_n + ' jammed') : a.done_n ? (a.done_n + ' ' + countWord + ' today') : 'Watching';
-      const detail = a.error || a.note || (a.enabled ? 'Watching automatically.' : 'Turned off in the profile.');
-      return el('li', null, el('div', {class: 'title', text: title}), el('span', {class: 'chip ' + cls, text: label}),
-        el('p', {class: 'sub', text: detail}));
-    };
     fill($('health'), [
-      el('li', null, el('div', {class: 'title', text: 'Backend'}), el('span', {class: 'chip run', text: 'Running'}),
-        el('p', {class: 'sub', text: 'Up ' + lasted(d.started) + ', since ' + when(d.started) + (d.version ? ' · code ' + d.version : '') +
+      el('li', null, el('div', {class: 'title', text: 'Fletchery on the PC'}), el('span', {class: 'chip run', text: 'Running'}),
+        el('p', {class: 'sub', text: 'Up ' + lasted(d.started) + ', since ' + when(d.started) + (d.version ? ' · version ' + d.version : '') +
           (d.repo ? ' · builds from ' + d.repo : '')})),
       d.machines_on ? el('li', null, el('div', {class: 'title', text: 'Build machines'}),
         el('span', {class: 'chip ' + (d.held ? 'hold' : 'run'), text: d.held ? 'All paused' : 'Taking jobs'}),
         el('p', {class: 'sub', text: d.machines.filter(m => m.online).length + ' of ' + d.machines.length + ' online · ' +
           d.jobs.filter(j => j.state === 'running').length + ' running, ' + d.jobs.filter(j => j.state === 'queued').length + ' queued'})) : null,
-      sc.checked_at ? el('li', null, el('div', {class: 'title', text: 'Scratch clean-up'}),
-        el('span', {class: 'chip ' + (sc.error ? 'bad' : sc.waiting ? 'wait' : ''), text: sc.error ? 'Stopped' : sc.waiting ? 'Waiting' : sc.mode || 'on'}),
+      sc.checked_at ? el('li', null, el('div', {class: 'title', text: 'Temporary files'}),
+        el('span', {class: 'chip ' + (sc.error ? 'bad' : sc.waiting ? 'wait' : ''), text: sc.error ? 'Stopped' : sc.waiting ? 'Waiting' : 'Cleaned up'}),
         el('p', {class: 'sub', text: sc.error || sc.waiting || ('Last ran ' + ago(sc.checked_at) + (sc.freed_gb ? ', freed ' + sc.freed_gb + ' GB' : ''))})) : null,
-      autoRow('Auto re-run (machine failures)', auto.recheck, 're-run'),
-      autoRow('Auto unjam (stuck holds & zombies)', auto.unjam, 'cleared'),
-      autoRow('Auto re-queue (cancelled while queued)', auto.requeue, 're-queued'),
       ...d.errors.map(t => el('li', null, el('div', {class: 'title', text: 'Problem'}), el('p', {class: 'sub', text: t})))].filter(Boolean), '');
-    fill($('log'), d.log.slice().reverse().map(r => el('li', null, el('time', {text: when(r.at)}), r.line)), 'Nothing yet.');
+    fill($('log'), d.log.slice().reverse().map(r => el('li', {key: r.at + r.line}, el('time', {text: when(r.at)}), el('span', {text: r.line}))), 'Nothing yet.');
     drawMerge(d.merge);
+    drawAutomation(d.automation);
+  }
+
+  // What Fletchery repairs by itself (recheck.py, unjam.py, requeue.py). A switch shows when the backend says it can be
+  // set from here (`can_set`); until then the row says where the setting lives.
+  const AUTO = {
+    recheck: ['Re-run checks a machine broke', 'When a check fails because of the machine and not the code, it runs again.', 're-run'],
+    unjam: ['Free stuck machines', 'Ends what a finished job left behind, so the next one can start.', 'freed'],
+    requeue: ['Put cancelled checks back in line', 'When a check is cancelled while it waits for a machine, it is queued again.', 'queued again'],
+  };
+  function drawAutomation(auto) {
+    const names = Object.keys(AUTO).filter(name => auto && auto[name]);
+    $('autoCard').hidden = !names.length;
+    fill($('automation'), names.map(name => {
+      const a = auto[name], [title, what, word] = AUTO[name];
+      const cls = a.error ? 'bad' : !a.enabled ? '' : a.jams_n || a.waiting_n ? 'wait' : 'run';
+      const label = a.error ? 'Error' : !a.enabled ? 'Off' : a.jams_n ? plural(a.jams_n, 'machine') + ' stuck' : a.done_n ? a.done_n + ' ' + word + ' today' : 'On';
+      const flip = can && a.can_set ? el('button', {type: 'button', class: 'small', role: 'switch', 'aria-checked': String(!!a.enabled), 'aria-label': title,
+        text: a.enabled ? 'Turn off' : 'Turn on', on: {click: e => window.fletcheryKit.hold(e.currentTarget, () =>
+          act('/api/automation', {name, enabled: !a.enabled}, 'Saved.'))}}) : null;
+      return el('li', {key: name}, el('div', {class: 'title', text: title}), el('span', {class: 'chip ' + cls, text: label}), flip,
+        el('p', {class: 'sub', text: what}),
+        a.error || a.note ? el('p', {class: 'sub', text: a.error || 'Last check: ' + a.note.replace(/[.]$/, '') + '.'}) : null,
+        a.can_set ? null : el('p', {class: 'sub', text: 'Turn it ' + (a.enabled ? 'off' : 'on') + ' in the project’s settings file on the PC.'}));
+    }), '');
   }
 
   // The Claude merge helper (fletchery/mergehelp.py): which backend pays, what it spent, what it did.
@@ -303,34 +298,36 @@
   let mergeModels = [];
   function chooseModels(backend, current) {
     const choices = mergeModels.filter(x => x.includes('/') === (backend === 'opencode'));
-    $('mModel').replaceChildren(...choices.map(x => el('option', {value: x, text: x})));
+    patch($('mModel'), choices.map(x => el('option', {value: x, key: x, text: x})));
     if (choices.includes(current)) $('mModel').value = current;
   }
+  let mergeNow = null;
   function drawMerge(m) {
+    mergeNow = m;
     $('mergeCard').hidden = !m;
     if (!m) return;
     const sp = m.spend || {};
     const api = m.backend === 'api', open = m.backend === 'opencode';
     const state = !m.enabled ? ['Off', ''] : m.busy ? ['Working', 'run'] : m.waiting ? ['Waiting', 'wait'] : m.error ? ['Problem', 'bad'] : ['Watching', 'run'];
-    $('n-merge').textContent = m.enabled ? '(' + (open ? 'OpenCode' : api ? 'API' : 'subscription') + ')' : '(off)';
+    $('n-merge').textContent = m.enabled ? '(on)' : '(off)';
     const rows = [
       el('li', null, el('div', {class: 'title', text: m.busy || (open ? 'Uses OpenCode on this PC' : api ? 'Paid from the API credit' : 'Uses the Claude subscription on this PC')}),
         el('span', {class: 'chip ' + state[1], text: state[0]}),
-        el('p', {class: 'sub', text: [m.model, 'into ' + m.base, (m.repos || []).length > 1 ? m.repos.length + ' repositories' : '',
+        el('p', {class: 'sub', text: [m.model, 'into ' + m.base, (m.repos || []).length > 1 ? 'and ' + plural(m.repos.length - 1, 'more repository', 'more repositories') : '',
           m.fix_checks ? 'conflicts and check fixes' : 'conflicts only',
           m.last_pass ? 'last check ' + ago(m.last_pass) : ''].filter(Boolean).join(' · ')}),
-        (m.waiting || m.error || m.note) ? el('p', {class: 'sub', text: m.error || m.waiting || m.note}) : null),
+        m.enabled && (m.waiting || m.error || m.note) ? el('p', {class: 'sub', text: m.error || m.waiting || m.note}) : null),
       el('li', null, el('div', {class: 'title', text: 'API credit: ' + usd(sp.api_total_usd) + ' spent of ' + usd(sp.budget_usd) + ', ' + usd(sp.budget_left_usd) + ' left'}),
         el('span', {class: 'chip' + (m.key_set ? ' run' : ' needs'), text: m.key_set ? 'Key saved' : 'No key'}),
         el('p', {class: 'sub', text: 'Today ' + usd(sp.api_today_usd) + ' of ' + usd(sp.daily_cap_usd) + ' a day, at most ' + usd(sp.per_run_cap_usd) + ' a run' +
-          (sp.budget_until ? ' · credit ends ' + sp.budget_until + (sp.days_left ? ' (' + sp.days_left + ' days; ' + usd(sp.per_day_to_use_it) + ' a day uses it all)' : '') : '') +
-          (sp.subscription_runs ? ' · subscription: ' + sp.subscription_runs + ' runs (about ' + usd(sp.subscription_equiv_usd) + ' at API prices)' : '')}))];
-    fill($('mergeStatus'), open ? rows.slice(0, 1) : rows, '');
-    fill($('mergeRuns'), (m.runs || []).map(r => el('li', null,
+          (sp.budget_until ? ' · credit ends ' + sp.budget_until + (sp.days_left ? ' (' + plural(sp.days_left, 'day') + '; ' + usd(sp.per_day_to_use_it) + ' a day uses it all)' : '') : '') +
+          (sp.subscription_runs ? ' · subscription: ' + plural(sp.subscription_runs, 'run') + ' (about ' + usd(sp.subscription_equiv_usd) + ' at API prices)' : '')}))];
+    fill($('mergeStatus'), api || (m.key_set && !open) ? rows : rows.slice(0, 1), '');
+    fill($('mergeRuns'), (m.runs || []).map(r => el('li', {key: r.at + r.repo + r.pr},
       el('div', {class: 'title', text: (r.pr ? (r.repo ? r.repo.split('/').pop() + ' ' : '') + '#' + r.pr + ' ' : '') + (r.kind === 'conflict' ? 'conflicts' : r.kind === 'fix' ? 'check fix' : r.kind)}),
       el('span', {class: 'chip ' + (r.result === 'pushed' || r.result === 'ok' ? 'run' : r.result === 'no change' ? '' : 'bad'), text: r.result || '?'}),
       el('p', {class: 'sub', text: [when(r.at), r.backend, r.model, usd(r.cost_usd)].filter(Boolean).join(' · ')}),
-      r.detail ? el('p', {class: 'sub', text: r.detail}) : null)), 'No runs yet.');
+      r.detail ? el('p', {class: 'sub', text: r.detail}) : null)), m.enabled ? 'It has not changed anything yet.' : '');
     if (document.activeElement && $('mergeForm').contains(document.activeElement)) return;   // don't fight the user's edit
     $('mOn').checked = m.enabled;
     $('mBackend').value = m.chosen || m.backend;
@@ -346,9 +343,26 @@
     if (!$('mBackend').value || !$('mModel').value) return;
     act('/api/merge/settings', {enabled: $('mOn').checked, backend: $('mBackend').value, model: $('mModel').value, fixChecks: $('mFix').checked}, 'Saved.');
   }
-  for (const id of ['mOn', 'mBackend', 'mModel', 'mFix']) $(id).addEventListener('change', mergeSave);
-  $('mNow').addEventListener('click', () => act('/api/merge/now', {}, 'Checking the open PRs now.'));
-  $('mTest').addEventListener('click', async () => { $('mTest').disabled = true; $('mMsg').textContent = 'Testing the backend…'; await act('/api/merge/test', {}, 'The backend answered.'); $('mMsg').textContent = ''; $('mTest').disabled = false; });
+  for (const id of ['mBackend', 'mModel', 'mFix']) $(id).addEventListener('change', mergeSave);
+  // Turning it on lets an agent push commits and merge, so it asks first and names every repository.
+  $('mOn').addEventListener('change', event => {
+    if (!$('mOn').checked) return mergeSave(event);
+    const repos = (mergeNow && mergeNow.repos) || [];
+    $('mergeAskText').textContent = repos.length ? 'It will act on pull requests in ' + (repos.length === 1 ? 'this repository:' : 'these ' + repos.length + ' repositories:') :
+      'Fletchery did not say which repositories it covers. It may act on every repository Fletchery watches.';
+    patch($('mergeAskRepos'), repos.map(r => el('li', {key: r.repo}, el('b', {text: r.repo}),
+      el('span', {class: 'sub', text: (r.base ? 'into ' + r.base : 'into its main branch') + (r.auto_merge === false ? ' · repairs only, no auto-merge' : '')}))));
+    $('mergeAskYes').textContent = repos.length > 1 ? 'Turn on for ' + repos.length + ' repositories' : 'Turn on';
+    $('mergeAsk').returnValue = '';
+    $('mergeAsk').showModal();
+  });
+  $('mergeAskNo').addEventListener('click', () => $('mergeAsk').close('no'));
+  $('mergeAskYes').addEventListener('click', () => $('mergeAsk').close('yes'));
+  $('mergeAsk').addEventListener('close', () => {
+    if ($('mergeAsk').returnValue === 'yes') { $('mOn').checked = true; mergeSave({}); } else $('mOn').checked = !!(mergeNow && mergeNow.enabled);
+  });
+  $('mNow').addEventListener('click', () => act('/api/merge/now', {}, 'Checking the open pull requests now.'));
+  $('mTest').addEventListener('click', async () => { $('mTest').disabled = true; $('mMsg').textContent = 'Asking the AI provider…'; await act('/api/merge/test', {}, 'The AI provider answered.'); $('mMsg').textContent = ''; $('mTest').disabled = false; });
   $('mKeySave').addEventListener('click', async () => {
     const key = $('mKey').value.trim();
     if (!key) return toast('Paste the key first.', true);
@@ -356,21 +370,25 @@
   });
   $('mKeyDel').addEventListener('click', () => act('/api/merge/key', {key: ''}, 'API key removed.', 'Remove the saved API key?'));
 
-  function freshness() {
-    const dot = $('dot'), text = $('freshText');
-    if (failed) {
-      dot.className = 'dot bad';
-      text.textContent = failed + (lastOk ? ' Showing what it said ' + ago(new Date(lastOk).toISOString()) + '.' : '');
-      return;
-    }
-    if (!last) {
-      dot.className = 'dot';
-      text.textContent = 'Connecting…' + (lastOk ? ' Showing what it said ' + ago(new Date(lastOk).toISOString()) + '.' : '');
-      return;
-    }
-    dot.className = 'dot ok';
-    text.textContent = 'Connected · updated ' + ago(new Date(lastOk).toISOString());
+  // One place says that the PC cannot be reached, whichever feed noticed (this one or live.js), on every tab.
+  const net = {};
+  // `soft`: Fletchery answers, but what it knows is old.
+  window.fletcheryNet = (who, text, at, soft) => { net[who] = {text, at, soft}; showNet(); };
+  let netWas = '';
+  function showNet() {
+    const all = Object.values(net), bad = all.find(x => x.text && !x.soft), at = Math.max(0, ...all.map(x => x.at || 0));
+    const seen = at ? ago(new Date(at).toISOString()) : '';
+    const box = $('liveStale'), msg = bad ? bad.text + (seen ? ' Showing what it said ' + seen + '.' : '') : (all.find(x => x.text) || {}).text || '';
+    box.hidden = !msg;
+    if (msg) patch(box, [el('span', {text: msg})]);
+    const word = bad ? 'Not connected' : last ? 'Connected' : 'Connecting…';
+    $('dot').className = 'dot' + (bad ? (at ? ' bad' : '') : last ? ' ok' : '');
+    $('freshText').textContent = word + (seen ? ' · ' + (bad || !last ? 'last update ' : 'updated ') + seen : '');
+    document.body.classList.toggle('offline', !!bad);
+    if (word !== netWas && netWas) window.fletcheryKit.say(bad ? msg : word);   // once per change, not every time the clock ticks
+    netWas = word;
   }
+  const freshness = () => window.fletcheryNet('summary', failed, lastOk);
 
   // The last answer is kept on this phone only so the page has something to show the moment it opens.
   function remember(body) {
@@ -409,13 +427,12 @@
       }
       draw(body);
       remember(body);
-      $('dot').classList.add('pulse');
     } catch (e) {
-      failed = e instanceof TypeError || (e && e.name === 'AbortError') ? (desktop ? 'The Fletchery backend is not answering.' : 'Can’t reach the PC from this phone. Check that Tailscale is on (Connected) on the phone; if it is, Fletchery on the PC may have stopped.') : String(e.message || e);
+      failed = e instanceof TypeError || (e && e.name === 'AbortError') ? (desktop ? 'Fletchery is not answering. It may be restarting.' : 'Can’t reach the PC. Check that Tailscale is connected on this device. If it is, Fletchery on the PC may have stopped.') : String(e.message || e);
     }
     clearTimeout(giveUp);
     freshness();
-    const open = (location.hash.slice(1) || 'live') !== 'live';
+    const open = ['builds', 'activity', 'settings'].includes(location.hash.slice(1));
     if (!document.hidden) timer = setTimeout(refresh, failed ? RETRY_MS : open ? POLL_MS : QUIET_MS);
   }
 
@@ -426,6 +443,8 @@
       $('view-' + t).hidden = t !== tab;
       if (t === tab) $('tab-' + t).setAttribute('aria-current', 'page'); else $('tab-' + t).removeAttribute('aria-current');
     }
+    document.body.dataset.tab = tab;
+    window.fletcheryKit.sections();
     if (!quiet) { history.replaceState(null, '', '#' + tab); window.scrollTo(0, 0); }
     document.dispatchEvent(new CustomEvent('fletchery-tab', {detail: tab}));
     if (tab !== 'live' && !quiet) refresh();
@@ -436,7 +455,7 @@
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); else clearTimeout(timer); });
   window.addEventListener('online', refresh);
-  setInterval(freshness, 5000);
+  setInterval(showNet, 5000);
 
   // ---- the desktop window's form ----
   $('bRef').addEventListener('input', () => { $('bRef').dataset.touched = '1'; });
@@ -468,7 +487,7 @@
   $('checkNow').addEventListener('click', () => act('/api/live/refresh', {}, 'Reading GitHub now. Live updates in a few seconds.'));
   $('restart').addEventListener('click', async () => {
     if (await act('/api/restart', {}, 'Restarting. Back in a few seconds.',
-      'Restart the Fletchery backend? It is back in a few seconds; builds on the machines carry on.')) $('rMsg').textContent = 'Restarting…';
+      'Restart Fletchery? It is back in a few seconds; builds on the machines carry on.')) $('rMsg').textContent = 'Restarting…';
   });
   recall();
   refresh();
@@ -562,7 +581,7 @@
     }
     const sub = await subscription();
     if (sub) {
-      text.textContent = 'On for this phone. You hear when something gets stuck or blocked, and when a build is ready.';
+      text.textContent = 'On for this device. You hear when something gets stuck or blocked, and when a build is ready.';
       $('notifyTest').hidden = false; $('notifyOff').hidden = false;
     } else {
       text.textContent = 'Get a notification when something gets stuck or blocked, or a build is ready. Messages are encrypted for this phone.';
@@ -592,7 +611,7 @@
     try {
       const sub = await subscription();
       if (sub) { await post('/api/push/unsubscribe', {subscription: sub.toJSON()}).catch(() => {}); await sub.unsubscribe(); }
-      say('Notifications are off on this phone.');
+      say('Notifications are off on this device.');
     } catch (e) { say(String(e.message || e), true); }
     await notifyState(); markBell();
   });

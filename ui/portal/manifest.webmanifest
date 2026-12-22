@@ -1,7 +1,7 @@
 {
   "name": "Fletchery",
   "short_name": "Fletchery",
-  "description": "Follow Fletchery's workers, merge rounds and builds from your phone. Read-only.",
+  "description": "See your GitHub Actions, pull requests and build machines, and act on them, from your phone.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
