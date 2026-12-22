@@ -423,7 +423,7 @@ class StuckFilesOnDiskTest(unittest.TestCase):
             co = Path(tmp) / "Harbor"
             aside = co / "Saved" / "StuckFiles" / "20261123T204400Z" / "Binaries" / "Win64"
             aside.mkdir(parents=True)
-            held, free = aside / "UnrealEditor-LSBoot.dll", aside / "UnrealEditor-Free.dll"
+            held, free = aside / "UnrealEditor-HarborBoot.dll", aside / "UnrealEditor-Free.dll"
             shutil.copy(Path(os.environ["SystemRoot"]) / "System32" / "version.dll", held)
             free.write_bytes(b"x")
             self.assertIsNone(reporter.stuck_files([Path(tmp) / "elsewhere"]))
@@ -438,7 +438,7 @@ class StuckFilesOnDiskTest(unittest.TestCase):
                 self.assertTrue(ready.exists(), "the holder could not map the DLL")
                 got = reporter.stuck_files([co])
                 self.assertEqual((got["locked"], got["files"]), (1, 2), got)
-                self.assertTrue(got["sample"].endswith("UnrealEditor-LSBoot.dll"), got)
+                self.assertTrue(got["sample"].endswith("UnrealEditor-HarborBoot.dll"), got)
                 self.assertEqual(free.read_bytes(), b"x")       # looking changes nothing
             finally:
                 child.kill()

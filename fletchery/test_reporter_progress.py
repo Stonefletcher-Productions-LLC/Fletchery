@@ -1,6 +1,8 @@
 """Read-only PR check progress from the job's own reserved checkout."""
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -120,6 +122,59 @@ class QueueReport(unittest.TestCase):
         (self.root / "heavy.queue" / "2-20260101T0000000000000Z-ab.json").write_text(json.dumps({"purpose": "bake", "project": "Quarry"}))
         got = reporter.Reporter(self.cfg).collect()
         self.assertEqual((got["lease"]["project"], [q["project"] for q in got["queue"]]), ("Harbor", ["Quarry"]))
+
+
+class JobProgress(unittest.TestCase):
+    """What the job that holds the machine is doing (jobwatch.py), for any job, not only a PR check."""
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.log = self.root / "work" / "Logs" / "Bake-1.log"
+        self.log.parent.mkdir(parents=True)
+        self.log.write_text("TILE one\nTILE two\nTILE two\nprivate words\n", encoding="utf-8")
+        self.cfg = {"leaseFile": str(self.root / "heavy.json"), "disks": [], "keyFile": "k", "coordinator": "x",
+                    "machine": "m", "claudeSessions": False,
+                    "progress": [{"stage": "Bake tiles", "file": "Bake*.log", "folder": "Logs", "line": "^TILE (\\w+)", "total": 9}]}
+
+    def lease(self, **over):
+        rec = {"owner": "local", "pid": os.getpid(), "purpose": "map bake", "workspaces": [str(self.root / "work")],
+               "acquiredUtc": datetime.fromtimestamp(time.time() - 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), **over}
+        (self.root / "heavy.json").write_text(json.dumps(rec), encoding="utf-8")
+
+    def test_the_running_job_reports_its_stages_and_processor_use(self):
+        self.lease()
+        rep = reporter.Reporter(self.cfg)
+        first = rep.collect()["lease"]["work"]
+        self.assertEqual([(s["name"], s["done"], s["total"], s["state"]) for s in first["stages"]], [("Bake tiles", 2, 9, "running")])
+        self.assertNotIn("private", json.dumps(first))
+        self.assertNotIn("Bake-1", json.dumps(first))
+        with self.log.open("a", encoding="utf-8") as f:
+            f.write("TILE three\n")
+        time.sleep(0.05)
+        second = rep.collect()["lease"]["work"]                # the same watcher: it goes on where it stopped reading
+        self.assertEqual(second["stages"][0]["done"], 3)
+        if os.name == "nt":
+            self.assertGreaterEqual(second["cpu_cores"], 0)
+
+    def test_a_hold_with_odd_or_dead_facts_still_reports(self):
+        for over in ({"acquiredUtc": "not a time"}, {"acquiredUtc": 7}, {"workspaces": 3}):
+            self.lease(**over)
+            self.assertEqual(reporter.Reporter(self.cfg).collect()["lease"]["purpose"], "map bake", over)
+        done = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
+        self.lease(pid=int(done.stdout))
+        self.assertNotIn("work", reporter.Reporter(self.cfg).collect()["lease"])
+
+    def test_the_named_files_are_all_a_machine_needs(self):
+        here = Path(reporter.__file__).resolve().parent
+        self.assertLessEqual({"jobwatch.py", "sysinfo.py", "machine_queue.py"}, set(reporter.PARTS))
+        self.assertTrue(all(size for _, _, size in reporter.code_stamp()))     # a change of any of them is seen
+        guide = (here.parent / "docs" / "MACHINES.md").read_text(encoding="utf-8")
+        for name in reporter.PARTS:
+            shutil.copy(here / name, self.root)
+            self.assertIn(f"`{name}`", guide)
+        out = subprocess.run([sys.executable, str(self.root / "reporter.py"), "--help"], cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
 
 
 class RunnerUpload(unittest.TestCase):
@@ -243,7 +298,7 @@ class PipelineProgress(unittest.TestCase):
             f"[{ue(-579)}][ 21]LogAutomationController: Display: Test Completed. Result={{Success}} Name={{FastSpec}} Path={{Harbor.FastSpec}}\n"
             f"[{ue(-550)}][ 42]LogAutomationController: Display: Test Started. Name={{TerrainStrokePreview}} Path={{Harbor.Perf.TerrainStrokePreview}}\n"
             f"[{ue(-548)}][ 42]LogAutomationController: Error: Test Completed. Result={{Fail}} Name={{TerrainStrokePreview}} Path={{Harbor.Perf.TerrainStrokePreview}}\n"
-            f"[{ue(-548)}][ 42]LogAutomationController: Error: height commit rebuilds collision [E:\\scratch-area\\Source\\LSTests\\Private\\LSTerrainStrokePreviewSpec.cpp(57)]\n"
+            f"[{ue(-548)}][ 42]LogAutomationController: Error: height commit rebuilds collision [E:\\scratch-area\\Source\\HarborTests\\Private\\TerrainStrokePreviewSpec.cpp(57)]\n"
             f"[{ue(-420)}][947]LogAutomationController: Display: Test Started. Name={{LotLayout}} Path={{Harbor.Town.LotLayout}}\n"
             f"[{ue(-5)}][947]LogAudioMixer: Display: Audio Buffer Underrun (starvation) detected. InstanceID=1\n"
         )
@@ -257,5 +312,9 @@ class PipelineProgress(unittest.TestCase):
         self.assertEqual(sp["current"], "LotLayout")
         self.assertGreaterEqual(sp["stalled_s"], 400)
         self.assertEqual(sp["failures"][0]["name"], "TerrainStrokePreview")
-        self.assertIn("Source\\LSTests\\Private\\LSTerrainStrokePreviewSpec.cpp(57)", sp["failures"][0]["error"])
+        self.assertIn("Source\\HarborTests\\Private\\TerrainStrokePreviewSpec.cpp(57)", sp["failures"][0]["error"])
         self.assertIsNotNone(reporter._PR_RUN.search(self.lease["purpose"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

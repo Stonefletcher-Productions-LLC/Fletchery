@@ -45,3 +45,7 @@ class AccountTests(TestCase):
             self.assertEqual(Accounts(d).login, "second")
             with patch("accounts._gh", side_effect=ValueError("unavailable")), self.assertRaises(ValueError):
                 Accounts(d).cli_env()
+
+
+if __name__ == "__main__":
+    unittest.main()

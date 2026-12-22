@@ -148,7 +148,8 @@ priority. Other `.keep` files, LFS storage and worktrees are never touched.
    worker checks in as paused and takes no job.
 4. **On the node**, put the key in a file only the worker's account can read (e.g. `C:\FletcheryNode\keys\fletchery_node_key`),
    copy these files from `fletchery\` into one folder: `node_worker.py`, `machine_queue.py`, `FletcheryQueue.psm1`,
-   `fletchery-queue.ps1` and `scratch.py`. Write the worker's config:
+   `fletchery-queue.ps1` and `scratch.py`, and for the reporter (step 5) `reporter.py`, `restart.py`, `jobwatch.py` and
+   `sysinfo.py`. Write the worker's config:
 
    ```json
    {"coordinator": "http://100.64.0.10:8771", "machine": "NODE-01",
@@ -172,7 +173,7 @@ priority. Other `.keep` files, LFS storage and worktrees are never touched.
    and only came back at the next sign-in.
    The worker's own log is `<workRoot>\fletchery\worker.log`.
 5. **First job:** queue a `checkout-only` (or start a build on Builds) and watch the machine on the Builds tab and on
-   Live. Then install `reporter.py` on it too ([PORTAL.md](PORTAL.md#the-live-tab)).
+   Live. Then install `reporter.py` on it too ([PORTAL.md](PORTAL.md#each-machine-reports)).
 
 ### Updating a machine
 
@@ -279,8 +280,8 @@ run is kept from one look to the next. If every job of the latest attempt ended 
 machine has been held since before that, Live shows it under "Stuck or blocked" with what clears it. A job that waits
 or runs, or jobs that cannot be read, mean it is not flagged.
 
-If the machine signs in by itself after a restart, Fletchery restarts it, at most once in two hours per machine, and
-only when nothing is working on it on two looks in a row. Any of these counts as working and stops the restart:
+With `"autoUnjam": true` in the profile's `workers.portal.live` block, Fletchery restarts a machine that signs in by
+itself after a restart, at most once in two hours, and only when nothing is working on it on two looks in a row. Any of these counts as working and stops the restart:
 
 - GitHub shows one of the machine's runners as busy, or a job on it;
 - the machine reports a `Runner.Worker` process (a runner job, and everything that job started), or a compiler
@@ -290,8 +291,8 @@ only when nothing is working on it on two looks in a row. Any of these counts as
 An Unreal editor alone does not count: the editor a cancelled check left behind is what the restart clears. While
 something works there the machine stays flagged, the text says what was seen, and **Restart now** on its card still
 restarts it by hand. A machine that does not sign in by itself is flagged and never restarted from here.
-`"autoUnjam": false` in the profile's `workers.portal.live` block turns the restart off; the flag stays. Automatic
-re-runs wait for a machine in this state.
+Without `autoUnjam` (the default) Fletchery never restarts it by itself; the flag shows either way. Automatic re-runs,
+when they are on, wait for a machine in this state.
 
 ### A process that cannot be ended still holds files
 
@@ -317,6 +318,8 @@ Input that cannot be read counts as in use. Until then the jam stays flagged and
 
 ## A waiting check that was cancelled and never put back
 
+This is off unless the profile's `workers.portal.live` block says `"autoRequeue": true`.
+
 `requeue.py` looks every five minutes. GitHub starts nothing by itself after a cancel, so a check that something
 cancelled while it waited for a machine, meaning to re-queue it, stays gone if that something fails (it happened to
 nine builds, both machines idle for 48 minutes). A check is re-queued when it was cancelled at least ten minutes ago,
@@ -325,5 +328,4 @@ that was running when it was cancelled is never restarted. While a "Tip fix firs
 re-queued: that run puts back what it moved. One check is re-queued at most twice a day, five checks a round; what it
 did and what it left alone is in `requeue.json` in the state folder and in the log ("re-queue: ...").
 
-To keep one PR's check from coming back, turn its auto-merge off or make it a draft. `"autoRequeue": false` in the
-profile's `workers.portal.live` block turns the whole thing off.
+To keep one PR's check from coming back, turn its auto-merge off or make it a draft.
