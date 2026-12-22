@@ -24,6 +24,13 @@ function which(cmd, extraPaths = []) {
   return null;
 }
 
+// A pull request whose branch is not in this repository (a fork, or a fork that is gone). Unknown counts as foreign.
+function foreignPr(pr) {
+  if (!pr) return false;
+  const name = side => String((pr[side] && pr[side].repo && pr[side].repo.full_name) || '').toLowerCase();
+  return !name('head') || name('head') !== name('base');
+}
+
 function killTree(child) {
   if (!child || child.exitCode !== null || child.killed) return;
   try {
@@ -74,6 +81,7 @@ class JobRunner {
     this.summaryFile = path.join(store.runDir(run.id), 'logs', `${job.id}.summary.md`);
     this.log = new JobLog(store.logPath(run.id, job.id), this.o.onLine);
     this.log.mask(this.o.token);
+    if (this.o.apiToken) this.log.mask(this.o.apiToken);
     for (const v of Object.values(this.o.secrets || {})) this.log.mask(v);
     this.shims = this.makeShims();
     this.extraPath = [];
@@ -400,6 +408,7 @@ class JobRunner {
   // Runs the job; fills record (the store job object) with steps and conclusion; returns { conclusion, outputs }.
   async execute(record) {
     const { jobDef, wf } = this.o;
+    if (foreignPr(this.o.run.payload && this.o.run.payload.pull_request)) throw new Error('a pull request from another repository is not run here');
     this.prepare();
     const ctx0 = this.exprCtx();
     this.wfEnv = Object.fromEntries(Object.entries(interpolateDeep(wf.doc.env || {}, ctx0)).map(([k, v]) => [k, str(v)]));
@@ -427,4 +436,4 @@ class JobRunner {
   }
 }
 
-module.exports = { JobRunner, killTree, which };
+module.exports = { foreignPr, JobRunner, killTree, which };

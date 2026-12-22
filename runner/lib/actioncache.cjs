@@ -8,6 +8,17 @@ const { spawnSync } = require('child_process');
 class ActionCache {
   constructor(root, { git = 'git', token } = {}) { this.root = path.join(root, '_actions'); this.git = git; this.token = token; }
 
+  // The token travels in git's environment (git 2.31+): a command line can be read by every program on the PC.
+  gitEnv(base = process.env) {
+    const env = { ...base, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1' };
+    if (this.token) {
+      const n = Number(env.GIT_CONFIG_COUNT) || 0;
+      Object.assign(env, { GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: 'http.https://github.com/.extraheader',
+        [`GIT_CONFIG_VALUE_${n}`]: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${this.token}`).toString('base64')}` });
+    }
+    return env;
+  }
+
   resolve(uses, log = { write() {} }) {
     const m = /^([^/@]+)\/([^/@]+)((?:\/[^@]+)?)@(.+)$/.exec(uses);
     if (!m) throw new Error(`Cannot parse action reference '${uses}'`);
@@ -19,9 +30,8 @@ class ActionCache {
       fs.rmSync(dir, { recursive: true, force: true });
       fs.mkdirSync(dir, { recursive: true });
       const url = `https://github.com/${owner}/${repo}.git`;
-      const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1' };
-      const auth = this.token ? ['-c', `http.https://github.com/.extraheader=AUTHORIZATION: basic ${Buffer.from(`x-access-token:${this.token}`).toString('base64')}`] : [];
-      const run = args => { const r = spawnSync(this.git, [...auth, ...args], { cwd: dir, env, encoding: 'utf8' }); if (r.status !== 0) throw new Error(`git ${args[0]} failed for ${uses}: ${(r.stderr || r.error || '').toString().trim()}`); };
+      const env = this.gitEnv();
+      const run = args => { const r = spawnSync(this.git, args, { cwd: dir, env, encoding: 'utf8' }); if (r.status !== 0) throw new Error(`git ${args[0]} failed for ${uses}: ${(r.stderr || r.error || '').toString().trim()}`); };
       run(['init', '-q']);
       if (/^[0-9a-f]{40}$/i.test(ref)) run(['fetch', '-q', '--depth', '1', url, ref]);
       else { try { run(['fetch', '-q', '--depth', '1', url, `refs/tags/${ref}`]); } catch { run(['fetch', '-q', '--depth', '1', url, `refs/heads/${ref}`]); } }

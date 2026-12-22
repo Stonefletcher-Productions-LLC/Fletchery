@@ -4,7 +4,7 @@ The merge helper runs Claude as the Claude Code CLI (`claude -p`, one process pe
 `cache_control` breakpoints itself (tools and system prompt first, then the conversation), so the helper does not
 build requests. Its job is to keep what Claude Code sends small and the same from run to run, and to pick the TTL.
 
-## What was measured (Gaming PC, 2026-11-22, Claude Code 2.1.317, claude-opus-5-5)
+## What was measured (one Windows PC, 2026-11-22, Claude Code 2.1.317, claude-opus-5-5)
 
 From the ledger (subscription runs, 11-21/22): caching already worked inside a run. A PR job read 0.14 to 3.25
 million tokens from the cache against 8 to 82 uncached input tokens.
@@ -33,6 +33,10 @@ derived from the worktree folder, so each `pr-<n>` folder had a different system
   in every PR worktree, so it is a shared cache entry.
 - On "api", `CLAUDE_CODE_PROMPT_CACHE_TTL` is pinned to `cacheTtl` (default `5m`).
 - The ledger records `cache_write_tokens` and `cache_write_1h_tokens` next to `cache_read_tokens`.
+
+The flags that limit what a run may do (`--restricted`, `--safe-mode`, `--tools`; see `mergehelp.py`) came later than
+these measurements. They are the same for every run, so they do not split the cache, and with five file tools and no
+project instructions the prompt is smaller than measured here. The new sizes have not been measured.
 
 ## Why not the 1-hour TTL
 

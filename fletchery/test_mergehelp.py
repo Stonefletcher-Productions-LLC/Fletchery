@@ -15,7 +15,10 @@ import mergehelp  # noqa: E402
 
 
 def cfg(state, **mh):
-    # Exercise the API budget path independently of the installed provider and calendar date.
+    # Exercise the API budget path independently of the installed provider and calendar date, with fixing on: the
+    # defaults are off (SettingsTests.test_everything_that_writes_to_github_is_off_by_default).
+    for k in ("enabled", "fixConflicts", "fixChecks"):
+        mh.setdefault(k, True)
     mh.setdefault("backend", "api")
     mh.setdefault("model", "claude-opus-5-5")
     mh.setdefault("budgetUntil", "")
@@ -72,32 +75,65 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             h.set({"model": "gpt; rm -rf"})
 
-    def test_saved_opencode_model_uses_its_own_cli(self):
-        model = "opencode-go/deepseek-v4.1-flash"
-        self.helper().set({"backend": "opencode", "model": model})
+    def test_everything_that_writes_to_github_is_off_by_default(self):
+        c = SimpleNamespace(state_dir=str(self.dir), repo="o/r", base_branch="main", merge_helper={})
+        gh = FakeGH()
+        gh.api = lambda *a, **k: self.fail("asked GitHub while off")
+        h = mergehelp.MergeHelper(c, gh, lambda *_: None, key_reader=lambda: "k", repos=lambda: ["o/art"])
+        self.assertEqual([h.setting(k) for k in ("enabled", "fixChecks", "fixConflicts", "autoMerge")], [False] * 4)
+        self.assertEqual((h.repos(), h.merge_targets(), h.fixing()), (["o/r"], [], False))
+        self.assertEqual((h.prof["budgetUsd"], h.prof["budgetFrom"], h.prof["budgetUntil"]), (0.0, "", ""))
+        h.tick()
+        self.assertIsNone(h._thread)
+        c.merge_helper = {"enabled": True}                       # the master switch alone fixes and merges nothing
+        h = mergehelp.MergeHelper(c, gh, lambda *_: None, key_reader=lambda: "k")
+        h._pass()
+        self.assertIn("Fixing is off", h.last_note)
+
+    def test_opencode_is_refused(self):
         h = self.helper()
-        calls = []
-
-        def run(cmd, **kwargs):
-            calls.append((cmd, kwargs["input"]))
-            return SimpleNamespace(returncode=0, stdout='{"type":"text","part":{"text":"ok"}}\n{"type":"step_finish"}')
-
-        h._run = run
-        self.assertEqual(h.claude("test", self.dir)["summary"], "ok")
-        self.assertEqual(Path(calls[0][0][0]).stem.lower(), "opencode")
-        self.assertEqual(calls[0][0][1:], ["run", "--model", model, "--format", "json"])
-        self.assertEqual(calls[0][1], "test")
-        h._run = lambda *a, **kw: SimpleNamespace(returncode=0, stdout='{"type":"error"}')
-        with self.assertRaises(RuntimeError):
+        with self.assertRaisesRegex(ValueError, "no longer used"):
+            h.set({"backend": "opencode"})
+        with self.assertRaises(ValueError):
+            h.set({"model": "opencode-go/some-model"})
+        self.assertNotEqual(self.helper(backend="opencode").why_not(), "")
+        for saved in ({"model": "opencode-go/some-model"}, {"backend": "opencode"}):      # chosen before the upgrade
+            (self.dir / "merge-helper.json").write_text(json.dumps(saved), encoding="utf-8")
+            self.assertNotEqual(self.helper().why_not(), "")
+        h = self.helper()
+        h._run = lambda *a, **k: self.fail("started a program")
+        with self.assertRaises(mergehelp.ProviderUnavailable):
             h.claude("test", self.dir)
 
     def test_invalid_model_does_not_partially_change_settings(self):
         h = self.helper()
         with self.assertRaises(ValueError):
-            h.set({"enabled": False, "backend": "opencode", "model": "claude-opus-5-5"})
+            h.set({"enabled": False, "backend": "subscription", "model": "opencode-go/some-model"})
         self.assertTrue(h.setting("enabled"))
         self.assertEqual(h.backend(), "api")
-        self.assertIn("opencode-go/deepseek-v4.1-flash", h.view()["models"])
+
+    def test_no_total_budget_means_no_total_limit(self):
+        h = self.helper()
+        h._record({"at": "2020-01-01T00:00:00Z", "backend": "api", "cost_usd": 9999})
+        self.assertEqual(h.why_not(), "")
+
+    def test_a_run_gets_a_short_list_of_variables(self):
+        base = {"Path": "x", "USERPROFILE": "u", "GH_TOKEN": "a", "GITHUB_TOKEN": "b", "AWS_SECRET_ACCESS_KEY": "c",
+                "NODE_OPTIONS": "d", "GIT_CONFIG_GLOBAL": "e", "SOMETHING": "f", "CLAUDE_CODE_OAUTH_TOKEN": "g"}
+        own = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "Path", "USERPROFILE"}
+        self.assertEqual(set(mergehelp.claude_env("api", "k", base)), own | {"ANTHROPIC_API_KEY", "CLAUDE_CODE_PROMPT_CACHE_TTL"})
+        self.assertEqual(set(mergehelp.claude_env("subscription", "", base)), own | {"CLAUDE_CODE_OAUTH_TOKEN"})
+
+    def test_protected_paths(self):
+        for x in (".github/workflows/a.yml", "sub/.claude/settings.json", ".opencode/x", "CLAUDE.md", "a/AGENTS.md", ".mcp.json",
+                  "opencode.json", ".gitattributes", ".GitHub\\workflows\\a.yml", ".github./a", ".husky/pre-commit"):
+            self.assertTrue(mergehelp.protected(x), x)
+        for x in ("src/a.py", "docs/github.md", "claude/readme.md", "a.gitignore"):
+            self.assertFalse(mergehelp.protected(x), x)
+
+    def test_decisions_name_conflicted_files_only(self):
+        said = "TAKE BASE: a.bin\n- KEEP PR: `b.png`\nTAKE BASE: ../elsewhere\nTAKE BASE: other.txt"
+        self.assertEqual(mergehelp.decisions(said, ["a.bin", "b.png"]), {"a.bin": "theirs", "b.png": "ours"})
 
     def test_after_the_credit_expires_it_uses_the_subscription(self):
         h = self.helper(budgetUntil=(date.today() - timedelta(days=1)).isoformat())
@@ -227,6 +263,19 @@ class PickTests(unittest.TestCase):
         self.assertTrue(out.endswith("cleanup 599"))
         self.assertNotIn("noise 5\n", out)
 
+    def test_bots_forks_and_unwanted_fixes_are_left_alone(self):
+        def job(p, **mh):
+            gh = FakeGH(prs=[p], full={2: {"mergeable_state": "dirty"}})
+            return mergehelp.MergeHelper(cfg(self.dir, **mh), gh, lambda *_: None, key_reader=lambda: "k").next_job()
+        self.assertIsNotNone(job(pr(2)))
+        fork = pr(2)
+        fork["head"]["repo"]["full_name"] = "else/r"
+        for p in (dict(pr(2), user={"type": "Bot", "login": "x"}), dict(pr(2), user={"type": "User", "login": "x[bot]"}), fork):
+            self.assertIsNone(job(p))
+        self.assertIsNone(job(pr(2), fixConflicts=False))
+        self.assertIsNone(job(pr(2), projects={"o/r": {"fixConflicts": False}}))
+        self.assertIsNone(job(pr(2), fixConflicts=False, projects={"o/r": {"fixConflicts": True}}))   # a project cannot turn it on
+
     def test_a_branch_pushed_minutes_ago_is_left_alone(self):
         gh = FakeGH(prs=[pr(2)], full={2: {"mergeable_state": "dirty"}}, pushed=mergehelp.now_iso())
         self.assertIsNone(mergehelp.MergeHelper(cfg(self.dir), gh, lambda *_: None, key_reader=lambda: "k").next_job())
@@ -265,17 +314,20 @@ class ConflictTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def helper(self, resolve):
+    def helper(self, resolve, act=None, says="Kept both."):
+        """`act(folder)`: what the stand-in for Claude does instead of resolving a.txt; `says`: its answer."""
         real = subprocess.run
         calls = []
 
         def run(cmd, **kw):
             if cmd[0] == "claude":
                 calls.append(cmd)
-                if resolve:
+                self.env = kw["env"]
+                if act:
+                    act(Path(kw["cwd"]))
+                elif resolve:
                     Path(kw["cwd"], "a.txt").write_text("one from the base and the PR\n")
-                    real(["git", "add", "a.txt"], cwd=kw["cwd"], check=True)
-                out = {"total_cost_usd": 0.42, "num_turns": 3, "is_error": False, "result": "Kept both.", "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 900, "cache_creation_input_tokens": 120, "cache_creation": {"ephemeral_5m_input_tokens": 120, "ephemeral_1h_input_tokens": 0}}}
+                out = {"total_cost_usd": 0.42, "num_turns": 3, "is_error": False, "result": says, "usage": {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 900, "cache_creation_input_tokens": 120, "cache_creation": {"ephemeral_5m_input_tokens": 120, "ephemeral_1h_input_tokens": 0}}}
                 return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
             return real(cmd, **kw)
         h = mergehelp.MergeHelper(cfg(self.state), self.gh, lambda *_: None, run=run, key_reader=lambda: "sk-ant-k")
@@ -317,7 +369,7 @@ class ConflictTests(unittest.TestCase):
         again = self.helper(resolve=True)
         self.assertTrue(again.may_try(f"7:{self.sha}:conflict"))
         self.assertIn("quota", again.why_not())
-        again.set({"backend": "opencode", "model": "opencode-go/deepseek-v4.1-flash"})
+        again.set({"backend": "subscription"})
         self.assertEqual(again.why_not(), "")
 
     def test_a_conflict_left_pushes_nothing(self):
@@ -325,6 +377,133 @@ class ConflictTests(unittest.TestCase):
         self.assertEqual(h.do(self.job()), "gave up")
         self.assertEqual(git(self.origin, "rev-parse", "feature"), self.sha)
         self.assertIn("needs a person", self.gh.posts[0][1]["body"])
+
+    def seed_branch(self, files, branch="feature"):
+        """Commit `files` on a branch of origin; returns the new tip."""
+        seed = self.origin.parent / "seed"
+        git(seed, "checkout", branch)
+        for name, text in files.items():
+            (seed / name).parent.mkdir(parents=True, exist_ok=True)
+            (seed / name).write_text(text, newline="\n")
+        git(seed, "add", "-A"); git(seed, "commit", "-m", "more"); git(seed, "push", "origin", branch)
+        return git(seed, "rev-parse", "HEAD")
+
+    def refused(self, h, why, job=None):
+        job = job or self.job()
+        self.assertEqual(h.do(job), "gave up")
+        self.assertEqual(git(self.origin, "rev-parse", "feature"), job["sha"])         # nothing pushed
+        self.assertIn(why, h.runs()[-1]["detail"])
+
+    def fix_job(self):
+        return {**self.job(), "kind": "fix", "check": {"name": "Cheap `checks` @x", "id": 5, "url": ""}}
+
+    def test_the_run_has_file_tools_only_in_the_worktree(self):
+        h = self.helper(resolve=True)
+        h.do(self.job())
+        cmd = h.calls[0]
+        for flag in ("--restricted", "--safe-mode", "--strict-mcp-config", "--disable-slash-commands"):
+            self.assertIn(flag, cmd)
+        self.assertEqual(cmd[cmd.index("--permission-mode") + 1], "dontAsk")
+        for flag in ("--tools", "--allowedTools"):
+            self.assertEqual(cmd[cmd.index(flag) + 1], "Read,Edit,Write,Glob,Grep")
+        self.assertNotIn("--add-dir", cmd)
+        self.assertFalse(any("python" in x.lower() for x in cmd))
+        self.assertLessEqual({k.upper() for k in self.env}, mergehelp.ENV_KEEP | {
+            "ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_DISABLE_AUTO_MEMORY"})
+
+    def test_what_claude_says_is_not_posted(self):
+        h = self.helper(resolve=True, says="Look at C:/Users/someone/secret.txt")
+        self.assertEqual(h.do(self.job()), "pushed")
+        body = self.gh.posts[0][1]["body"]
+        self.assertNotIn("someone", body)
+        self.assertNotIn("$", body)
+        self.assertIn("1 conflicted file(s) resolved", body)
+        self.assertNotIn("someone", git(self.origin, "log", "-1", "--format=%B", "feature"))
+
+    def test_an_error_on_the_pc_is_not_posted_either(self):
+        h = self.helper(resolve=True)
+        h.prof["maxErrors"] = 1
+
+        def broken(*_):
+            raise OSError("C:/Users/someone/x is locked")
+        h.clone = broken
+        self.assertEqual(h.do(self.job()), "gave up")
+        self.assertNotIn("someone", self.gh.posts[0][1]["body"])
+
+    def test_a_resolution_that_changes_a_workflow_or_agent_settings_is_refused(self):
+        for name in (".github/workflows/new.yml", ".claude/settings.json", "sub/.opencode/x.json", "CLAUDE.md"):
+            def act(d):
+                (d / "a.txt").write_text("both\n")
+                (d / name).parent.mkdir(parents=True, exist_ok=True)
+                (d / name).write_text("x")
+            with self.subTest(name):
+                self.refused(self.helper(True, act), "not allowed")
+
+    def test_a_conflict_in_a_workflow_is_left_to_a_person(self):
+        self.seed_branch({".github/workflows/a.yml": "base\n"}, "Test-Staging")
+        sha = self.seed_branch({".github/workflows/a.yml": "pr\n"})
+        h = self.helper(resolve=True)
+        self.refused(h, "left to a person", {**self.job(), "sha": sha})
+        self.assertEqual(h.calls, [])
+
+    def test_a_fix_that_changes_a_workflow_or_agent_settings_is_refused(self):
+        for name in (".github/workflows/new.yml", ".claude/settings.json", ".opencode/x.json"):
+            def act(d):
+                (d / name).parent.mkdir(parents=True, exist_ok=True)
+                (d / name).write_text("x")
+            with self.subTest(name):
+                self.refused(self.helper(True, act), "not allowed", self.fix_job())
+
+    def test_a_fix_is_committed_under_fixed_words(self):
+        h = self.helper(True, lambda d: (d / "b.txt").write_text("new\n"), says="private words")
+        self.assertEqual(h.do(self.fix_job()), "pushed")
+        self.assertEqual(git(self.origin, "log", "-1", "--format=%B", "feature"), "Fix Cheap checks x (Fletchery merge helper)")
+        self.assertNotIn("private words", self.gh.posts[0][1]["body"])
+
+    def test_a_changed_git_link_stops_the_run(self):
+        def act(d):
+            (d / "a.txt").write_text("both\n")
+            (d / ".git").write_text("gitdir: elsewhere\n")
+        self.assertEqual(self.helper(True, act).do(self.job()), "error")
+        self.assertEqual(git(self.origin, "rev-parse", "feature"), self.sha)
+
+    def test_hooks_never_run(self):
+        ran = self.state / "hook-ran"
+        hook = f"#!/bin/sh\necho x >> '{ran.as_posix()}'\n"
+        names = ("post-checkout", "pre-commit", "post-commit", "pre-merge-commit", "commit-msg", "pre-push", "post-merge")
+        sha = self.seed_branch({f".husky/{n}": hook for n in names})
+        repo = self.state / "merge-helper" / "repo"
+        for n in names:                                          # in the clone's own hooks folder and in the branch
+            (repo / ".git" / "hooks" / n).write_text(hook, newline="\n")
+            os.chmod(repo / ".git" / "hooks" / n, 0o755)
+        unguarded = repo.parent / "unguarded"                    # plain git does run them: the test means something
+        git(repo, "fetch", "-q", "origin", "feature")
+        git(repo, "worktree", "add", "-q", "--detach", str(unguarded), sha)
+        self.assertTrue(ran.exists())
+        ran.unlink()
+        git(repo, "config", "core.hooksPath", ".husky")
+        for n in names:
+            os.chmod(unguarded / ".husky" / n, 0o755)
+        git(unguarded, "commit", "--allow-empty", "-m", "x")
+        self.assertTrue(ran.exists())
+        ran.unlink()
+        self.assertEqual(self.helper(resolve=True).do({**self.job(), "sha": sha}), "pushed")
+        self.assertFalse(ran.exists())
+
+    def test_a_file_without_clear_merge_is_settled_by_a_line(self):
+        for says, want in (("TAKE BASE: a.txt", "one from the base"), ("KEEP PR: a.txt", "one from the PR")):
+            with self.subTest(says):
+                git(self.origin, "update-ref", "refs/heads/feature", self.sha)
+                self.assertEqual(self.helper(False, says=says).do(self.job()), "pushed")
+                self.assertEqual(git(self.origin, "show", "feature:a.txt"), want)
+
+    def test_a_side_that_deleted_the_file_can_be_taken(self):
+        seed = self.origin.parent / "seed"
+        git(seed, "checkout", "Test-Staging"); git(seed, "rm", "-q", "a.txt"); git(seed, "commit", "-m", "gone")
+        git(seed, "push", "origin", "Test-Staging")
+        self.refused(self.helper(False), "still conflicted")
+        self.assertEqual(self.helper(False, says="TAKE BASE: a.txt").do(self.job()), "pushed")
+        self.assertEqual(git(self.origin, "ls-tree", "--name-only", "feature"), "")
 
     def test_a_try_the_pc_broke_is_tried_again_later_and_told_only_at_the_last(self):
         h = self.helper(resolve=True)
@@ -429,126 +608,26 @@ class UnionMergeTest(unittest.TestCase):
             self.assertEqual(helper._repair_union(wt), [])
 
 
-class AutoMergeTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.dir = Path(self.tmp.name)
+A, B = "a" * 40, "b" * 40
+OK = {"name": "Build", "status": "completed", "conclusion": "success"}
 
-    def tearDown(self):
-        self.tmp.cleanup()
 
-    def helper(self, gh, **mh):
-        return mergehelp.MergeHelper(cfg(self.dir, **mh), gh, lambda *_: None, key_reader=lambda: "sk-ant-test")
-
-    @staticmethod
-    def full(n, state, sha="a" * 40):
-        return {"number": n, "state": "open", "mergeable_state": state, "node_id": f"PR_{n}",
-                "head": {"sha": sha, "repo": {"full_name": "o/r"}}}
-
-    def test_a_blocked_pr_gets_auto_merge_and_a_clean_one_is_merged(self):
-        gh = FakeGH([pr(1), pr(2)], {1: self.full(1, "blocked"), 2: self.full(2, "clean")})
-        self.helper(gh).arm_merges()
-        self.assertEqual(gh.posts[0][0], "graphql")
-        self.assertEqual(gh.posts[0][1]["variables"], {"id": "PR_1", "m": "MERGE"})
-        self.assertEqual(gh.posts[1], ("repos/o/r/pulls/2/merge", {"merge_method": "merge", "sha": "a" * 40}))
-
-    def test_drafts_opted_out_and_already_armed_prs_are_left(self):
-        armed = dict(pr(3), auto_merge={"merge_method": "merge"})
-        gh = FakeGH([pr(1, draft=True), pr(2, labels=("do-not-merge",)), armed],
-                    {n: self.full(n, "blocked") for n in (1, 2, 3)})
-        self.helper(gh).arm_merges()
-        self.assertEqual(gh.posts, [])
-
-    def test_a_clean_pr_github_armed_but_never_merged_is_merged_here(self):
-        armed = dict(pr(4), auto_merge={"merge_method": "merge"})
-        gh = FakeGH([armed], {4: dict(self.full(4, "clean"), auto_merge={"merge_method": "merge"})})
-        self.helper(gh).arm_merges()
-        self.assertEqual(gh.posts, [("repos/o/r/pulls/4/merge", {"merge_method": "merge", "sha": "a" * 40})])
-
-    def test_an_armed_pr_that_stays_blocked_is_left_alone(self):
-        armed = dict(pr(5), auto_merge={"merge_method": "merge"})
-        gh = FakeGH([armed], {5: dict(self.full(5, "blocked"), auto_merge={"merge_method": "merge"})})
-        self.helper(gh).arm_merges()
-        self.assertEqual(gh.posts, [])
-
-    def test_an_armed_pr_pushed_minutes_ago_waits_for_github(self):
-        armed = dict(pr(6), auto_merge={"merge_method": "merge"})
-        gh = FakeGH([armed], {6: dict(self.full(6, "clean"), auto_merge={"merge_method": "merge"})},
-                    pushed=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
-        self.helper(gh).arm_merges()
-        self.assertEqual(gh.posts, [])
-
-    def test_arming_a_head_does_not_spend_the_try_of_merging_it_once_clean(self):
-        # The bug behind #3674: the head was armed while blocked, so a "merge" try was spent; when GitHub later
-        # called the same head clean and still did not merge it, nothing tried again for four days.
-        gh = FakeGH([pr(7)], {7: self.full(7, "blocked")})
-        h = self.helper(gh)
-        h.arm_merges()
-        self.assertEqual(len(gh.posts), 1)
-        gh.prs = [dict(pr(7), auto_merge={"merge_method": "merge"})]
-        gh.full = {7: dict(self.full(7, "clean"), auto_merge={"merge_method": "merge"})}
-        h.arm_merges()
-        self.assertEqual(gh.posts[-1], ("repos/o/r/pulls/7/merge", {"merge_method": "merge", "sha": "a" * 40}))
-
-    def test_the_same_head_is_armed_once_and_a_new_head_again(self):
-        gh = FakeGH([pr(1)], {1: self.full(1, "blocked")})
-        h = self.helper(gh)
-        h.arm_merges()
-        h.arm_merges()
-        self.assertEqual(len(gh.posts), 1)
-        gh.prs, gh.full = [pr(1, sha="b" * 40)], {1: self.full(1, "blocked", sha="b" * 40)}
-        self.helper(gh).arm_merges()
-        self.assertEqual(len(gh.posts), 2)
-
-    def test_an_undecided_pr_waits_for_github(self):
-        gh = FakeGH([pr(1)], {1: self.full(1, "unknown")})
-        h = self.helper(gh)
-        h.arm_merges()
-        self.assertEqual(gh.posts, [])
-        gh.full = {1: self.full(1, "behind")}
-        h.arm_merges()
-        self.assertEqual(len(gh.posts), 1)
-
-    def test_a_refused_auto_merge_is_retried_after_the_wait_and_cleared_on_success(self):
-        class RefuseOnce(FakeGH):
-            def __init__(self, *a, **k):
-                super().__init__(*a, **k)
-                self.refuse = True
-
-            def api(self, path, method="GET", body=None, paginate=False, fresh=False):
-                if self.refuse and method == "POST" and path == "graphql":
-                    self.refuse = False
-                    raise RuntimeError("Pull request is in unstable status")
-                return super().api(path, method, body, paginate=paginate, fresh=fresh)
-
-        gh = RefuseOnce([pr(1)], {1: self.full(1, "blocked")})
-        h = self.helper(gh)
-        h.arm_merges()
-        self.assertEqual(gh.posts, [])
-        key = "1:" + "a" * 40 + ":merge"
-        self.assertEqual(h.errors[key]["n"], 1)
-        h.arm_merges()                                  # still inside the retry window
-        self.assertEqual(gh.posts, [])
-        old = (datetime.now(timezone.utc) - timedelta(minutes=31)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        h.errors[key]["at"] = old
-        h.arm_merges()
-        self.assertEqual(len(gh.posts), 1)
-        self.assertNotIn(key, h.errors)
-
-    def test_it_runs_even_when_the_api_limits_pause_fixing(self):
-        gh = FakeGH([pr(1)], {1: self.full(1, "blocked")})
-        h = mergehelp.MergeHelper(cfg(self.dir), gh, lambda *_: None, key_reader=lambda: "")
-        h._pass()
-        self.assertEqual(len(gh.posts), 1)
-        self.assertIn("API key", h.last_note)
+def person(repo, n, sha=A, base="main", state="clean", **over):
+    """One pull request as GitHub gives it, on its own and in a list."""
+    out = {"number": n, "title": f"PR {n}", "body": "", "state": "open", "draft": False, "labels": [], "mergeable_state": state,
+           "user": {"login": "dev", "type": "User"}, "base": {"ref": base},
+           "head": {"ref": "feature", "sha": sha, "repo": {"full_name": repo}}}
+    out.update(over)
+    return out
 
 
 class MultiGH:
-    """GitHub for several repositories: {"o/x": {"info": {...}, "prs": [...], "full": {n: {...}}}}."""
+    """GitHub for several repositories: {"o/x": {"info", "prs": [...], "runs": {sha: [...]}, "statuses": {sha: [...]}}}.
+    `broken`: parts of a path that answer 502."""
 
     def __init__(self, repos, pushed="2026-01-01T00:00:00Z", broken=()):
-        self.repos, self.pushed, self.broken = repos, pushed, set(broken)
-        self.posts, self.gets = [], []
+        self.repos, self.pushed, self.broken = repos, pushed, list(broken)
+        self.posts, self.gets, self.counts = [], [], True
 
     def api(self, path, method="GET", body=None, paginate=False, fresh=False):
         if method in ("POST", "PUT"):
@@ -556,38 +635,278 @@ class MultiGH:
             return {}
         self.gets.append(path)
         parts = path.split("/")
-        repo = "/".join(parts[1:3]) if parts[0] == "repos" else ""
-        if repo in self.broken:
+        repo = "/".join(parts[1:3])
+        if any(x in path for x in self.broken):
             raise RuntimeError(f"gh api GET {path}: HTTP 502")
         r = self.repos.get(repo) or {}
         if len(parts) == 3:
-            return r.get("info") or {}
+            return r.get("info", {"default_branch": "main"})
         if "/pulls?" in path:
-            return list(r.get("prs") or [])
-        if "/check-runs" in path:
-            return {"check_runs": []}
-        if "/status?" in path:
-            return {"statuses": []}
+            base = path.split("base=")[1].split("&")[0]
+            return [p for p in r.get("prs") or [] if p["base"]["ref"] == base]
+        for what, field, have in (("/check-runs?", "check_runs", "runs"), ("/status?", "statuses", "statuses")):
+            if what in path:
+                rows = (r.get(have) or {}).get(parts[4], [OK] if have == "runs" and have not in r else [])
+                page = int(path.split("&page=")[1]) if "&page=" in path else 1
+                out = {field: rows[(page - 1) * 100:page * 100]}
+                return {**out, "total_count": len(rows)} if self.counts else out
         if "/commits/" in path:
             return {"commit": {"committer": {"date": self.pushed}}}
         if "/pulls/" in path:
-            return (r.get("full") or {}).get(int(path.rsplit("/", 1)[1]), {})
+            return next((p for p in r.get("prs") or [] if p["number"] == int(parts[-1])), {})
         return {}
 
 
-def mpr(repo, n, sha="c" * 40, ref="feature", draft=False):
-    return {"number": n, "title": f"PR {n}", "body": "", "draft": draft, "labels": [], "node_id": f"PR_{repo}_{n}",
-            "head": {"ref": ref, "sha": sha, "repo": {"full_name": repo}}}
+class MergeTests(unittest.TestCase):
+    """Only repositories and branches the profile lists, only PRs whose every check passed."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.dir = Path(self.tmp.name)
+        self.lines = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def helper(self, gh, targets=({"repo": "o/r"},), **mh):
+        mh.setdefault("autoMerge", True)
+        mh.setdefault("mergeRepos", list(targets))
+        return mergehelp.MergeHelper(cfg(self.dir, **mh), gh, self.lines.append, key_reader=lambda: "k",
+                                     repos=lambda: ["o/r", "o/art"])
+
+    def one(self, **over):
+        """One PR into o/r's default branch."""
+        return MultiGH({"o/r": {"prs": [person("o/r", 1, **over)]}})
+
+    def held(self, gh, why="", **mh):
+        h = self.helper(gh, **mh)
+        self.assertEqual(h.merge_green(), [])
+        self.assertEqual(gh.posts, [])
+        self.assertIn(why, " ".join([*self.lines, h.merge_error]))
+        return h
+
+    PUT = ("repos/o/r/pulls/1/merge", {"merge_method": "merge", "sha": A})
+
+    def test_a_listed_repositorys_green_pr_is_merged_at_the_commit_that_was_checked(self):
+        gh = self.one()
+        h = self.helper(gh)
+        self.assertEqual(h.merge_green(), [(1, "merged (every check passed)")])
+        self.assertEqual(gh.posts, [self.PUT])                   # one call, naming the commit; no auto-merge switched on
+        h.merge_green()
+        self.assertEqual(len(gh.posts), 1)
+
+    def test_two_repositories_merge_into_different_branches(self):
+        gh = MultiGH({
+            "o/r": {"prs": [person("o/r", 1, base="Test-Staging"), person("o/r", 2)]},
+            "o/art": {"info": {"default_branch": "trunk"},
+                      "prs": [person("o/art", 3, base="trunk"), person("o/art", 4, base="Test-Staging"), person("o/art", 5, base="develop")]},
+            "o/site": {"prs": [person("o/site", 6, base="develop"), person("o/site", 7)]}})
+        h = self.helper(gh, [{"repo": "o/r"}, {"repo": "o/art"}, {"repo": "o/site", "base": "develop"}])
+        h.merge_green()
+        # The profile's baseBranch is Test-Staging; without a `base` its repository still merges into its own default.
+        self.assertEqual([x[0] for x in gh.posts],
+                         ["repos/o/r/pulls/2/merge", "repos/o/art/pulls/3/merge", "repos/o/site/pulls/6/merge"])
+        self.assertTrue(h.merges("O/Art", "trunk"))
+        for repo, base in (("o/art", "main"), ("o/art", "Test-Staging"), ("o/site", "main"), ("o/r", "Test-Staging"), ("o/r", "")):
+            self.assertFalse(h.merges(repo, base), (repo, base))
+        rows = {(r["repo"], r["base"]): r["auto_merge"] for r in h.covered()}
+        self.assertEqual(rows, {("o/r", "Test-Staging"): False, ("o/r", "main"): True, ("o/art", "trunk"): True,
+                                ("o/site", "develop"): True})
+
+    def test_one_repository_can_have_two_branches(self):
+        gh = MultiGH({"o/r": {"prs": [person("o/r", 1), person("o/r", 2, base="next"), person("o/r", 3, base="old")]}})
+        self.helper(gh, ["o/r", {"repo": "o/r", "base": "next"}]).merge_green()
+        self.assertEqual([x[0] for x in gh.posts], ["repos/o/r/pulls/1/merge", "repos/o/r/pulls/2/merge"])
+
+    def test_the_fixing_base_and_list_do_not_decide_merging(self):
+        gh = MultiGH({"o/r": {"prs": [person("o/r", 1, base="Test-Staging")]}, "o/art": {"prs": [person("o/art", 2)]}})
+        h = self.held(gh, base="Test-Staging", repos=["o/r", "o/art"], projects={"o/r": {"base": "Test-Staging"}})
+        self.assertEqual(h.repos(), ["o/r", "o/art"])
+        h = self.helper(gh, [{"repo": "o/art"}], repos="own", fixConflicts=False, fixChecks=False)      # merging alone
+        h._pass()
+        self.assertEqual([x[0] for x in gh.posts], ["repos/o/art/pulls/2/merge"])
+        self.assertEqual((h.repos(), h.fixing()), (["o/r"], False))
+
+    def test_a_list_that_names_nothing_merges_nothing(self):
+        for want in ([], None, "watched", "own", "o/r", {"repo": "o/r"}, ["watched"], ["*"], ["o/*"], ["*/r"], ["r"], [{}], [None], [1],
+                     [{"repo": "*"}], [{"base": "main"}], [{"repo": "o/r", "branch": "main"}], [{"repo": "o/r", "base": "*"}],
+                     [{"repo": "o/r", "base": ""}], [{"repo": "o/r", "base": None}], [{"repo": "o/r", "base": "a b"}],
+                     [{"repo": "o/r", "base": ["main"]}]):
+            with self.subTest(want):
+                self.lines.clear()
+                gh = self.one()
+                h = self.held(gh, "mergeRepos", mergeRepos=want)
+                self.assertEqual(gh.gets, [])
+                self.assertIn("mergeRepos", h.view()["error"])   # visible, not silent
+        self.held(self.one(), targets=["o/art"])                 # another repository's name
+        c = cfg(self.dir, autoMerge=True)                        # no mergeRepos key at all
+        gh = self.one()
+        self.assertEqual(mergehelp.MergeHelper(c, gh, self.lines.append, key_reader=lambda: "k").merge_green(), [])
+        self.assertEqual(gh.posts, [])
+
+    def test_an_entry_that_is_not_understood_does_not_stop_the_others(self):
+        gh = self.one()
+        h = self.helper(gh, ["o/*", {"repo": "o/r"}])
+        h.merge_green()
+        self.assertEqual(gh.posts, [self.PUT])
+        self.assertIn("entry 1", h.view()["error"])
+
+    def test_switches_that_keep_merging_off(self):
+        for mh in ({"autoMerge": False}, {"autoMerge": "yes"}, {"enabled": False}, {"exclude": ["O/R"]},
+                   {"projects": {"o/r": {"autoMerge": False}}},
+                   {"autoMerge": False, "projects": {"o/r": {"autoMerge": True}}},           # a project cannot turn it on
+                   {"targets": ["o/art"], "projects": {"o/r": {"autoMerge": True}}}):
+            with self.subTest(mh):
+                self.assertFalse(self.held(self.one(), **mh).merges("o/r", "main"))
+
+    def test_prs_that_are_never_merged(self):
+        fork = {"ref": "feature", "sha": A, "repo": {"full_name": "else/r"}}
+        for over in ({"draft": True}, {"labels": [{"name": "Do-Not-Merge"}]}, {"state": "blocked"}, {"state": "behind"},
+                     {"state": "unstable"}, {"state": "dirty"}, {"state": "unknown"}, {"user": {"login": "x[bot]", "type": "User"}},
+                     {"user": {"login": "x", "type": "Bot"}}, {"head": fork}, {"head": {**fork, "repo": None}}):
+            with self.subTest(over):
+                self.held(self.one(**over))
+
+    def test_a_branch_pushed_minutes_ago_waits(self):
+        gh = self.one()
+        gh.pushed = mergehelp.now_iso()
+        self.assertEqual(self.held(gh).tried, {})
+
+    def test_checks_that_do_not_allow_a_merge(self):
+        def run(conclusion, status="completed"):
+            return {"name": "Other", "status": status, "conclusion": conclusion}
+        for runs, statuses, why in (
+                ([], [], "no check has passed"),
+                ([run("skipped")], [], "no check has passed"),
+                ([run("skipped"), run("neutral")], [], "no check has passed"),
+                ([OK, run(None, "queued")], [], "has not finished"),
+                ([OK, run(None, "in_progress")], [], "has not finished"),
+                ([OK, run("failure")], [], "ended failure"),
+                ([OK, run("cancelled")], [], "ended cancelled"),
+                ([OK, run("timed_out")], [], "ended timed_out"),
+                ([OK, run("action_required")], [], "ended action_required"),
+                ([OK, run(None)], [], "without a result"),
+                ([OK, {}], [], "has not finished"),
+                ([dict(OK, conclusion="failure"), OK], [], "ended failure"),      # two of one name are two checks
+                ([OK], [{"context": "s", "state": "pending"}], "s is pending"),
+                ([OK], [{"context": "s", "state": "failure"}], "s is failure"),
+                ([OK], [{"context": "s", "state": "error"}], "s is error"),
+                ([OK] * 120 + [run("failure")], [], "ended failure")):            # on the second page
+            with self.subTest(why=why, runs=len(runs)):
+                self.lines.clear()
+                gh = self.one()
+                gh.repos["o/r"].update(runs={A: runs}, statuses={A: statuses})
+                h = self.held(gh, why)
+                h.merge_green()
+                self.assertEqual(sum(why in x for x in self.lines), 1)            # said once
+                self.assertEqual(h.tried, {})                                     # and no try spent
+
+    def test_checks_that_allow_it(self):
+        for runs, statuses in (([OK, dict(OK, conclusion="skipped"), dict(OK, conclusion="neutral")], []),
+                               ([], [{"context": "s", "state": "success"}]), ([OK] * 120, [])):
+            gh = self.one()
+            gh.repos["o/r"].update(runs={A: runs}, statuses={A: statuses})
+            h = self.helper(gh)
+            h.tried.clear()
+            h.merge_green()
+            self.assertEqual(gh.posts, [self.PUT])
+
+    def test_an_older_commits_checks_do_not_count(self):
+        gh = self.one(sha=B)
+        gh.repos["o/r"]["runs"] = {A: [OK]}
+        self.held(gh, "no check has passed")
+
+    def test_a_repository_that_cannot_be_read_is_skipped_and_the_others_go_on(self):
+        for broken, why in (("repos/o/art", "HTTP 502"), ("o/art/pulls?", "HTTP 502"), ("o/art/pulls/", "HTTP 502"),
+                            (f"o/art/commits/{A}/check-runs", "checks could not be read"),
+                            (f"o/art/commits/{A}/status", "checks could not be read")):
+            with self.subTest(broken):
+                self.lines.clear()
+                gh = MultiGH({"o/art": {"prs": [person("o/art", 1)]}, "o/r": {"prs": [person("o/r", 1)]}}, broken=[broken])
+                h = self.helper(gh, [{"repo": "o/art"}, {"repo": "o/r"}])
+                h.tried.clear()
+                h.merge_green()
+                h.merge_green()
+                self.assertEqual(gh.posts, [self.PUT])
+                self.assertRegex(h.view()["error"], f"o/art skipped: .*{why}")
+                self.assertEqual(sum("o/art skipped" in x for x in self.lines), 1)
+                gh.broken.clear()                                 # it answers again: merged, and the notice goes
+                h.merge_green()
+                self.assertEqual((len(gh.posts), h.view()["error"]), (2, ""))
+
+    def test_incomplete_answers_are_not_a_pass(self):
+        gh = self.one()
+        gh.counts = False                                         # no total_count
+        self.held(gh, "did not give all")
+        gh = self.one()
+        real = gh.api
+
+        def fewer(path, *a, **k):                                 # says there are more than it gives
+            out = real(path, *a, **k)
+            return {**out, "total_count": 5} if "check-runs" in path else out
+        for api in (fewer, lambda path, *a, **k: None if "check-runs" in path else real(path, *a, **k)):
+            self.lines.clear()
+            gh.api = api
+            self.held(gh, "did not give all")
+        for info in (None, {}, []):
+            self.lines.clear()
+            gh = self.one()
+            gh.repos["o/r"]["info"] = info
+            self.held(gh, "default branch")
+
+    def test_a_change_while_the_checks_are_read_stops_the_merge(self):
+        for change in ({"head": {"ref": "feature", "sha": B, "repo": {"full_name": "o/r"}}}, {"draft": True}, {"base": {"ref": "other"}},
+                       {"labels": [{"name": "do-not-merge"}]}, {"state": "closed"}, {"mergeable_state": "blocked"}):
+            with self.subTest(change):
+                gh = self.one()
+                real = gh.api
+
+                def late(path, *a, **k):
+                    out = real(path, *a, **k)
+                    if "/status?" in path:
+                        gh.repos["o/r"]["prs"] = [{**person("o/r", 1), **change}]
+                    return out
+                gh.api = late
+                self.assertEqual(self.held(gh).tried, {})
+
+    def test_a_refused_merge_is_retried_after_the_wait_and_cleared_on_success(self):
+        gh = self.one()
+        real, refuse = gh.api, [True]
+
+        def api(path, method="GET", *a, **k):
+            if method == "PUT" and refuse:
+                refuse.pop()
+                raise RuntimeError("Head branch was modified")
+            return real(path, method, *a, **k)
+        gh.api = api
+        h = self.helper(gh)
+        h.merge_green()
+        key = f"1:{A}:merge-green"
+        self.assertEqual(h.errors[key]["n"], 1)
+        h.merge_green()                                  # still inside the retry window
+        self.assertEqual(gh.posts, [])
+        h.errors[key]["at"] = "2000-01-01T00:00:00Z"
+        h.merge_green()
+        self.assertEqual(gh.posts, [self.PUT])
+        self.assertNotIn(key, h.errors)
+
+    def test_it_merges_even_when_the_api_limits_pause_fixing(self):
+        gh = self.one()
+        h = self.helper(gh)
+        h._key = lambda: ""
+        h._pass()
+        self.assertEqual(gh.posts, [self.PUT])
+        self.assertIn("API key", h.last_note)
+
+    def test_the_merge_method_is_one_the_repository_allows(self):
+        gh = self.one()
+        gh.repos["o/r"]["info"] = {"default_branch": "main", "allow_merge_commit": False}
+        self.helper(gh).merge_green()
+        self.assertEqual(gh.posts[0][1]["merge_method"], "squash")
 
 
-def mfull(repo, n, state, sha="c" * 40):
-    return {"number": n, "state": "open", "mergeable_state": state, "node_id": f"PR_{repo}_{n}",
-            "head": {"sha": sha, "repo": {"full_name": repo}}}
-
-
-class EveryRepositoryTests(unittest.TestCase):
-    """2026-11-24: the helper took only the profile's repository, so silhouette #58 waited for a hand merge. Now it
-    takes every repository Live watches, each into its own base."""
+class FixingListTests(unittest.TestCase):
+    """Which repositories are fixed; merging has its own list (MergeTests)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -600,91 +919,28 @@ class EveryRepositoryTests(unittest.TestCase):
         return mergehelp.MergeHelper(cfg(self.dir, **mh), gh, lambda *_: None, key_reader=lambda: "k",
                                      repos=lambda: list(watched))
 
-    def test_the_profiles_repository_comes_first_then_every_watched_one(self):
-        h = self.helper(MultiGH({}), watched=("o/art", "O/R", "o/site", "not a repo", "o/old"), exclude=["o/old"])
-        self.assertEqual(h.repos(), ["o/r", "o/art", "o/site"])
-        self.assertEqual(self.helper(MultiGH({}), repos=["o/art"]).repos(), ["o/r", "o/art"])
-        self.assertEqual(self.helper(MultiGH({}), repos="own").repos(), ["o/r"])
-        broken = mergehelp.MergeHelper(cfg(self.dir), MultiGH({}), lambda *_: None, key_reader=lambda: "k",
+    def test_own_watched_or_a_list(self):
+        watched = ("o/art", "O/R", "o/site", "not a repo", "o/old")
+        self.assertEqual(self.helper(MultiGH({}), watched).repos(), ["o/r"])
+        self.assertEqual(self.helper(MultiGH({}), watched, repos="watched", exclude=["o/old"]).repos(), ["o/r", "o/art", "o/site"])
+        self.assertEqual(self.helper(MultiGH({}), repos=["o/art"]).repos(), ["o/art"])
+        broken = mergehelp.MergeHelper(cfg(self.dir, repos="watched"), MultiGH({}), lambda *_: None, key_reader=lambda: "k",
                                        repos=lambda: 1 / 0)
         self.assertEqual(broken.repos(), ["o/r"])        # Live not up yet: its own repository still goes on
 
-    def test_each_repository_merges_into_its_own_base(self):
-        gh = MultiGH({
-            "o/r": {"prs": [mpr("o/r", 1)], "full": {1: mfull("o/r", 1, "blocked")}},
-            "o/art": {"info": {"default_branch": "main"}, "prs": [mpr("o/art", 58)], "full": {58: mfull("o/art", 58, "blocked")}},
-            "o/site": {"info": {"default_branch": "trunk"}, "prs": [mpr("o/site", 3)], "full": {3: mfull("o/site", 3, "clean")}}})
-        h = self.helper(gh)
-        h.arm_merges()
-        self.assertIn("repos/o/r/pulls?state=open&base=Test-Staging&per_page=100", gh.gets)
-        self.assertIn("repos/o/art/pulls?state=open&base=main&per_page=100", gh.gets)
-        self.assertIn("repos/o/site/pulls?state=open&base=trunk&per_page=100", gh.gets)
-        self.assertEqual([x[1]["variables"]["id"] for x in gh.posts if x[0] == "graphql"], ["PR_o/r_1", "PR_o/art_58"])
-        self.assertIn(("repos/o/site/pulls/3/merge", {"merge_method": "merge", "sha": "c" * 40}), gh.posts)
-        # The profile's repository keeps its old keys (what it tried before the upgrade still counts); others are named.
-        self.assertIn("1:" + "c" * 40 + ":merge", h.tried)
-        self.assertIn("o/art#58:" + "c" * 40 + ":merge", h.tried)
-        self.assertEqual({r["repo"]: r["base"] for r in h.covered()}, {"o/r": "Test-Staging", "o/art": "main", "o/site": "trunk"})
-        h.arm_merges()
-        self.assertEqual(len(gh.posts), 3)               # once per head, in every repository
-
     def test_projects_set_one_repositorys_base_and_switches(self):
-        gh = MultiGH({"o/art": {"info": {"default_branch": "main"}, "prs": [mpr("o/art", 4)], "full": {4: mfull("o/art", 4, "blocked")}},
-                      "o/site": {"info": {"default_branch": "main"}, "prs": [mpr("o/site", 5)], "full": {5: mfull("o/site", 5, "blocked")}}})
-        h = self.helper(gh, projects={"O/Art": {"base": "develop"}, "o/site": {"autoMerge": False, "fixChecks": False}})
-        h.arm_merges()
-        self.assertIn("repos/o/art/pulls?state=open&base=develop&per_page=100", gh.gets)
-        self.assertFalse(any("o/site" in x[1]["variables"]["id"] for x in gh.posts if x[0] == "graphql"))
+        gh = MultiGH({"o/art": {"prs": [person("o/art", 4, base="develop", state="dirty")]}})
+        h = self.helper(gh, repos="watched", projects={"O/Art": {"base": "develop"}, "o/site": {"fixChecks": False}})
+        job = h.next_job()
+        self.assertEqual((job["repo"], job["base"]), ("o/art", "develop"))
         self.assertFalse(h.opt("o/site", "fixChecks"))
         self.assertTrue(h.opt("o/art", "fixChecks"))
         h.set({"fixChecks": False})                      # the page's switch turns fixing off everywhere
         self.assertFalse(h.opt("o/art", "fixChecks"))
 
-    def test_a_repository_without_auto_merge_is_merged_directly_once_clean(self):
-        gh = MultiGH({"o/art": {"info": {"default_branch": "main", "allow_auto_merge": False, "allow_merge_commit": False},
-                                "prs": [mpr("o/art", 6), mpr("o/art", 7, sha="d" * 40)],
-                                "full": {6: mfull("o/art", 6, "blocked"), 7: mfull("o/art", 7, "clean", sha="d" * 40)}}})
-        h = self.helper(gh, watched=("o/art",))
-        h.arm_merges()
-        self.assertEqual(gh.posts, [("repos/o/art/pulls/7/merge", {"merge_method": "squash", "sha": "d" * 40})])
-        self.assertNotIn("o/art#6:" + "c" * 40 + ":merge", h.tried)      # no try spent: it is merged once green
-        gh.repos["o/art"]["full"][6] = mfull("o/art", 6, "clean")
-        h.arm_merges()
-        self.assertIn(("repos/o/art/pulls/6/merge", {"merge_method": "squash", "sha": "c" * 40}), gh.posts)
-        self.assertTrue([r for r in h.covered() if r["repo"] == "o/art"][0]["direct_only"])
-
-    def test_auto_merge_refused_by_the_repositorys_setting_spends_no_try(self):
-        class Refuse(MultiGH):
-            def api(self, path, method="GET", body=None, paginate=False, fresh=False):
-                if method == "POST" and path == "graphql":
-                    raise RuntimeError("Auto merge is not allowed for this repository")
-                return super().api(path, method, body, paginate, fresh)
-        gh = Refuse({"o/art": {"info": {"default_branch": "main"}, "prs": [mpr("o/art", 8)], "full": {8: mfull("o/art", 8, "blocked")}}})
-        h = self.helper(gh, watched=("o/art",))
-        h.arm_merges()
-        key = "o/art#8:" + "c" * 40 + ":merge"
-        self.assertNotIn(key, h.tried)
-        self.assertNotIn(key, h.errors)
-        self.assertIn("o/art", h.no_auto)
-        gh.repos["o/art"]["full"][8] = mfull("o/art", 8, "clean")
-        h.arm_merges()
-        self.assertEqual(gh.posts, [("repos/o/art/pulls/8/merge", {"merge_method": "merge", "sha": "c" * 40})])
-
-    def test_a_clean_pr_pushed_minutes_ago_waits(self):
-        gh = MultiGH({"o/site": {"info": {"default_branch": "main"}, "prs": [mpr("o/site", 9)],
-                                 "full": {9: mfull("o/site", 9, "clean")}}}, pushed=mergehelp.now_iso())
-        h = self.helper(gh, watched=("o/site",))
-        h.arm_merges()
-        self.assertEqual(gh.posts, [])
-        self.assertNotIn("o/site#9:" + "c" * 40 + ":merge", h.tried)
-
     def test_one_repository_github_cannot_answer_for_does_not_stop_the_others(self):
-        gh = MultiGH({"o/site": {"info": {"default_branch": "main"}, "prs": [mpr("o/site", 2)], "full": {2: mfull("o/site", 2, "dirty")}}},
-                     broken=("o/art",))
-        h = self.helper(gh)
-        h.arm_merges()
-        self.assertEqual(len(gh.posts), 1)
-        job = h.next_job()
+        gh = MultiGH({"o/site": {"prs": [person("o/site", 2, state="dirty")]}}, broken=("o/art",))
+        job = self.helper(gh, repos="watched").next_job()
         self.assertEqual((job["repo"], job["base"], job["number"], job["kind"]), ("o/site", "main", 2, "conflict"))
 
     def test_a_conflict_in_another_repository_is_resolved_in_its_own_clone(self):
@@ -709,7 +965,6 @@ class EveryRepositoryTests(unittest.TestCase):
         def run(cmd, **kw):
             if cmd[0] == "claude":
                 Path(kw["cwd"], "a.txt").write_text("one from main and the PR\n")
-                real(["git", "add", "a.txt"], cwd=kw["cwd"], check=True)
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"total_cost_usd": 0.1, "result": "Kept both."}), "")
             return real(cmd, **kw)
         h = mergehelp.MergeHelper(cfg(state), gh, lambda *_: None, run=run, key_reader=lambda: "k", repos=lambda: ["o/art"])

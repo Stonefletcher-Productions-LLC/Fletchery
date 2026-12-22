@@ -19,7 +19,9 @@ Nothing is opened to the internet and no router port is forwarded. Serve adds `T
   - a request that came through a proxy must carry a Tailscale login listed in `users`. Tailscale Funnel (public) traffic
     and tagged devices carry none, so they are refused;
   - a request with no proxy headers is this PC itself, and is allowed;
-  - every POST must come from the app's own page (Origin and Sec-Fetch-Site).
+  - every POST must come from the app's own page (Origin and Sec-Fetch-Site). That stops other websites. It does not
+    stop another program on this PC, which can send any header it likes: whoever can run programs here can press every
+    button (docs/DESIGN.md, Security).
 
 Profile, under `workers`:
 
@@ -217,7 +219,8 @@ def _merge(m) -> dict | None:
                       "detail": _text(_scrub(r.get("detail")), 200)} for r in (m.get("runs") or [])[:12] if isinstance(r, dict)]}
 
 
-PATHS = re.compile(r"(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]|\\\\)[^\s\"'<>|]*")
+# A folder name may hold spaces ("C:\\Users\\Some One\\x"): a backslash further on says the path goes on.
+PATHS = re.compile(r"(?<![A-Za-z0-9])(?:[A-Za-z]:[\\/]|\\\\)(?:[^\\/\r\n\"'<>|:*?]+\\)*[^\s\"'<>|]*")
 
 
 def _scrub(v) -> str:
@@ -407,6 +410,17 @@ class Portal:
             def _json(self, code: int, obj) -> None:
                 self._send(code, json.dumps(obj).encode("utf-8"))
 
+            def _refuse(self, e: Exception) -> None:
+                """An action that did not work. A ValueError is a sentence written for the screen. Anything else can carry
+                paths, commands or a server's answer: the window on this PC sees it, another screen is told where to look."""
+                desktop = portal.is_desktop(self.headers, port)
+                if isinstance(e, ValueError):
+                    return self._json(400, {"error": str(e) if desktop else _scrub(e)})
+                text = f"{type(e).__name__}: {e}"[:300]
+                portal.log(f"{urlsplit(self.path).path} failed: {text}")
+                self._json(502, {"error": text if desktop else "That did not work. The Fletchery window on the PC shows why "
+                                                               "when you do it there."})
+
             def _gate(self) -> bool:
                 ok, why = portal.allowed(self.headers, port)
                 if not ok:
@@ -520,10 +534,8 @@ class Portal:
                         return self._json(400, {"error": "Notifications are off (workers.portal.push)."})
                     try:
                         return self._json(200, getattr(portal.push, pushes[self.path])(data))
-                    except ValueError as e:
-                        return self._json(400, {"error": str(e)})
                     except Exception as e:
-                        return self._json(502, {"error": f"{type(e).__name__}: {e}"[:300]})
+                        return self._refuse(e)
                 if self.path in ("/api/layout", "/api/layout/reset"):
                     ok, _ = portal.can_act(self.headers, port, self.path)
                     if not ok or portal.layout is None:
@@ -548,10 +560,8 @@ class Portal:
                         with portal._summary_lock:
                             portal._cache = (0.0, b"")   # the next read shows the change
                         return self._json(200, out if isinstance(out, dict) else {"ok": True})
-                    except ValueError as e:
-                        return self._json(400, {"error": str(e)})
                     except Exception as e:
-                        return self._json(502, {"error": f"{type(e).__name__}: {e}"[:300]})
+                        return self._refuse(e)
                 return self._json(404, {"error": "not found"})
 
         return Handler
