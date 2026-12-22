@@ -45,11 +45,11 @@ class MetricsTest(unittest.TestCase):
     def test_fixture_as_prometheus_text(self):
         text = api.metrics(FIXTURE)
         self.assertIn("# TYPE fletchery_up gauge\nfletchery_up 1\n", text)
-        self.assertIn('fletchery_disk_full_in_seconds{machine="SF-NODE-01",drive="E:"} 9000', text)
-        self.assertIn('fletchery_runner_online{runner="MY-PC-unreal-pr",machine="Gaming PC"} 1', text)
-        self.assertIn('fletchery_pool_workers{pool="unreal-pr"} 2', text)
-        self.assertIn('fletchery_base_red{repo="Acme/Game",branch="Test-Staging"} 1', text)
-        self.assertIn('fletchery_merges_last_day{repo="Acme/Game"}', text)
+        self.assertIn('fletchery_disk_full_in_seconds{machine="Build box",drive="E:"} 9000', text)
+        self.assertIn('fletchery_runner_online{runner="DESK-PC-windows-build",machine="Desk PC"} 1', text)
+        self.assertIn('fletchery_pool_workers{pool="windows-build"} 2', text)
+        self.assertIn('fletchery_base_red{repo="example/harbor",branch="main"} 1', text)
+        self.assertIn('fletchery_merges_last_day{repo="example/harbor"}', text)
         for line in text.splitlines():           # every sample line is name{labels} number
             if not line.startswith("#"):
                 self.assertRegex(line, r'^[a-z0-9_]+(\{[^}]*\})? -?[0-9.e+]+$')
