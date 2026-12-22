@@ -24,6 +24,8 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
+import profilefile
+
 HERE = Path(__file__).parent
 RESTART_EXIT = 75       # new code on disk, or Restart pressed: the supervisor starts it again at once
 BUSY_EXIT = 77          # another backend already runs on this state folder: not an error, do not retry quickly
@@ -244,7 +246,7 @@ class App:
     # ---- activity ----
     def _tell_changed_defaults(self) -> None:
         """Once, on the first start after the upgrade: which keys this profile must set to keep what it had. A state
-        folder with no activity yet is a new setup, which had nothing. The profile itself is never written."""
+        folder with no activity yet is a new setup, which had nothing. This does not write the profile."""
         told = self.state_dir / "defaults-notice.json"
         if told.exists():
             return
@@ -459,7 +461,8 @@ class App:
                 "version": self.version,
                 "at": now_iso(), "errors": dict(self.errors), "builds": builds, "machines": machines,
                 "scratch": self.scratch_last, "log": list(self.lines)[-120:], "restarting": self.restart_reason,
-                "merge": self.merge.view(), "recheck": self.recheck.view(), "unjam": self.unjam.view(), "requeue": self.requeue.view()}
+                "merge": {**self.merge.view(), "fix_conflicts": self.merge.prof.get("fixConflicts") is True},
+                "automation_can_set": profilefile.can_set(getattr(self.cfg, "_path", None), getattr(self.cfg, "portal", None)), "recheck": self.recheck.view(), "unjam": self.unjam.view(), "requeue": self.requeue.view()}
 
     # ---- the controls (portal.py decides who may use them: the window always, the phone unless controls are off) ----
     def actions(self) -> dict:
@@ -563,6 +566,18 @@ class App:
             self.log(self.restart_reason)
             return {"ok": True}
 
+        def automation(d):
+            """An automatic repair on or off: saved in the profile, and it counts from its next look."""
+            name, on = d.get("name"), d.get("enabled")
+            if not isinstance(name, str) or name not in profilefile.SWITCHES:
+                raise ValueError("Unknown automatic repair.")
+            if not isinstance(on, bool):
+                raise ValueError("enabled is true or false.")
+            profilefile.set_switch(getattr(self.cfg, "_path", None), name, on, self.state_dir / "profile-before-switch.json")
+            getattr(self, name).enabled = on
+            self.log(f"automatic repair: {name} turned {'on' if on else 'off'} (from {src(d)})")
+            return {"name": name, "enabled": on}
+
         def add(d):
             return self.builds.add({k: v for k, v in d.items() if k != "_from"})
 
@@ -613,7 +628,7 @@ class App:
                 "/api/actions/rerun-job": lambda d: run_action(d, "rerun-job"),
                 "/api/merge/settings": merge_set, "/api/merge/key": merge_key, "/api/merge/test": merge_test,
                 "/api/merge/now": merge_now,
-                "/api/github/account": switch_account, "/api/live/refresh": live_refresh, "/api/alerts/snooze": alert_snooze, "/api/restart": restart}
+                "/api/github/account": switch_account, "/api/automation": automation, "/api/live/refresh": live_refresh, "/api/alerts/snooze": alert_snooze, "/api/restart": restart}
 
     def job_log(self, job_id: int) -> str:
         return self.machines.machines.log_text(job_id, tail_bytes=256 * 1024) if self.machines else ""

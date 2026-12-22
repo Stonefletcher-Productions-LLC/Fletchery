@@ -29,7 +29,8 @@ Profile, under `workers`:
                "controls": true, "push": {"contact": "mailto:you@example.com"}, "live": {...}}
 
 `live` is the Live tab (devwatch.py), on unless `"live": false`. `push` is optional (push.py): notifications on the
-phone for finished builds and anything Live lists as stuck. See docs/PORTAL.md."""
+phone for finished builds and anything Live lists as stuck. See docs/PORTAL.md. `live.detail` names projects that show
+only a summary: their detail is taken out here, before any answer leaves (privacy.py)."""
 from __future__ import annotations
 
 import gzip
@@ -44,6 +45,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import api  # beside this file, like every Fletchery module
 from http_request import JsonRequestHandler, MAX_BODY, RequestError
+from privacy import Privacy, clean
 
 HERE = Path(__file__).parent
 UI = HERE.parent / "ui" / "portal"
@@ -59,6 +61,7 @@ STATIC = {"/": ("index.html", "text/html; charset=utf-8"),
           "/icon-180.png": ("icon-180.png", "image/png"),
           "/icon-192.png": ("icon-192.png", "image/png"),
           "/icon-512.png": ("icon-512.png", "image/png")}
+SIGNED_OUT = re.compile(r"(?:^|[;:] )401\b|requires authentication|bad credentials|not logged in|gh auth login|sign-in is unavailable", re.I)
 HOST = re.compile(r"^[a-z0-9]([a-z0-9.\-]{0,251}[a-z0-9])?$")
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
        "manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -182,7 +185,8 @@ def _automation(s: dict) -> dict | None:
         if not isinstance(v, dict):
             continue
         item = {"enabled": bool(v.get("enabled")), "every": int(v.get("every") or 0),
-                "error": _text(_scrub(v.get("error")), 220), "note": _text(_scrub(v.get("note")), 240)}
+                "error": _text(_scrub(v.get("error")), 220), "note": _text(_scrub(v.get("note")), 240),
+                "can_set": s.get("automation_can_set") is True}
         if isinstance(v.get("done"), list):
             item["done_n"] = len(v["done"])
         if isinstance(v.get("waiting"), list):
@@ -201,7 +205,7 @@ def _merge(m) -> dict | None:
     num = lambda v: round(float(v or 0), 4) if isinstance(v, (int, float)) else 0.0
     return {"enabled": bool(m.get("enabled")), "backend": _text(m.get("backend"), 20), "chosen": _text(m.get("chosen"), 20),
             "model": _text(m.get("model"), 60), "models": [_text(x, 60) for x in (m.get("models") or [])[:8]],
-            "fix_checks": bool(m.get("fix_checks")), "base": _text(m.get("base"), 80), "key_set": bool(m.get("key_set")),
+            "fix_checks": bool(m.get("fix_checks")), "fix_conflicts": bool(m.get("fix_conflicts")), "base": _text(m.get("base"), 80), "key_set": bool(m.get("key_set")),
             "repos": [{"repo": _text(r.get("repo"), 140), "base": _text(r.get("base"), 80),
                        "auto_merge": bool(r.get("auto_merge")), "direct_only": bool(r.get("direct_only"))}
                       for r in (m.get("repos") or [])[:100] if isinstance(r, dict)],
@@ -214,9 +218,16 @@ def _merge(m) -> dict | None:
                                "subscription_equiv_usd", "runs_today")},
             "runs": [{"at": _text(r.get("at"), 40), "repo": _text(r.get("repo"), 140), "pr": int(r.get("pr") or 0),
                       "kind": _text(r.get("kind"), 20),
-                      "result": _text(r.get("result"), 20), "backend": _text(r.get("backend"), 20),
+                      "result": clean(r.get("result"), 200) or "", "backend": _text(r.get("backend"), 20),
                       "model": _text(r.get("model"), 60), "cost_usd": num(r.get("cost_usd")),
                       "detail": _text(_scrub(r.get("detail")), 200)} for r in (m.get("runs") or [])[:12] if isinstance(r, dict)]}
+
+
+def signed_in(fresh: dict) -> bool | None:
+    """Can Fletchery read GitHub with its sign-in? From what the last reads said; nothing is asked for this."""
+    if SIGNED_OUT.search(str(fresh.get("error") or "")):
+        return False
+    return True if fresh.get("github") else None
 
 
 # A folder name may hold spaces ("C:\\Users\\Some One\\x"): a backslash further on says the path goes on.
@@ -255,6 +266,8 @@ class Portal:
         self._live_cache: tuple[float, bytes] = (0.0, b"")
         self.live = None
         self.issues = None
+        self.work = None           # work.Work: the Work list and the job view
+        self.privacy = Privacy((conf.get("live") or {}).get("detail"), (conf.get("live") or {}).get("projects"), self.log)
         if conf.get("live") is not None:
             import devwatch
             client = devwatch.GitHub(accounts.token, self.log, cli_env=accounts.cli_env) if accounts else None
@@ -274,13 +287,27 @@ class Portal:
                         source.cli_env = lambda client=source: {**stored_env(), "GH_TOKEN": client.token()}
                         sources[login] = source
             self.issues = Catalog(sources, self.live.owners, self.live.exclude, repo)
+            import work
+            self.work = work.Work(self.live, self.status_fn, state_dir, self.log, conf["live"], job_log)
         self.push = None
         if conf.get("push") is not None and state_dir is not None:
             import push
-            self.push = push.Push(Path(state_dir) / "portal-push.json", conf["push"], self.summary, self.log, repo)
+            self.push = push.Push(Path(state_dir) / "portal-push.json", conf["push"], self.notices, self.log, repo)
+
+    def main_hidden(self, status: dict | None = None) -> bool:
+        """Does this backend's own project show only a summary? Its builds and machine jobs name no project themselves."""
+        if not self.privacy:
+            return False
+        s = status if status is not None else self.status_fn() or {}
+        return bool(self.privacy.of(s.get("project"), s.get("repo")))
 
     def summary(self) -> dict:
-        out = summary(self.status_fn())
+        status = self.status_fn()
+        out = summary(status)
+        if self.main_hidden(status or {}):      # the Work list still says that something builds, and where
+            out.update(project="", repo="", base="", builds=[], jobs=[], log=[], errors=[], merge=None, automation=None)
+            for m in out["machines"]:
+                m["job"] = None
         if self.live is not None:   # for notifications (push.py): the alerts that fired (alerts.py), and those that cleared
             fields = ("kind", "key", "group", "title", "detail", "since", "repo", "fired")
             try:
@@ -291,6 +318,21 @@ class Portal:
                                        if x.get("notify") and not x.get("snoozed_until")]
             except Exception:
                 out["live_alerts"], out["live_cleared"] = [], []
+        return self.privacy.prune(out)
+
+    def notices(self) -> dict:
+        """The summary for notifications (push.py): each alert and build also names its job (`work`), so a tap opens it."""
+        out = self.summary()
+        if self.work is None:
+            return out
+        try:
+            self.live_bytes()                # the list those ids are looked up in
+            for row in out.get("live_alerts", []) + out.get("live_cleared", []):
+                row["work"] = self.work.id_of_alert(row.get("key"))
+            for row in out.get("builds", []):
+                row["work"] = self.work.id_of_build(row.get("id"))
+        except Exception as e:               # the notification matters more than where it leads
+            self.log(f"portal: notifications name no job: {type(e).__name__}: {e}"[:300])
         return out
 
     def summary_bytes(self) -> bytes:
@@ -309,9 +351,48 @@ class Portal:
                 snapshot = self.live.snapshot()
                 if self.accounts:
                     snapshot["github_login"] = self.accounts.login
-                body = json.dumps(snapshot).encode("utf-8")
+                extra = {}
+                for name, make in (("work", lambda: self.work.view(snapshot)), ("routing", self.work.routes)):
+                    try:
+                        extra[name] = make()
+                    except Exception as e:      # the rest of Live does not depend on it
+                        extra[name] = None
+                        self.log(f"live: no {name}: {type(e).__name__}: {e}"[:300])
+                if extra["work"]:
+                    snapshot = {**snapshot, **self.work.label(snapshot)}
+                fresh = snapshot.get("fresh") or {}
+                snapshot["fresh"] = {**fresh, "signed_in": signed_in(fresh)}
+                body = json.dumps({**self.privacy.prune(snapshot), **extra}).encode("utf-8")
                 self._live_cache = (time.monotonic(), body)
             return body
+
+    def job(self, path: str, query: str, may_act: bool, may_read: bool) -> tuple[int, dict]:
+        """`/api/v2/job/<id>` and `/api/v2/job/<id>/log`. The id and the step are only looked up among known work."""
+        import work
+        found = re.fullmatch(r"/api/v2/job/([a-z]{2,7}-[0-9a-f]{16})(/log)?", path)
+        if not found or self.work is None:
+            return 404, {"error": "No such job."}
+        self.live_bytes()          # the list the id came from, at most two seconds old
+        try:
+            if not found.group(2):
+                return 200, self.work.job(found.group(1), may_act)
+            if not may_read:
+                return 403, {"error": "Logs are not shown on a read-only screen."}
+            q = {k: v[0] for k, v in parse_qs(query).items()}
+            lines = q.get("lines", "200")
+            if not re.fullmatch(r"\d{1,5}", lines, re.A) or not int(lines):
+                return 400, {"error": "lines is a number"}
+            return 200, self.work.job_log_tail(found.group(1), q.get("step", ""), int(lines))
+        except work.Unknown as e:
+            return 404, {"error": str(e.args[0])}
+
+    def off_limits(self, path: str, data: dict) -> bool:
+        """Is this control for a project that shows only a summary? Such a project is never controlled from here."""
+        if not self.privacy or path == "/api/github/account":
+            return False
+        if path.startswith(("/api/builds/", "/api/jobs/", "/api/merge/", "/api/automation")) and self.main_hidden():
+            return True
+        return self.privacy.mentions({k: v for k, v in data.items() if k != "_from"})
 
     # ---- who may ask ----
     def _local(self, host: str, port: int | None = None) -> bool:
@@ -451,6 +532,8 @@ class Portal:
                         body = json.loads(portal.summary_bytes())
                         body["desktop"] = desktop
                         body["controls"] = desktop or (port == portal.port and portal.controls)
+                        for helper in (body.get("automation") or {}).values():
+                            helper["can_set"] = helper["can_set"] and body["controls"]
                         return self._json(200, body)
                     except Exception as e:
                         return self._json(503, {"error": f"Fletchery could not report its status ({type(e).__name__})."})
@@ -472,8 +555,17 @@ class Portal:
                         page = max(1, min(100000, int((params.get("page") or ["1"])[0])))
                     except ValueError:
                         return self._json(400, {"error": "Page is a number."})
-                    return self._json(200, portal.issues.view(state, (params.get("repo") or [""])[0][:140],
-                                                             (params.get("q") or [""])[0][:160], page))
+                    repo = (params.get("repo") or [""])[0][:140]
+                    if portal.privacy.of(repo):
+                        return self._json(404, {"error": "This project shows only a summary."})
+                    return self._json(200, portal.privacy.prune(portal.issues.view(state, repo, (params.get("q") or [""])[0][:160], page)))
+                if path.startswith("/api/v2/job/"):
+                    try:
+                        return self._json(*portal.job(path, parts.query, portal.can_act(self.headers, port, path)[0],
+                                                      desktop or portal.controls))
+                    except Exception as e:
+                        portal.log(f"job view: {type(e).__name__}: {e}"[:300])
+                        return self._json(503, {"error": f"Fletchery could not answer ({type(e).__name__})."})
                 if path in ("/api/v2/state", "/api/v2/history", "/metrics"):      # the stable read API (api.py, docs/API.md)
                     if portal.live is None:
                         return self._json(404, {"error": "The Live tab is off (workers.portal.live is false)."})
@@ -484,13 +576,13 @@ class Portal:
                             return self._send(200, api.metrics(json.loads(portal.live_bytes())).encode("utf-8"),
                                               "text/plain; version=0.0.4; charset=utf-8")
                         q = {k: v[0] for k, v in parse_qs(parts.query).items()}
-                        return self._json(200, api.history(portal.live.store, q.get("table", ""), q.get("since", 0),
-                                                           q.get("repo", ""), q.get("limit", 1000)))
+                        return self._json(200, portal.privacy.prune(api.history(portal.live.store, q.get("table", ""), q.get("since", 0),
+                                                                                q.get("repo", ""), q.get("limit", 1000))))
                     except ValueError as e:
                         return self._json(400, {"error": str(e)})
                     except Exception as e:
                         return self._json(503, {"error": f"Fletchery could not answer ({type(e).__name__})."})
-                if path == "/api/jobs/log" and (desktop or portal.controls) and portal.job_log is not None:
+                if path == "/api/jobs/log" and (desktop or portal.controls) and portal.job_log is not None and not portal.main_hidden():
                     try:
                         job = int((parse_qs(parts.query).get("id") or ["0"])[0])
                     except ValueError:
@@ -554,6 +646,8 @@ class Portal:
                     if not ok:
                         return self._json(403, {"error": "Do this in the Fletchery window on the PC." if portal.controls
                                                 else "The phone is read-only (workers.portal.controls is false)."})
+                    if portal.off_limits(self.path, data):
+                        return self._json(403, {"error": "This project shows only a summary here, so it has no controls."})
                     data["_from"] = who
                     try:
                         out = portal.actions[self.path](data)
@@ -580,12 +674,16 @@ class Portal:
             threading.Thread(target=server.serve_forever, name=f"fletchery-{name}", daemon=True).start()
         if self.live is not None:
             self.live.start()
+        if self.work is not None:
+            self.work.start()
         if self.push:
             self.push.start()
 
     def stop(self) -> None:
         if self.live is not None:
             self.live.stop()
+        if self.work is not None:
+            self.work.stop()
         if self.push:
             self.push.stop()
         for server in self.servers:
