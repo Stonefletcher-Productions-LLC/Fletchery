@@ -98,7 +98,10 @@ Stable keys of the receipt, `schema` 2. New keys may be added; these keep their 
 
 A verdict or status is one word, then a colon and the detail: ready, done, held, young, busy, unusual, short, later, cleared or error. `groups` adds up `folders`, `bytes` and `saves` for each word.
 
-Windows hides the command lines of elevated programs from a normal account. The pass then reports everything and changes nothing. Run the task with highest privileges to avoid this.
+Windows hides the command lines of elevated programs from a normal account. The pass then reports everything and changes nothing. Do not run the task with highest privileges from a normal
+checkout: anyone who can write to the Fletchery folder, its Python or the files it reads could then run code as an
+administrator. Raise its privileges only when the Fletchery copy, a Python installed for all users, the profile and the
+collection settings are all in folders only administrators can change, and update that copy as an administrator.
 
 ## Existing maintenance
 
