@@ -1,6 +1,6 @@
 # Fletchery's read API
 
-For scripts, other dashboards (Grafana) and coding agents that want what the Live tab knows. The API answers the same
+For scripts, other dashboards (Grafana) and coding agents that want what Fletchery knows. The API answers the same
 callers as the page: the PC itself on the desktop port (`127.0.0.1`), and over Tailscale only the accounts listed in
 `workers.portal.users`. Nothing in it changes anything: the controls stay behind the page's own buttons.
 
@@ -108,7 +108,7 @@ the verdict is `slow` at most, and `unknown` says what is missing.
 
 ### What it costs
 
-The list asks GitHub for nothing: it uses what the Live tab has already read. Opening a job can ask for its steps (one
+The list asks GitHub for nothing: it uses what Fletchery has already read. Opening a job can ask for its steps (one
 call for each run not known yet, at most 8) and its failure messages (one for each failed check, at most 4). That is at
 most 20 calls a minute for all screens together, kept for up to an hour. Opening a log is one call, at most 6 a minute,
 kept for 10 minutes. Nothing is asked when fewer than 300 of the hour's calls are left.

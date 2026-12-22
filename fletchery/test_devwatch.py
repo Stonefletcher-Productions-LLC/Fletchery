@@ -993,7 +993,7 @@ class Feed(unittest.TestCase):
     def test_the_disk_guard_shows_on_the_machine_and_flags_low_and_full(self):
         guard = {"machine": "WORK-NODE-01", "drive": "E:", "freeGB": 31.5, "totalGB": 250, "state": "low", "wantGB": 40, "minGB": 20,
                  "warnGB": 50, "updatedUtc": ago(4), "runnerStopped": [],
-                 "holders": [{"path": r"E:\scratch-area\wt-bus-lines", "gb": 61.2}, {"path": r"E:\GitHubRunner\_work", "gb": 40}]}
+                 "holders": [{"path": r"E:\scratch-area\wt-bus-lines", "gb": 61.2}, {"path": r"E:\runner\_work", "gb": 40}]}
         w = self.watch()
         w.report("NODE-01", {"host": "WORK-NODE-01", "disk_guard": guard,
                              "stats": {"disks": [{"name": "E:", "free_gb": 12, "total_gb": 250}, {"name": "C:", "free_gb": 80, "total_gb": 230}]}})

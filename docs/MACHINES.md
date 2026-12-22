@@ -224,7 +224,7 @@ per request. Build upload requests allow 8 MiB for the encoded chunk. Limits app
 
 ## What a running check is doing
 
-While a PR check holds a machine, the Live tab can say which step it is in. The project describes that in
+While a PR check holds a machine, the job view can say which step it is in. The project describes that in
 `.fletchery/progress.json`; every path is inside the checkout's `Saved` folder. The newest file wins.
 
 ```json
@@ -236,9 +236,24 @@ While a PR check holds a machine, the Live tab can say which step it is in. The 
 Only the labels and counts are sent, never file names or contents. Without the file the check still shows, without its
 step. `"progressFile"` in reporter.json names one file for every checkout on that machine.
 
+A long step can also show a count, such as "47 of 70". Say in reporter.json which log lines mean one finished item.
+This works for every job that holds the machine, not only a PR check. For an Unreal import whose script prints
+`MESH_TOTAL <n>` and then `MESH <name> ok=True` for each mesh:
+
+<!-- unreal progress -->
+```json
+{"progress": [{"stage": "Boat import", "folder": "Saved/Logs", "file": "ImportBoats*.log",
+               "line": "LogPython: (?:Warning: )?MESH (\\w+) ok=True", "total": "MESH_TOTAL (\\d+)",
+               "done": "\\]Log file closed", "quietLimitSeconds": 600}]}
+```
+
+`folder` is inside the job's own checkout. A name that group 1 of `line` has already caught is not counted twice.
+`total` is a number or a pattern, and may be left out. `failed` is a pattern too. `quietLimitSeconds` is how long the
+step may normally write nothing. Without `progress`, a machine still reports the job's processor use, but no counts.
+
 ## Restarting a machine
 
-Each machine's card on the Live tab has a **Restart** button (the window, and the phone when controls are on). A script
+Each machine's card on the Machines page has a **Restart** button (the window, and the phone when controls are on). A script
 or an agent does the same with `POST /api/machines/restart {"name": "<machine>", "force": false, "reason": "..."}` on
 the dashboard port (header `Origin: http://127.0.0.1:<port>`). Without `force` the request is refused while a live
 run holds the machine, so nobody ends a build by accident; the button asks first and then sends `force`.
@@ -254,7 +269,7 @@ How it reaches the machine (`fletchery/restart.py`):
 3. A request belongs to the boot it was made in. A machine that started after the request never gets it, so a restart
    cannot loop. A request nobody collects in 10 minutes is dropped.
 4. The first report after the boot marks the restart "back" with how long it took. A machine that is not back after
-   15 minutes is flagged on the Live tab.
+   15 minutes is flagged on the Machines page.
 
 The card says before you press whether the machine **signs in by itself** after a restart. A machine that does not
 comes back with its services (GitHub runners, the restart guard) but without anything that starts at sign-in: the

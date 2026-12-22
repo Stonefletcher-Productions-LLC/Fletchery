@@ -157,6 +157,25 @@ class JobProgress(unittest.TestCase):
         if os.name == "nt":
             self.assertGreaterEqual(second["cpu_cores"], 0)
 
+    def test_an_unreal_import_counts_distinct_finished_meshes(self):
+        """The settings docs/MACHINES.md gives for Unreal logs."""
+        guide = (Path(reporter.__file__).resolve().parents[1] / "docs" / "MACHINES.md").read_text(encoding="utf-8")
+        self.cfg["progress"] = json.loads(guide.split("<!-- unreal progress -->")[1].split("```json")[1].split("```")[0])["progress"]
+        log = self.root / "work" / "Saved" / "Logs" / "ImportBoats-2.log"
+        log.parent.mkdir(parents=True)
+        line = lambda text: f"[2026.12.01-10.00.00:000][  2]LogPython: {text}\n"  # noqa: E731
+        log.write_text(line("MESH_TOTAL 7") + line("MESH SM_Hull ok=True") * 2 + line("MESH SM_Mast ok=False") +
+                       line("MESH SM_Sail ok=True").rstrip(), encoding="utf-8")       # the last line is still being written
+        self.lease()
+        rep = reporter.Reporter(self.cfg)
+        stage = rep.collect()["lease"]["work"]["stages"][0]
+        self.assertEqual((stage["name"], stage["done"], stage["total"], stage["state"]), ("Boat import", 1, 7, "running"))
+        with log.open("a", encoding="utf-8") as f:
+            f.write("\n" + "[2026.12.01-10.00.09:000]Log file closed, 12/01/26 10:00:09\n")
+        time.sleep(0.05)
+        stage = rep.collect()["lease"]["work"]["stages"][0]
+        self.assertEqual((stage["done"], stage["state"]), (2, "done"))
+
     def test_a_hold_with_odd_or_dead_facts_still_reports(self):
         for over in ({"acquiredUtc": "not a time"}, {"acquiredUtc": 7}, {"workspaces": 3}):
             self.lease(**over)
@@ -260,30 +279,6 @@ class PipelineProgress(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         os.utime(path, (stamp, stamp))
-
-    def test_mesh_counts_are_distinct_finished_and_scoped_to_newest_import(self):
-        def marker(delta, text):
-            stamp = datetime.fromtimestamp(self.now + delta, timezone.utc).strftime("%Y.%m.%d-%H.%M.%S:000")
-            return f"[{stamp}][  2]LogPython: {text}\n"
-        hair = marker(-10, "HAIR_LOD1 Hair_A lods=4 triangles=123")
-        self.write("Logs/ImportHair-" + "a"*32 + ".log", self.now - 8, hair + hair +
-                   marker(-3601, "HAIR_LOD1 Hair_B lods=4 triangles=456") +
-                   marker(-8, "HAIR_LOD1 Hair_C lods=4 triangles=90").rstrip())
-        result = reporter.pipeline_progress(self.lease, self.now)
-        self.assertEqual(result["meshes"], {"label": "Hair import", "done": 1, "total": 0,
-                                           "at": reporter._iso_utc(self.now - 10)})
-        self.write("Logs/BuildSilhouetteLods.log", self.now - 3, marker(-6, "SILHOUETTE_LOD_TOTAL meshes=7") +
-                   marker(-4, "SILHOUETTE_LOD SKM_Shirt ok=True verts=[]") +
-                   marker(-3, "SILHOUETTE_LOD SKM_Pants ok=False verts=[]"))
-        mesh = reporter.pipeline_progress(self.lease, self.now)["meshes"]
-        self.assertEqual((mesh["done"], mesh["total"]), (1, 7))
-        lod = marker(-2, "SILHOUETTE_LOD SKM_Style ok=True verts=[]")
-        self.write("Logs/BuildHairLods.log", self.now - 2, lod)
-        self.assertEqual(reporter.pipeline_progress(self.lease, self.now)["meshes"]["label"], "Hair detail levels")
-        self.write("Logs/BuildHairLods.log", self.now - 1, lod + "]Log file closed, ...\n")
-        self.assertIsNone(reporter.pipeline_progress(self.lease, self.now))
-        self.write("Logs/ImportSilhouetteWardrobe.log", self.now, "starting\n")
-        self.assertIsNone(reporter.pipeline_progress(self.lease, self.now))
 
     def test_parses_checks_log_and_specs_early_failure_and_real_stall(self):
         t_build = CheckObservations.iso(self.now - 1800)

@@ -812,66 +812,6 @@ def _parse_specs_log(path: Path, acquired: float, now: float) -> dict | None:
     return out
 
 
-# Unreal creates a new log per invocation. Count only finished, distinct meshes
-# from the newest import of this lease, never a guessed total from an older run.
-_MESH_FILES = re.compile(r"(ImportHair|ImportSilhouetteWardrobe|BuildSilhouetteLods|BuildHairLods)(?:-[a-f0-9-]{32,36})?\.log$", re.I)
-_LOD_MARKER = re.compile(rb"SILHOUETTE_LOD (SKM_\w+) ok=True ")
-_MESH_STEPS = {
-    "importhair": ("Hair import", re.compile(rb"HAIR_LOD1 (\w+) lods=\d+ triangles=\d+")),
-    "importsilhouettewardrobe": ("Wardrobe import", re.compile(rb"WARDROBE_MESH (SKM_\w+) morphs=\d+ .* tris=\d+")),
-    "buildsilhouettelods": ("Mesh detail levels", _LOD_MARKER),
-    "buildhairlods": ("Hair detail levels", _LOD_MARKER),
-}
-_MESH_LINE = re.compile(rb"^\[([\d.:-]{23})\]\[\s*\d+\]LogPython: (?:Warning: )?(.+)$", re.M)
-
-
-def _mesh_progress(logs: Path, acquired: float, now: float):
-    latest, path, kind = 0, None, ""
-    try:
-        with os.scandir(logs) as entries:
-            for entry in entries:
-                match = _MESH_FILES.fullmatch(entry.name)
-                if not match:
-                    continue
-                stamp = _output_time(Path(entry.path))
-                if acquired <= stamp <= now + 5 and stamp > latest:
-                    latest, path, kind = stamp, Path(entry.path), match[1].lower()
-        if not path:
-            return None
-        with path.open("rb") as source:
-            # Never parse an incomplete tail or report a partial count on overflow.
-            size = source.seek(0, os.SEEK_END)
-            if size > 16 * 1024 * 1024:
-                return None
-            source.seek(max(0, size - 1024))
-            if b"]Log file closed," in source.read(1024):
-                return None
-            source.seek(0)
-            data = source.read(size)
-            data = data[:data.rfind(b"\n")] if b"\n" in data else b""
-    except OSError:
-        return None
-    label, marker = _MESH_STEPS[kind]
-    seen, last, total = set(), 0, 0
-    for match in _MESH_LINE.finditer(data):
-        line = match[2]
-        mesh = marker.match(line)
-        count = re.match(rb"SILHOUETTE_LOD_TOTAL meshes=(\d{1,6})\b", line) if marker is _LOD_MARKER else None
-        if not mesh and not count:
-            continue
-        at = _ue_stamp(match[1])
-        if not acquired <= at <= now + 5:
-            continue
-        if count:
-            total = int(count[1])
-        elif mesh[1] not in seen:
-            seen.add(mesh[1])
-            last = at
-    if not seen:
-        return None
-    return {"label": label, "done": len(seen), "total": total if total >= len(seen) else 0, "at": _iso_utc(last)}
-
-
 def pipeline_progress(lease: dict, now: float, progress_file=None) -> dict | None:
     """Structured internal step history and live automation spec counters for an active PR/branch check."""
     try:
@@ -883,33 +823,24 @@ def pipeline_progress(lease: dict, now: float, progress_file=None) -> dict | Non
         roots = [roots]
     phases: list[dict] = []
     specs = None
-    meshes = None
     active_label = ""
     active_at = 0.0
     for root in roots[:4] if isinstance(roots, list) else []:
         if not isinstance(root, str) or root.startswith(("\\\\", "//")) or not Path(root).is_absolute():
             continue
         saved = Path(root) / "Saved"
-        candidate = _mesh_progress(saved / "Logs", acquired, now)
-        if candidate and (not meshes or candidate["at"] > meshes["at"]):
-            meshes = candidate
         phases = _parse_checks_log(saved / "Logs" / "checks.log", acquired, now) or phases
         specs = _parse_specs_log(saved / "Logs" / "Specs.log", acquired, now) or specs
         for stamp, task in _check_observations(saved, acquired, now, progress_words(root, progress_file)):
             if acquired <= stamp <= now + 5 and stamp > active_at:
                 active_at, active_label = stamp, task
-    if meshes and (meshes["at"] < _iso_utc(active_at) or any(p["at"] > meshes["at"] for p in phases)):
-        meshes = None
-    if not phases and not specs and not meshes:
+    if not phases and not specs:
         return None
     out: dict = {"phases": phases}
     if specs:
         out["specs"] = specs
     if active_label and active_at:
         out["active"] = {"label": active_label, "at": _iso_utc(active_at)}
-    if meshes:
-        out["meshes"] = meshes
-        out["active"] = {"label": meshes["label"], "at": meshes["at"]}
     return out
 
 

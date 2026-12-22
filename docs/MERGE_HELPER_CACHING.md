@@ -18,16 +18,16 @@ API probes (`claude -p` with the helper's flags, the same short read-only task):
 | lean, next run, another folder | repo | 46 | $0.065 | 4,485 (5m) | 112,155 |
 
 "Reply OK" probes: before, the first request wrote 22,274 tokens ($0.11). Before, in the main checkout, one run
-sat idle for 9+ minutes (1.25 s CPU) while the user's MCP servers (blender, silhouette) connected, and plain
+sat idle for 9+ minutes (1.25 s CPU) while the user's MCP servers connected, and plain
 runs took 43 to 243 s to start; lean runs took 12 to 46 s.
 
-What was in each request before: the user's MCP server instructions ("blender, silhouette still connecting",
+What was in each request before: the user's MCP server instructions ("... still connecting",
 which also changes run to run), the whole skills list (~17,000 characters), and an auto-memory section with a path
 derived from the worktree folder, so each `pr-<n>` folder had a different system prompt.
 
 ## What the helper does now
 
-- `--strict-mcp-config` (no `--mcp-config`): no user MCP servers. The helper never needs Blender or Silhouette.
+- `--strict-mcp-config` (no `--mcp-config`): no user MCP servers. The helper never needs them.
 - `--disable-slash-commands`: no skills list in every request.
 - `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` and `--exclude-dynamic-system-prompt-sections`: the system prompt is the same
   in every PR worktree, so it is a shared cache entry.

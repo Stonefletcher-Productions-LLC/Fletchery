@@ -392,6 +392,14 @@ class Verdicts(Base):
         self.observe(6.0, 60, log_at=at(25))
         self.assertEqual(self.verdict()[1]["verdict"]["state"], "running")
 
+    def test_a_count_ends_when_the_check_writes_about_a_later_step(self):
+        self.pr_with_run()
+        stage = {"name": "Boat import", "state": "running", "at": at(5), "started": at(9), "done": 3, "total": 7, "quiet_limit": 3000}
+        for later, progress in ((at(5), {"done": 3, "total": 7, "unit": None}), (at(2), {"done": 4, "total": 9, "unit": "tests"})):
+            self.live.report(lease={**lease(stages=[stage]), "pipeline": {"phases": [], "specs": {"passed": 4, "failed": 0, "total": 9, "last_progress_at": later}}})
+            r, j = self.verdict()
+            self.assertEqual({k: j["evidence"]["progress"][k] for k in ("done", "total", "unit")}, progress)
+
     def test_over_the_usual_time_is_only_slow(self):
         self.pr_with_run()
         self.make()

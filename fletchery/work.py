@@ -279,6 +279,12 @@ class Builder:
             if isinstance(work.get("busy_with"), list) else []
         stage = next((s for s in reversed(work.get("stages") or []) if isinstance(s, dict) and s.get("state") == "running"), {}) \
             if isinstance(work.get("stages"), list) else {}
+        # A log that just stops leaves its stage "running": once the check has written about a later step, it has ended.
+        later = [ts(x) for x in [part(pipe, "active").get("at"), part(pipe, "specs").get("last_progress_at"),
+                                 *(p.get("at") for p in (pipe.get("phases") if isinstance(pipe.get("phases"), list) else []) if isinstance(p, dict))]
+                 if isinstance(x, str)]
+        if stage and isinstance(stage.get("at"), str) and max(later, default=0) > ts(stage["at"]) > 0:
+            stage = {}
         if type(stage.get("quiet_limit")) is int:
             out["quiet_limit"] = stage["quiet_limit"]
         out["progress"] = self.counts(stage, pipe)
@@ -292,7 +298,7 @@ class Builder:
         if whole(stage.get("done")):
             total = stage.get("total")
             return {"done": stage["done"], "total": total if whole(total) and total >= stage["done"] else None, "unit": clean(stage.get("unit"), 30)}
-        mesh, specs = pipe.get("meshes"), pipe.get("specs")
+        mesh, specs = pipe.get("meshes"), pipe.get("specs")      # meshes: reporter 9 and older; now a stage of `work`
         if isinstance(mesh, dict) and whole(mesh.get("done")):
             return {"done": mesh["done"], "total": mesh["total"] if whole(mesh.get("total")) and mesh["total"] >= mesh["done"] > 0 else None, "unit": "meshes"}
         if isinstance(specs, dict) and whole(specs.get("passed")) and whole(specs.get("failed")):
