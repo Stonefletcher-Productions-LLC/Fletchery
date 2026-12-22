@@ -74,6 +74,21 @@ class Summary(unittest.TestCase):
         self.assertEqual((s["builds"], s["machines"], s["jobs"], s["held"], s["machines_on"]), ([], [], [], False, False))
 
 
+class Helpers(unittest.TestCase):
+    def test_the_merge_helpers_settings_and_whole_result(self):
+        said = "could not merge: a required review is missing " + "x" * 300
+        m = portal.summary({"merge": {"enabled": True, "fix_conflicts": True, "runs": [{"pr": 5, "result": r} for r in ("merged", said, "failed in D:\\harbor\\x token=abc", None)]}})["merge"]
+        self.assertIs(m["fix_conflicts"], True)
+        got = [r["result"] for r in m["runs"]]
+        self.assertEqual((got[0], len(got[1]), got[2], got[3]), ("merged", 200, "failed in [a folder] token=[hidden]", ""))
+        self.assertTrue(got[1].startswith("could not merge: a required review is missing"))
+        self.assertIs(portal.summary({"merge": {}})["merge"]["fix_conflicts"], False)
+
+    def test_switches_are_off_unless_the_backend_says_so(self):
+        for says, want in ((True, True), ("yes", False), (None, False)):
+            self.assertIs(portal.summary({"automation_can_set": says, "unjam": {"enabled": True}})["automation"]["unjam"]["can_set"], want)
+
+
 class Settings(unittest.TestCase):
     def test_off_and_defaults(self):
         self.assertIsNone(portal.settings(None))
@@ -431,6 +446,19 @@ class Notifications(unittest.TestCase):
         self.view = portal.summary(status)
         self.assertEqual(self.push.check(), ["build:b2:failed"])
         self.assertEqual(self.notes()[0]["body"], "Compile failed")
+
+    def test_a_notification_names_its_job(self):
+        alert = {"kind": "stuck", "group": "example/harbor", "title": "Slow", "fired": 1, "cleared": 2}
+        view = {"live_alerts": [{**alert, "key": "a", "work": "pr-1"}, {**alert, "key": "b", "work": "pr-1"},
+                                {**alert, "key": "c", "group": "g2", "work": "pr-2"}, {**alert, "key": "d", "group": "g2", "work": None}],
+                "live_cleared": [{**alert, "key": "e", "group": "g3", "work": "run-3"}], "builds": [{"id": "b9", "version": "1", "state": "failed", "work": "build-4"}]}
+        got = dict(push.bundle(list(push.marks(view).items())))
+        self.assertEqual({k: n["job"] for k, n in got.items()},
+                         {"stuck-group:example/harbor": "pr-1", "stuck-group:g2": "", "resolved:e:2": "run-3", "build:b9:failed": "build-4"})
+        self.push.subscribe({"subscription": self.sub})
+        self.push.deliver({**got["stuck-group:example/harbor"], "tag": "t"})
+        self.push.deliver({"title": "x"})
+        self.assertEqual([n["job"] for n in self.notes()], ["pr-1", ""])
 
     def test_chosen_events_only(self):
         p = self.make({"contact": "mailto:a@example.com", "events": ["build"]})

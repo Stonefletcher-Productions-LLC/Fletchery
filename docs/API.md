@@ -14,7 +14,7 @@ are only ever **added**: a reader that ignores fields it does not know keeps wor
 
 | Field | What |
 |---|---|
-| `at`, `fresh` | When it was made; when GitHub was last read, the poll interval, GitHub calls left this hour, any error |
+| `at`, `fresh` | When it was made; when GitHub was last read, the poll interval, GitHub calls left this hour, any error. `fresh.signed_in` is `false` when GitHub refused the sign-in, `true` when it was read with it, else `null` |
 | `repos`, `projects` | Watched repositories; projects (`{"name", "repos"}`) from the profile, else one per repository |
 | `counts` | The numbers at the top of Live |
 | `open_pr_counts` | Last confirmed open PR count for each watched repository with a known count. A confirmed zero is included. |
@@ -23,10 +23,10 @@ are only ever **added**: a reader that ignores fields it does not know keeps wor
 | `flow` | Merges per hour/day/week, time since the last merge, PR lead time, wait for a runner, red share, verdict; for `all`, each of `repos` and each of `projects` |
 | `bases` | Base-branch health for the observed tip (`sha`). A `checking` branch lists required contexts awaiting a passing result in `waiting`. An incomplete GitHub read can also provide a `reason`. A `red` branch includes failing checks and tests, first bad merge, suspects, fixes in line and PRs held red. |
 | `problems`, `causes` | Red PR checks grouped by cause (own, base, machine, flaky, cancelled). Each PR in a group carries its own `base` and `head_sha`. |
-| `queue` | Runner pools (workers, busy, wait p50/p90, utilisation), what runs and waits with estimates, holds, cancelled runs and who cancelled them |
+| `queue` | Runner pools (workers, busy, wait p50/p90, utilisation), what runs and waits with estimates, holds, cancelled runs and who cancelled them. Each entry of `holds` has its `project`, and `why` it waits |
 | `alerts` | `firing`, `pending` (with `fires_in`) and `cleared` alerts; each with `key`, `kind`, `group`, `title`, `notify`, `snoozed_until` |
 | `blockers`, `parked` | Stuck or blocked items, each with its `alert` state |
-| `machines`, `runners`, `building` | Machines (CPU, RAM, disks with `full_in`, disk guard, activities), runners, everything building now |
+| `machines`, `runners`, `building` | Machines (CPU, RAM, disks with `full_in`, disk guard, activities), runners, everything building now. Activities have the same `project` and `why` as `queue.holds` |
 | `agents`, `changes` | Coding agents working now; changes on their way with their steps |
 | `prs`, `issues` | Open pull requests with checks and cause, open issues |
 | `work` | The Work list: `{"v": 1, "jobs": [...], "partial": [...]}`, one row per piece of work ([below](#the-work-list)); `null` when it could not be made |
@@ -43,7 +43,8 @@ It reports repository groups, matching counts, sync progress and incomplete sour
 
 `work.jobs` has one row for each piece of work. A pull request, its runs, its agents, its place in a queue and the merge
 helper working on it are one row, in the group of its worst current state. A coding agent or a pushed branch has a row of
-its own until its pull request exists. `partial` says what could not be read.
+its own until its pull request exists. A failing branch, an issue that needs someone and every other alert is on the row of
+the work it is about, or else has a row of its own. `partial` says what could not be read.
 
 In every field, unknown is `null`: never a guess, 0 or an empty text. Times are ISO 8601 in UTC, durations are seconds.
 A made-up example of every answer in this section is in `fletchery/fixtures/work.json`.
@@ -52,10 +53,11 @@ A made-up example of every answer in this section is in `fletchery/fixtures/work
 |---|---|
 | `id` | Stays the same across refreshes and re-runs. When a branch gets its pull request, the old id still finds it |
 | `group` | `attention`, `running`, `waiting`, `coding`, `done`: also the order of the rows. `done` holds today's work |
-| `state` | `stuck`, `failed`, `offline`, `running`, `waiting`, `coding`, `done`, `cancelled` |
-| `kind` | `pr`, `run`, `build`, `local`, `machine`, `agent`. `workKind` is a local job's own word for it |
+| `state` | `stuck`, `failed`, `offline`, `running`, `waiting`, `coding`, `done`, `cancelled`, or `needs`: an alert that needs someone |
+| `kind` | `pr`, `run`, `build`, `local`, `machine`, `agent`, and for alerts `base` (a branch that fails or waits for its checks, with its failed runs), `issue`, `flow` (nothing merges), `runner`, `feed` (GitHub cannot be read) and `alert` (any other). `workKind` is a local job's own word for it |
 | `title`, `project`, `repo`, `pr`, `branch`, `base`, `url`, `version` | What it is |
 | `step`, `since`, `last`, `machine`, `waitingFor` | Where it stands, since when, its last activity, where it runs, what it waits for |
+| `progress` | `{"done", "total", "unit"}` while it runs or waits, as in the job's `evidence`; `total` can be `null` |
 | `agents` | `[{"name", "state", "since", "note"}]`; `state` is `working`, `waiting`, `idle` or `pushed` |
 | `health`, `note` | The verdict's state (below), and its headline when the row needs attention |
 | `snoozed` | Until when, when every alert about it is snoozed |
@@ -74,7 +76,7 @@ One job: all fields of its row, and
 | `evidence` | `lastLogAt`, `logSource`, `cpuCores`, `machineCpu`, `busyWith`, `processAlive`, `waitingFor`, `progress`, `etaSeconds`, and `unknown`: what is not known |
 | `steps` | `id`, `name`, `state`, `parent`, `started`, `seconds`, `usualSeconds`, `samples`, `hasLog`. The stages a machine reports inside a step are its children |
 | `runs`, `typicalSeconds` | The last 12 results of the same job, and the usual time from at least three successes |
-| `facts` | `runner`, `machine`, `why`, `labels`, `queuedSeconds`, `commit`, `attempt`, `queue`, `memoryGb`, `blockers` and more |
+| `facts` | `runner`, `machine`, `why`, `labels`, `queuedSeconds`, `commit`, `attempt`, `queue`, `memoryGb`, `blockers` and more. `why` says why it runs on that machine |
 | `failures` | `[{"name", "message"}]` |
 | `actions` | `[{"id", "label", "primary", "confirm", "enabled", "whyNot", "url", "call"}]`. `call` is the POST the page's own button sends; the API itself changes nothing |
 | `partial` | What could not be read |
@@ -117,6 +119,17 @@ kept for 10 minutes. Nothing is asked when fewer than 300 of the hour's calls ar
 runners have the labels), `last` (`machine`, `why`, `at`), `ordered` and `editable`. GitHub has no order of its own and
 publishes no reason, so `ordered` is `false` and `why` says "GitHub chose a free runner with these labels" when that is
 all that is known. `editable` is `false`: this is read-only.
+
+## The page's switches
+
+`GET /api/summary` has `automation`: the automatic repairs `recheck`, `unjam` and `requeue`, each with `enabled` and
+`can_set`. `POST /api/automation` with `{"name": "recheck", "enabled": true}` turns one on or off. It takes the same
+sign-in, `Host` and `Origin` checks as every control, and a read-only screen cannot use it. The choice is saved in the
+profile (`autoRerun`, `autoUnjam` and `autoRequeue` in `workers.portal.live`), where nothing else changes, and counts at
+once. They are off until someone turns them on. `can_set` is `false` when there is no profile that can be written.
+
+A phone notification carries `job`: the id of the job it is about, or an empty text when it is about several, about none
+in the list, or about a project that shows only a summary.
 
 ## `GET /api/v2/history`
 

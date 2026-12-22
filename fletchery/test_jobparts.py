@@ -118,6 +118,16 @@ class LocalFiles(Folder):
             self.assertIsNone(j[k], k)
         self.assertEqual((j["steps"], j["artifacts"]), ([], []))
 
+    def test_times_with_seven_digits_and_empty_lists(self):
+        """.NET writes tenths of microseconds, and null where a list is empty."""
+        d = self.data(updatedAt="2026-11-16T10:00:01.8095437Z", startedAt="2026-11-16T10:00:00.1234567+00:00", steps=None, artifacts=None,
+                      usualSeconds=None, verdict=None, machineWhy="It stays here")
+        j = localjobs.parse(json.dumps(d).encode(), "studio", "film", localjobs.when("2026-11-16T11:00:00Z"))
+        self.assertAlmostEqual(j["updated"] - j["started"], 1.686, 3)
+        self.assertEqual((j["steps"], j["artifacts"], j["usual"], j["verdict"], j["machine_why"]), ([], [], None, None, "It stays here"))
+        d["machineWhy"] = ["x"]
+        self.assertIsNone(localjobs.parse(json.dumps(d).encode(), "studio", "film", localjobs.when("2026-11-16T11:00:00Z"))["machine_why"])
+
     def test_files_that_cannot_be_trusted(self):
         for over in ({"v": 2}, {"v": True}, {"id": "x"}, {"source": "x"}, {"state": "odd"}, {"title": ""}, {"updatedAt": "now"}, {"updatedAt": iso(time.time() + 900)}):
             with self.assertRaises(localjobs.Bad):

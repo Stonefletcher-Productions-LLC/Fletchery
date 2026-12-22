@@ -161,16 +161,16 @@ def marks(view: dict) -> dict:
             continue  # the download is on its way: say it once, with the link
         ready = b.get("state") == "done"
         out[f"build:{b.get('id')}:{'links' if b.get('links') else b.get('state')}"] = {
-            "event": "build", "tab": "builds",
+            "event": "build", "tab": "builds", "job": str(b.get("work") or ""),
             "title": f"Build {b.get('version')} " + ("is ready to download" if ready and b.get("links") else "finished" if ready else str(b.get("state"))),
             "body": ("Open Fletchery for the download link." if ready and b.get("links") else str(b.get("reason") or ""))[:160]}
     for b in view.get("live_alerts") or []:
-        out[f"stuck:{b.get('key') or b.get('title')}"] = {"event": "stuck", "tab": "live", "group": str(b.get("group") or ""),
+        out[f"stuck:{b.get('key') or b.get('title')}"] = {"event": "stuck", "tab": "live", "group": str(b.get("group") or ""), "job": str(b.get("work") or ""),
                                                            "title": WHAT.get(b.get("kind"), "Stuck"),
                                                            "body": " · ".join(x for x in (str(b.get("title") or ""), str(b.get("detail") or "")) if x)[:160]}
     for b in view.get("live_cleared") or []:
         out[f"resolved:{b.get('key') or b.get('title')}:{int(b.get('cleared') or 0)}"] = {
-            "event": "resolved", "tab": "live", "group": str(b.get("group") or ""), "title": "Resolved",
+            "event": "resolved", "tab": "live", "group": str(b.get("group") or ""), "job": str(b.get("work") or ""), "title": "Resolved",
             "body": str(b.get("title") or "")[:160]}
     for b in view.get("live_blockers") or []:       # a summary from before alerts
         since = _seconds_ago(b.get("since"))
@@ -197,7 +197,8 @@ def bundle(news: list) -> list:
         name = g.split("/")[-1].replace("machine:", "")
         head = f"{len(items)} alerts: {name}" if event == "stuck" else f"Resolved: {len(items)} in {name}"
         body = " · ".join(n["body"].split(" · ")[0] for _, n in items)
-        out.append((f"{event}-group:{g}", {"event": event, "tab": "live", "title": head, "body": body[:200]}))
+        jobs = {n.get("job") or "" for _, n in items}      # it opens a job only when every alert is about that one
+        out.append((f"{event}-group:{g}", {"event": event, "tab": "live", "job": jobs.pop() if len(jobs) == 1 else "", "title": head, "body": body[:200]}))
     return out
 
 
@@ -316,7 +317,7 @@ class Push:
         private, public = self._keys()
         with self.lock:
             targets = list(self.state["subscriptions"] if subs is None else subs)
-        payload = json.dumps({**{k: note.get(k, "") for k in ("title", "body", "tab", "tag")}, "quiet": note.get("event") == "resolved"}).encode("utf-8")
+        payload = json.dumps({**{k: note.get(k, "") for k in ("title", "body", "tab", "tag", "job")}, "quiet": note.get("event") == "resolved"}).encode("utf-8")
         sent, gone = 0, []
         for sub in targets:
             try:
