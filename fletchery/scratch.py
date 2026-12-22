@@ -663,7 +663,9 @@ def _purge(qroot: Path, now: float, dry_run: bool, backup_root, summary: dict, r
             try:
                 if _reparse(target) or _kind(target) != "worktree":
                     raise RuntimeError("no longer a worktree")
-                if repository and (_has_links(target) or named_by(target, lines) or
+                if _has_links(target):      # `git worktree remove` on Windows empties what a junction points to
+                    raise RuntimeError("Contains links to other folders")
+                if repository and (named_by(target, lines) or
                                    _git(target, "rev-parse", "HEAD") != doc.get("head")):
                     raise RuntimeError("Quarantined checkout changed or busy")
                 branch = _removable(target, repository)
