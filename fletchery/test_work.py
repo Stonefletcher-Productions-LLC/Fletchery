@@ -791,9 +791,10 @@ class Fixture(unittest.TestCase):
             self.assertIn(r["group"], work.GROUPS)
             self.assertRegex(r["id"], work.ID)
         self.assertEqual({r["group"] for r in f["work"]["jobs"]}, set(work.GROUPS))
+        f["jobs"] = {k: {"progress": None, **j} for k, j in f["jobs"].items()}
         full = t.w.job(row["id"])
         for j in f["jobs"].values():
-            self.assertEqual({"progress": None, **self.shape(j)}, self.shape(full), j["title"])
+            self.assertEqual(self.shape(j), self.shape(full), j["title"])
             self.assertTrue({"id", "name", "state", "parent", "started", "seconds", "usualSeconds", "samples", "hasLog"} <= set(j["steps"][0]))
         self.assertEqual(set(f["log"]), set(t.w.job_log_tail(row["id"], "j70-s2")))
         self.assertEqual([r["id"] for r in f["work"]["jobs"]], [r["id"] for r in sorted(f["work"]["jobs"], key=lambda r: work.GROUPS.index(r["group"]))])
