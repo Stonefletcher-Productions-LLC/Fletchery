@@ -8,29 +8,36 @@ carries the answer to "was this job cancelled?".
 
 Config (JSON, e.g. C:\\FletcheryNode\\fletchery-worker.json):
     {"coordinator": "http://100.64.0.10:8771", "machine": "NODE-01",
-     "keyFile": "C:\\\\FletcheryNode\\\\keys\\\\fletchery_node_key",          # the key Fletchery printed when the node was added
+     "keyFile": "C:\\\\FletcheryNode\\\\keys\\\\fletchery_node_key",   # the key Fletchery printed when the node was added
      "labels": ["os:windows", "ram:24", "unreal:5.8.4", "role:tests", "role:cook"],
-     "workRoot": "E:\\\\buildlane-node\\\\_work",                          # the checkout is <workRoot>\\fletchery\\LifeShare
-     "repoUrl": "git@github.com:Stonefletcher-Productions-LLC/LifeShare.git",
-     "gitSshKey": "C:\\\\FletcheryNode\\\\keys\\\\lifeshare_deploy",           # read-only deploy key
-     "gitPushKey": "C:\\\\FletcheryNode\\\\keys\\\\lifeshare_push",            # optional write deploy key: lets merge rounds import
-                                                                         # content here and push it to fletchery/round-N only
-     "engine": "E:\\\\UE_5.8",
-     "pauseFile": "E:\\\\GitHubRunner\\\\PAUSED-NODE",                    # while it exists, take no new job
-     "yieldTo": ["Wow.exe"],                                             # optional: while one of these runs, take no new job
-     "buildsDir": "E:\\\\fletchery-builds",
-     "heavyLeaseFile": "E:\\\\GitHubRunner\\\\ResourceLeases\\\\heavy.json",  # optional, for a node on a PC that also
-                                                                         # runs Unreal itself: hold the PC's heavy lease per job                            # optional: where `package` writes (default <workRoot>\\builds)
-     "recipes": ["node-checks", "nightly-full", "checkout-only", "pr-check", "package"],  # what this node agrees to run
-     "assetMap": {"E:\\\\lifeshare-scratch\\\\meshy_export": "D:\\\\assets\\\\meshy_export"}}  # optional: mirror a
-                                                     # shared PC folder somewhere else (default: the same path here)
+     "workRoot": "D:\\\\fletchery\\\\_work",            # the checkout is <workRoot>\\fletchery\\<checkoutName>
+     "repoUrl": "git@github.com:example/harbor.git",
+     "gitSshKey": "C:\\\\FletcheryNode\\\\keys\\\\deploy",  # read-only deploy key
+     "recipes": ["checkout-only", "package"],          # what this node agrees to run
+     # all optional from here:
+     "checkoutName": "harbor",                         # default: the repository's name in repoUrl
+     "buildName": "Harbor",                            # a build's folder is <buildName>-<version>; default: checkoutName
+     "project": "Harbor",                              # shown in the Fletchery queue; default: checkoutName
+     "gitPushKey": "...",                              # a write deploy key, only for jobs that push imported content
+     "engine": "D:\\\\UE_5.8",                         # passed to the project's scripts as -Engine; else they choose
+     "restorePaths": ["Content/Generated"],            # tracked folders a job may change; restored after each job
+     "buildsDir": "D:\\\\builds",                       # where `package` writes; default <workRoot>\\builds
+     "uploadBuilds": true,                             # send a finished build back to the PC
+     "pauseFile": "C:\\\\FletcheryNode\\\\PAUSED",       # while it exists, take no new job
+     "yieldTo": ["SomeGame.exe"],                      # while one of these runs, take no new job
+     "heavyLeaseFile": "...\\\\heavy.json",            # this machine's Fletchery queue when it has no queue.json (docs/QUEUE.md);
+                                                       # "" = this machine has no queue, jobs run without one
+     "queueWaitMinutes": 120,                          # how long a claimed job waits for its turn
+     "assetFolders": ["D:\\\\shared\\\\models"],         # shared folders this node lets the PC fill (same path as on the PC)
+     "assetMap": {"D:\\\\shared\\\\models": "E:\\\\assets\\\\models"}}   # or: a shared folder kept somewhere else here
 
-Asset folders: the PC shares workers.machines.assetRoots (e.g. E:\\lifeshare-scratch\\meshy_export, which LifeShare's
-imports read by absolute path). The worker mirrors them to the same path here before every import job, and also when it
-starts and every ASSET_IDLE_SECONDS while idle, so a new node fills itself. Only new or changed files are copied (size +
-SHA-256), each one checked before it replaces the old copy; nothing here is ever deleted.
+Asset folders: the PC shares workers.machines.assetRoots (folders a project's imports read by absolute path). The worker
+mirrors them before every import job, and also when it starts and every ASSET_IDLE_SECONDS while idle, so a new node
+fills itself. The PC never decides where this node writes: a shared folder is copied only when this config lists it in
+assetFolders or assetMap. Only new or changed files are copied (size + SHA-256), each one checked before it replaces the
+old copy; nothing here is ever deleted.
 
-Scratch retention (optional): "scratchRoots": ["C:\\\\StoneNode", "E:\\\\lifeshare-scratch"] makes the idle worker run
+Scratch retention (optional): "scratchRoots": ["D:\\\\scratch"] makes the idle worker run
 scratch.py (kept beside this file) every SCRATCH_IDLE_SECONDS: idle worktrees lose their Unreal build output, and with
 "scratchMode": "remove" a clean, pushed, unlocked worktree idle "scratchRemoveDays" (7) is removed. "scratchKeep" lists
 folder-name patterns never touched, "scratchDisposable" plain-folder patterns (packaged builds) removed when idle. Under
@@ -58,15 +65,24 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "10"  # 10: sees a local run's hold on LaneGuard's default lease without "heavyLeaseFile" (#208): takes
-                #     only merge-round jobs meanwhile ("rounds_only" on the claim);
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    import machine_queue
+except ImportError:
+    raise SystemExit("node_worker.py needs machine_queue.py, FletcheryQueue.psm1 and fletchery-queue.ps1 beside it "
+                     "(docs/MACHINES.md): without them it cannot share this machine safely") from None
+
+VERSION = "11"  # 11: the Fletchery queue (machine_queue.py): no built-in folder, waits its turn, never runs without it;
+                #     fills only asset folders its own config lists ("assetFolders");
+                # 10: sees other runs' holds without "heavyLeaseFile": takes only jobs that go first meanwhile
+                #     ("rounds_only" on the claim);
                 # 9: compacts its own checkout's git store while idle ("compactMinGB");
                 # 8: scratch retention while idle (scratch.py beside this file; "scratchRoots");
                 # 7: no console windows for children; "yieldTo" pauses the node while a listed game runs;
                 # 2: mirrors the PC's asset folders (label cap:asset-sync); 3: clears stale git locks, backs off on failed checkouts;
                 # 4: keeps checking in while an idle mirror copies, so the node never looks offline;
-                # 5: keeps a "round waiting" marker beside the heavy lease so local runs let merge rounds go first;
-                # 6: a merge round's job holds the heavy lease for its whole length (imports included)
+                # 5: keeps the priority marker beside the queue so ordinary runs let a job that goes first in;
+                # 6: such a job has the machine for its whole length (imports included)
 ASSET_SYNC_LABEL = "cap:asset-sync"
 ASSET_IDLE_SECONDS = 15 * 60
 ASSET_INDEX = ".fletchery-assets.json"
@@ -91,7 +107,7 @@ CREATE_NO_WINDOW = 0x08000000
 def _hide_console_windows() -> None:
     """Every child gets CREATE_NO_WINDOW unless it asked for a console or detached itself. The worker runs under
     pythonw, so each git/powershell child otherwise opened its own console, which Windows 11 shows as a Windows
-    Terminal window that takes focus (2026-11-16: a node on the gaming PC opened one per git call during a game).
+    Terminal window that takes focus (2026-11-16: a node on someone's own PC opened one per git call).
     Same rule as Fletchery's nowindow.py; inline because this file is copied to nodes on its own."""
     if not WINDOWS or getattr(subprocess.Popen, "_fletchery_no_window", False):
         return
@@ -161,16 +177,19 @@ def recipe_steps(recipe: str, params: dict, ws: Path, cfg: dict, result_json: Pa
                  sha: str = "") -> list[tuple[str, object, bool]]:
     """(name, argv or a callable giving argv, always) for each step, mirroring node-checks.yml / nightly-node.yml.
     `always` steps run even after a failure (clean-up)."""
-    engine = cfg.get("engine") or r"E:\UE_5.8"
+    engine = str(cfg.get("engine") or "")
+    restore = [str(p) for p in (cfg.get("restorePaths") or [])]
+    if any(not p or p.startswith(("-", "/", "\\", ":")) or ":" in p or ".." in Path(p).parts for p in restore):
+        raise ValueError("restorePaths are folders inside the checkout")
     if recipe == "checkout-only":
         return [("Show the commit", ["git", "log", "-1", "--format=%H %s"], False)]
     if recipe == "pr-check":
         return pr_check_steps(params, ws, sha)
     if recipe == "package":
-        return package_steps(params, ws, engine, result_json)
+        return package_steps(params, ws, engine, result_json, restore)
     if recipe not in ("node-checks", "nightly-full"):
         raise ValueError(f"unknown recipe {recipe!r}")
-    tests = ["-Engine", engine, "-ResultJson", str(result_json)]
+    tests = [*_engine(engine), "-ResultJson", str(result_json)]
     imports: list[tuple[str, object, bool]] = []
     if recipe == "node-checks":
         only = str(params.get("only") or "")
@@ -187,16 +206,25 @@ def recipe_steps(recipe: str, params: dict, ws: Path, cfg: dict, result_json: Pa
         *imports,
         ("Build, BuildContent and tests", _ps("Tools/CI/NodeTests.ps1", ws, tests), False),
         ("Stop what this job left running", lambda: _stop_processes(ws), True),
-        ("Reset Content after the run", ["git", "checkout", "--", "Content/Sim"], True),
+        *_restore(restore),
         ("Reset Content workspace", _ps("Tools/CI/ResetContentWorkspace.ps1", ws, []), True),
     ]
+
+
+def _engine(engine: str) -> list[str]:
+    """-Engine for a project script, or nothing: without `engine` in the config the script finds the engine itself."""
+    return ["-Engine", engine] if engine else []
+
+
+def _restore(paths: list[str]) -> list[tuple[str, object, bool]]:
+    return [("Restore tracked files after the run", ["git", "checkout", "--", *paths], True)] if paths else []
 
 
 IMPORT_STEP = "Content imports"
 
 
 def import_steps(params: dict, ws: Path, engine: str, cfg: dict) -> list[tuple[str, object, bool]]:
-    """A merge round with Lane-Imports PRs (Alex, 2026-11-12: let the node push imported content): build the editor,
+    """A merge round with Lane-Imports PRs (the node pushes imported content): build the editor,
     run the named imports with the project's Tools/CI/RunImports.ps1, which commits the content and pushes it with
     PushWithLfs.ps1 to the round's own throwaway branch. The push uses the node's write key (`gitPushKey`); without
     one the node refuses import jobs. Only fletchery/round-N is accepted, and PushWithLfs itself refuses main."""
@@ -211,7 +239,7 @@ def import_steps(params: dict, ws: Path, engine: str, cfg: dict) -> list[tuple[s
     if not cfg.get("gitPushKey"):
         raise ValueError("this node has no gitPushKey, so it cannot push imported content")
     return [
-        ("Build the editor for the imports", _ps("Tools/Build.ps1", ws, ["-Engine", engine, "-AllowLaneRunning"]), False),
+        ("Build the editor for the imports", _ps("Tools/Build.ps1", ws, [*_engine(engine), "-AllowLaneRunning"]), False),
         (IMPORT_STEP, _ps("Tools/CI/RunImports.ps1", ws, ["-Imports", imports, "-Branch", branch]), False),
     ]
 
@@ -254,7 +282,8 @@ def package_out(builds_dir, name: str, version: str, sha: str) -> Path:
     return root / f"{name}-{version}-{sha[:10]}-{n}"
 
 
-def package_steps(params: dict, ws: Path, engine: str, result_json: Path | None = None) -> list[tuple[str, object, bool]]:
+def package_steps(params: dict, ws: Path, engine: str, result_json: Path | None = None,
+                  restore: list | None = None) -> list[tuple[str, object, bool]]:
     """A packaged build of whatever is at the commit: editor build and BuildContent (or the Full tests, which do both),
     then Tools/Package.ps1 with the chosen version, then the same clean-up as the test recipes so the next job (or merge
     round, on the PC) starts from a clean checkout. Shared by the node and the PC (builds.py)."""
@@ -269,154 +298,89 @@ def package_steps(params: dict, ws: Path, engine: str, result_json: Path | None 
         ("Reset generated Content from prior jobs", _ps("Tools/CI/ResetContentWorkspace.ps1", ws, []), False),
     ]
     if params.get("tests") == "full":
-        tests = ["-Engine", engine] + (["-ResultJson", str(result_json)] if result_json else [])
+        tests = _engine(engine) + (["-ResultJson", str(result_json)] if result_json else [])
         steps.append(("Build, BuildContent and Full tests", _ps("Tools/CI/NodeTests.ps1", ws, tests), False))
     else:
-        steps += [("Build the editor", _ps("Tools/Build.ps1", ws, ["-Engine", engine, "-AllowLaneRunning"]), False),
-                  ("BuildContent", _ps("Tools/BuildContent.ps1", ws, ["-Engine", engine, "-AllowLaneRunning"]), False)]
+        steps += [("Build the editor", _ps("Tools/Build.ps1", ws, [*_engine(engine), "-AllowLaneRunning"]), False),
+                  ("BuildContent", _ps("Tools/BuildContent.ps1", ws, [*_engine(engine), "-AllowLaneRunning"]), False)]
     steps += [
-        (f"Package {version}", _ps("Tools/Package.ps1", ws, ["-Engine", engine, "-Version", version, "-Out", out,
+        (f"Package {version}", _ps("Tools/Package.ps1", ws, [*_engine(engine), "-Version", version, "-Out", out,
                                                             "-AllowLaneRunning"]), False),
         ("Stop what this job left running", lambda: _stop_processes(ws), True),
-        ("Reset Content after the run", ["git", "checkout", "--", "Content/Sim"], True),
+        *_restore(restore or []),
         ("Reset Content workspace", _ps("Tools/CI/ResetContentWorkspace.ps1", ws, []), True),
     ]
     return steps
 
 
-# ---- the PC heavy lease (a node that shares a PC with other Unreal work) ----
-# Alex, 2026-11-12: the Gaming PC is also a node. Its job scripts run with -AllowLaneRunning, so the worker itself takes
-# the PC's heavy lease (LifeShare Tools/CI/HeavyLease.ps1, same file and record shape as a LocalAcquire) for each job,
-# and claims nothing while someone else holds it. A PC round or a local editor run then waits for the job, not the other
-# way round. processStartUtc is left out on purpose: HeavyLease then counts the hold live while this worker's PID lives.
+# ---- the Fletchery queue: this machine's one heavy job at a time (machine_queue.py, docs/QUEUE.md) ----
+# The worker takes the PC for each job's whole length, so nothing gets in between its steps, and its steps run under that
+# hold. It takes no job while someone else has the PC. When its turn does not come, the job ends with "no result": it
+# never runs beside someone else's heavy work.
 
-def job_lease_path(cfg: dict) -> str:
-    """The heavy lease this machine's local runs take: `heavyLeaseFile` when the config has the key ("" = none), else
-    LaneGuard's default lease on Windows. 2026-11-17 (#208): NODE-01 has no heavyLeaseFile, so it never saw local runs
-    holding the machine, looked free, and took 14 PR checks in a row that each bounced with "no result"."""
-    if "heavyLeaseFile" in cfg:
-        return str(cfg["heavyLeaseFile"] or "")
-    return ROUND_MARKER_DEFAULT_LEASE if WINDOWS else ""
+QUEUE_WAIT_MINUTES = 120     # how long a claimed job waits for its turn ("queueWaitMinutes"), at most half its time limit
 
 
-def lease_holder(cfg: dict) -> str:
-    """Who else holds the heavy lease now ("" when it is free or there is none)."""
-    path = job_lease_path(cfg)
-    if not path or not Path(path).exists():
-        return ""
-    try:
-        rec = json.loads(Path(path).read_text(encoding="utf-8-sig") or "{}")
-    except (OSError, ValueError):
-        return "an unreadable lease"
-    if rec.get("token") and rec.get("token") == cfg.get("_lease_token"):
-        return ""
-    return str(rec.get("purpose") or rec.get("runId") or "another run")[:120]
-
-
-def take_lease(cfg: dict, job: dict, ws: Path, wait: float = 120, sleep=time.sleep, path: str = "",
-               waiting=None, stop=None) -> str:
-    """Create the lease for this job (atomic, like HeavyLease.ps1's CreateNew); wait briefly if another run took it
-    between the claim and now. Returns the token, or "" when the job runs without it. `path` overrides the configured
-    lease file; `waiting(holder)` is told who holds it while this waits; `stop()` true ends the wait early."""
-    path = path or cfg.get("heavyLeaseFile")
-    if not path:
-        return ""
-    import uuid
-    from datetime import datetime, timezone
-    token = uuid.uuid4().hex
-    rec = {"schemaVersion": 1, "owner": "local", "runId": "local", "attempt": "0", "token": token, "pid": os.getpid(),
-           "acquiredUtc": datetime.now(timezone.utc).isoformat(), "host": os.environ.get("COMPUTERNAME", ""),
-           "user": os.environ.get("USERNAME", ""), "workspaces": str(ws),
-           "purpose": f"Fletchery node job {job.get('id')}: {job.get('recipe')} at {str(job.get('sha', ''))[:10]}"}
-    end = time.monotonic() + wait
-    while True:
+def queue_paths(cfg: dict) -> machine_queue.Paths | None:
+    """This machine's queue: `heavyLeaseFile` in the config ("" = this machine has no queue), else what
+    machine_queue.resolve finds. None when there is none. QueueError when that is not settled: then no job may run."""
+    if "heavyLeaseFile" in cfg or cfg.get("roundLeaseFile"):    # roundLeaseFile: the older name, for some jobs only
+        lease = str(cfg.get("heavyLeaseFile") or cfg.get("roundLeaseFile") or "")
+        if not lease:
+            return None
+        paths = machine_queue.resolve(lease, "heavyLeaseFile in the worker's config")
+    else:
         try:
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "x", encoding="utf-8") as f:
-                f.write(json.dumps(rec))
-            cfg["_lease_token"], cfg["_lease_path"] = token, str(path)
-            return token
-        except FileExistsError:
-            if time.monotonic() > end or (stop and stop()):
-                return ""
-            if waiting:
-                waiting(_holder_at(path))
-            sleep(5)
+            paths = machine_queue.resolve()
+        except machine_queue.QueueError:
+            if WINDOWS or machine_queue.configured_folder() is not None:
+                raise
+            return None          # elsewhere a queue is only used when someone names one
+    if "roundMarkerFile" in cfg and cfg["roundMarkerFile"]:
+        paths = machine_queue.Paths(paths.lease, paths.tickets, Path(cfg["roundMarkerFile"]), paths.source)
+    return paths
 
 
-def _holder_at(path) -> str:
+def queue_holder(cfg: dict) -> tuple[str, bool]:
+    """(who else has the PC now, is the queue itself broken). "" when it is free, ours, or there is no queue."""
     try:
-        rec = json.loads(Path(path).read_text(encoding="utf-8-sig") or "{}")
-    except (OSError, ValueError):
-        return "an unreadable lease"
-    return str(rec.get("purpose") or rec.get("runId") or "another run")[:120]
-
-
-ROUND_LEASE_WAIT_MINUTES = 30   # a round job waits this long for a local run to finish before running without the hold
-
-
-def round_lease_path(cfg: dict) -> str:
-    """Where a merge round's job takes the machine's heavy lease for its whole length: `roundLeaseFile` ("" = never),
-    else `heavyLeaseFile`, else LaneGuard's default lease on Windows. 2026-11-16: NODE-01 has no heavyLeaseFile, so
-    each step of a round job took the lease on its own and local runs (RunSpecs, RunHomeShots, BuildTown) got in
-    between: ImportAudio and BuildContent refused with NO RESULT in rounds 213-216."""
-    if "roundLeaseFile" in cfg:
-        return str(cfg["roundLeaseFile"] or "")
-    return str(cfg.get("heavyLeaseFile") or (ROUND_MARKER_DEFAULT_LEASE if WINDOWS else ""))
-
-
-def drop_lease(cfg: dict, token: str) -> None:
-    """Remove the lease only if it is still this job's."""
-    path = cfg.get("_lease_path") or cfg.get("heavyLeaseFile")
-    if not path or not token:
-        return
-    try:
-        if json.loads(Path(path).read_text(encoding="utf-8-sig") or "{}").get("token") == token:
-            Path(path).unlink()
-    except (OSError, ValueError):
-        pass
-    cfg.pop("_lease_token", None)
-    cfg.pop("_lease_path", None)
-
-
-# ---- a merge round waiting for this machine ----
-# Alex, 2026-11-11 (Fletchery #162): on a node, merge rounds go before other work. On 2026-11-16 rounds 213-215 failed
-# because local runs on NODE-01 (RunHomeShots, BuildTown, RunSpecs) kept taking the heavy lease, one after another,
-# so the round's BuildContent found it taken and gave no result. While a round job is queued for this node (and the node
-# is held off by someone else's lease) or runs here, the worker keeps a marker file beside the lease fresh. LifeShare's
-# LaneGuard refuses a new local run while the marker is fresh (unless it is part of a Fletchery job), so the round gets
-# the machine next. The marker is only trusted while fresh, so a stopped worker never blocks local work for long.
-
-ROUND_MARKER_NAME = "heavy.round-waiting.json"
-ROUND_MARKER_DEFAULT_LEASE = r"E:\GitHubRunner\ResourceLeases\heavy.json"   # LaneGuard's default lease path
-
-
-def round_marker_path(cfg: dict) -> Path | None:
-    """`roundMarkerFile` in the config ("" switches the marker off), else beside the heavy lease (LaneGuard's default
-    lease folder when the node has no `heavyLeaseFile`, on Windows only)."""
-    if "roundMarkerFile" in cfg:
-        return Path(cfg["roundMarkerFile"]) if cfg["roundMarkerFile"] else None
-    lease = cfg.get("heavyLeaseFile") or (ROUND_MARKER_DEFAULT_LEASE if WINDOWS else "")
-    return Path(lease).with_name(ROUND_MARKER_NAME) if lease else None
+        paths = queue_paths(cfg)
+        record = machine_queue.read_hold(paths) if paths else None
+    except machine_queue.QueueError as e:
+        return str(e)[:120], True
+    if not record or (cfg.get("_hold") and record.get("token") == cfg["_hold"].token):
+        return "", False
+    return machine_queue.holder(record)[:120], False
 
 
 def mark_round(cfg: dict, on: bool, why: str = "") -> None:
-    """Write (refresh) or remove the round marker. Never raises: the marker is a courtesy to the round, not a lock."""
-    path = round_marker_path(cfg)
-    if not path:
+    """Write (refresh) or remove the priority marker: a job that goes first waits for this machine or runs on it, so new
+    ordinary work waits. Never raises. `"roundMarkerFile": ""` in the config switches the marker off."""
+    if cfg.get("roundMarkerFile") == "":
         return
     try:
-        if on:
-            from datetime import datetime, timezone
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps({"machine": cfg.get("machine", ""), "pid": os.getpid(), "why": why[:200],
-                                       "utc": datetime.now(timezone.utc).isoformat()}), encoding="utf-8")
-            os.replace(tmp, path)
-        elif path.exists():
-            path.unlink()
-    except OSError:
-        pass
+        paths = queue_paths(cfg)
+    except machine_queue.QueueError:
+        return
+    if paths:
+        machine_queue.set_priority(paths, on, why, str(cfg.get("machine", "")))
+
+
+RECLAIM_SECONDS = 5 * 60
+
+
+def clear_dead_hold(cfg: dict, log=print) -> None:
+    """While idle: a hold whose process is gone (this worker killed in the middle of a job, say) would keep this machine
+    paused until someone else's run cleared it."""
+    try:
+        paths = queue_paths(cfg)
+        record = machine_queue.read_hold(paths) if paths else None
+    except machine_queue.QueueError:
+        return
+    if record and record.get("owner") == "local" and machine_queue.alive(record) is False:
+        said = machine_queue.reclaim(paths)
+        if said:
+            log(f"queue: {said}")
 
 
 # ---- scratch retention (scratch.py beside this file) ----
@@ -442,7 +406,8 @@ def scratch_pass(cfg: dict, log=print) -> dict:
             urgent = urgent or shutil.disk_usage(root).free / 2**30 < low
         except OSError:
             pass
-    protected = [cfg.get("workRoot"), cfg.get("buildsDir"), cfg.get("keyFile"), *(cfg.get("assetMap") or {}).values()]
+    protected = [cfg.get("workRoot"), cfg.get("buildsDir"), cfg.get("keyFile"), *(cfg.get("assetMap") or {}).values(),
+                 *(cfg.get("assetFolders") or [])]
     found = scratch.from_config(cfg.get, protected=[p for p in protected if p], urgent=urgent,
                                 plan_file=str(Path(cfg["workRoot"]) / "fletchery" / "scratch-plan.json"))
     try:
@@ -467,12 +432,12 @@ def stats(cfg: dict) -> dict:
     out = {"paused": bool(cfg.get("pauseFile")) and Path(cfg["pauseFile"]).exists()}
     if out["paused"]:
         out["pause_file"] = True   # paused by a person: the coordinator never counts this node as free
-    holder = lease_holder(cfg)
-    if holder:  # the PC is busy with other Unreal work: show as paused and take no job until it is free
+    holder, broken = queue_holder(cfg)
+    if holder:  # someone else has the PC: show as paused and take no job until it is free
         out["paused"], out["lease"] = True, holder
-        # Without a worker-level lease (no heavyLeaseFile) a merge round's job can still come: it waits for the local
-        # run itself (hold_for_round) while the round marker keeps new local runs off. Everything else waits.
-        if "heavyLeaseFile" not in cfg and not out.get("pause_file"):
+        if broken:   # the queue is not set up or cannot be read: like a person's pause, nothing counts on this machine
+            out["pause_file"] = True
+        elif not out.get("pause_file"):   # a job that goes before everything may still come and wait its turn here
             out["lease_only"] = True
     game = yield_holder(cfg)
     if game:  # someone is playing on this machine: paused like a person's pause file, so nothing counts on it
@@ -573,8 +538,8 @@ UPLOAD_CHUNK = 4 * 1024 * 1024
 
 
 def upload_build(coord, job_id: int, folder, log=print, chunk: int = UPLOAD_CHUNK) -> str:
-    """Zip a packaged build folder and send it to the coordinator in chunks (Alex, 2026-11-12: builds made on the node
-    must land on the PC). Returns where the PC unpacked it, or "" when the copy failed (the build stays on the node)."""
+    """Zip a packaged build folder and send it to the coordinator in chunks (builds made on the node must land
+    on the PC). Returns where the PC unpacked it, or "" when the copy failed (the build stays on the node)."""
     import base64
     import hashlib
     import zipfile
@@ -594,7 +559,7 @@ def upload_build(coord, job_id: int, folder, log=print, chunk: int = UPLOAD_CHUN
                 h.update(block)
         total, digest = zpath.stat().st_size, h.hexdigest()
         log(f"upload: {zpath.name} {total / 2**30:.2f} GiB to the PC")
-        offset, tries, answer = 0, 0, {}
+        offset, tries, restarts, answer = 0, 0, 0, {}
         with open(zpath, "rb") as f:
             while True:
                 f.seek(offset)
@@ -614,6 +579,10 @@ def upload_build(coord, job_id: int, folder, log=print, chunk: int = UPLOAD_CHUN
                     continue
                 if answer.get("ok") is False:
                     offset = int(answer.get("offset") or 0)  # the PC has a different amount: carry on from there
+                    restarts += 1
+                    if restarts > 5:
+                        log("upload: gave up: the PC keeps asking for another part of the file")
+                        return ""
                     continue
                 if last:
                     return str(answer.get("path") or "")
@@ -628,7 +597,7 @@ def upload_build(coord, job_id: int, folder, log=print, chunk: int = UPLOAD_CHUN
             pass
 
 
-# ---- mirroring the PC's asset folders (Alex, 2026-11-13: a permanent way to share files with every node) ----
+# ---- mirroring the PC's asset folders (a permanent way to share files with every node) ----
 class AssetSyncError(RuntimeError):
     pass
 
@@ -648,8 +617,23 @@ def _safe_rel(rel: str) -> bool:
         and ":" not in rel
 
 
+def _folder_key(path) -> str:
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def asset_dest(cfg: dict, root: str) -> Path | None:
+    """Where this node keeps a folder the PC shares, or None when its own config does not list that folder."""
+    if not os.path.isabs(root):
+        return None
+    for shared, local in (cfg.get("assetMap") or {}).items():
+        if _folder_key(shared) == _folder_key(root) and os.path.isabs(str(local)):
+            return Path(str(local))
+    return Path(root) if _folder_key(root) in {_folder_key(f) for f in cfg.get("assetFolders") or []} else None
+
+
 def sync_assets(coord, cfg: dict, log=print, beat=None) -> dict:
-    """Mirror every folder the PC shares (workers.machines.assetRoots) to the same path on this node (or cfg assetMap).
+    """Mirror every folder the PC shares (workers.machines.assetRoots) to where this node's own config keeps it
+    (asset_dest). A folder the config does not list is never written; the others are mirrored, then AssetSyncError says so.
     Copies only files that are missing or differ, into <name>.fletchery-part, checks the SHA-256, then swaps it in.
     Raises AssetSyncError when the PC is missing a folder or a copy fails, so an import job stops before it imports.
     `beat`, when given, is called about every HEARTBEAT_SECONDS while files copy: the idle loop passes one that checks in
@@ -667,14 +651,17 @@ def sync_assets(coord, cfg: dict, log=print, beat=None) -> dict:
     if listing.get("missing"):
         raise AssetSyncError("the PC is missing shared asset folder(s): " + ", ".join(map(str, listing["missing"])))
     same_host = str(listing.get("host") or "").lower() == socket.gethostname().lower()
-    amap = {str(k).lower(): str(v) for k, v in (cfg.get("assetMap") or {}).items()}
     copied = total = 0
+    refused = []
     roots = listing.get("roots") or []
     for entry in roots:
         root = str(entry.get("root") or "")
-        dest = Path(amap.get(root.lower()) or root)
-        if same_host and str(dest).lower() == root.lower():
+        dest = asset_dest(cfg, root)
+        if same_host and (dest is None or _folder_key(dest) == _folder_key(root)):
             continue   # the worker on the PC itself: the folder is already here
+        if dest is None:
+            refused.append(root)
+            continue
         files = entry.get("files") or []
         need = []
         dest.mkdir(parents=True, exist_ok=True)
@@ -713,6 +700,8 @@ def sync_assets(coord, cfg: dict, log=print, beat=None) -> dict:
                 except Exception as e:   # a missed check-in must not stop the copy
                     log(f"assets: check-in failed: {e}")
             local = dest / rel
+            if not local.resolve().is_relative_to(dest.resolve()):   # a link inside the folder that leads out of it
+                raise AssetSyncError(f"refused a path that leaves {dest}: {rel}")
             local.parent.mkdir(parents=True, exist_ok=True)
             part = local.with_name(local.name + ASSET_PART)
             try:
@@ -738,6 +727,9 @@ def sync_assets(coord, cfg: dict, log=print, beat=None) -> dict:
             copied += 1
             total += size
         index_path.write_text(json.dumps(index), encoding="utf-8")
+    if refused:
+        raise AssetSyncError("the PC shares folder(s) this node's config does not list, so nothing was written there: "
+                             + ", ".join(refused) + ' (add them to "assetFolders" or "assetMap" on this node)')
     return {"roots": len(roots), "copied": copied, "bytes": total}
 
 
@@ -748,13 +740,8 @@ def _git_env(cfg: dict) -> dict:
     if key:
         env["GIT_SSH_COMMAND"] = f'ssh -i "{key}" -o IdentitiesOnly=yes -o BatchMode=yes'
     env["GIT_TERMINAL_PROMPT"] = "0"
-    # On the Gaming PC the worker holds the PC's heavy lease for the job. LifeShare's LaneGuard lets a guarded script
-    # run under a hold whose token is in LS_LANE_HOLD, so the job's own Build/Test steps don't refuse with "the PC is
-    # in use by Fletchery node job N" (exit 2 on every job).
-    if cfg.get("_lease_token"):
-        env["LS_LANE_HOLD"] = cfg["_lease_token"]
-        if cfg.get("_lease_path") or cfg.get("heavyLeaseFile"):
-            env["LS_HEAVY_LEASE"] = str(cfg.get("_lease_path") or cfg["heavyLeaseFile"])
+    if cfg.get("_hold"):   # the job's own steps run as part of the worker's turn instead of queueing behind it
+        env.update(cfg["_hold"].environment())
     return env
 
 
@@ -845,7 +832,7 @@ def compact_checkout(cfg: dict, log=print, now: float | None = None, alive=_pid_
     if any((git / n).exists() for n in ("gc.pid", "index.lock", "shallow.lock", "HEAD.lock", "packed-refs.lock")):
         out["why"] = "a git lock exists"
         return out
-    # Sessions hang their own worktrees off this checkout (five on SF-NODE-01, 2026-11-16). `gc --prune=now` could
+    # Sessions hang their own worktrees off this checkout (five on one node, 2026-11-16). `gc --prune=now` could
     # drop an object one of them is writing at that moment, so a shared store is never compacted from here.
     try:
         listed = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=str(ws), capture_output=True, text=True,
@@ -892,8 +879,19 @@ def checkout_backoff(failures: int) -> int:
     return CHECKOUT_BACKOFF[min(failures - 2, len(CHECKOUT_BACKOFF) - 1)]
 
 
+def checkout_name(cfg: dict) -> str:
+    """The checkout's folder: `checkoutName` in the config, else the repository's own name from `repoUrl`."""
+    name = str(cfg.get("checkoutName") or re.split(r"[/\\:]", str(cfg.get("repoUrl") or "").rstrip("/\\"))[-1].removesuffix(".git"))
+    if not name and cfg.get("workRoot"):      # no repository named: the one checkout that is there
+        there = [p.name for p in (Path(cfg["workRoot"]) / "fletchery").glob("*") if (p / ".git").exists()]
+        name = there[0] if len(there) == 1 else ""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}", name):
+        raise ValueError(f"checkoutName must be a plain folder name, not {name!r}")
+    return name
+
+
 def _workspace(cfg: dict) -> Path:
-    return Path(cfg["workRoot"]) / "fletchery" / "LifeShare"
+    return Path(cfg["workRoot"]) / "fletchery" / checkout_name(cfg)
 
 
 class Job:
@@ -966,28 +964,31 @@ class Job:
         self.out(f"##[step] {name}: exit {code}")
         return code
 
-    def hold_for_round(self) -> str:
-        """A merge round's job holds the machine's heavy lease for its whole length (imports, build, BuildContent,
-        tests), so no local run gets in between its steps; every LaneGuard step runs under it (LS_LANE_HOLD). It waits
-        up to ROUND_LEASE_WAIT_MINUTES for a local run that holds it now; the round marker keeps new ones from starting
-        meanwhile. Returns the token to drop, or "" (not a round job, the worker already holds it, or the wait ran out:
-        then each step takes the lease itself, as before)."""
-        if not self.job.get("round") or self.cfg.get("_lease_token"):
-            return ""
-        path = round_lease_path(self.cfg)
-        if not path:
-            return ""
+    def take_turn(self) -> machine_queue.Hold | None:
+        """The PC for this job's whole length. None when this machine has no queue; a Hold that is false when the turn
+        did not come, and then nothing of the job may run."""
+        try:
+            paths = queue_paths(self.cfg)
+        except machine_queue.QueueError as e:
+            return machine_queue.Hold(machine_queue.beside("unknown"), "", str(e))
+        if paths is None:
+            return None
+        minutes = min(float(self.cfg.get("queueWaitMinutes", QUEUE_WAIT_MINUTES)), float(self.job.get("timeout_minutes") or 120) / 2)
         said = [""]
 
-        def waiting(holder: str) -> None:
-            if holder != said[0]:
-                said[0] = holder
-                self.out(f"Waiting up to {ROUND_LEASE_WAIT_MINUTES} min for the machine: it is in use by {holder}.")
-        token = take_lease(self.cfg, self.job, _workspace(self.cfg), wait=ROUND_LEASE_WAIT_MINUTES * 60, path=path,
-                           waiting=waiting, stop=lambda: self.cancelled)
-        self.out(f"Holding the machine's heavy lease ({path}) for this merge round job." if token else
-                 "The heavy lease stayed taken; each step takes it on its own.")
-        return token
+        def waiting(who: str) -> None:
+            if who != said[0]:
+                said[0] = who
+                self.out(f"Queued in the Fletchery queue for up to {minutes:.0f} min: the machine is in use by {who}.")
+        hold = machine_queue.take(
+            paths, f"Fletchery node job {self.job.get('id')}: {self.job.get('recipe')} at {str(self.job.get('sha', ''))[:10]}",
+            project=str(self.cfg.get("project") or checkout_name(self.cfg)), workspaces=[_workspace(self.cfg)],
+            rank=machine_queue.RANK_BUILD if self.job.get("round") else machine_queue.RANK_NORMAL,
+            wait=minutes * 60, waiting=waiting, stop=lambda: self.cancelled)
+        if hold:
+            self.cfg["_hold"] = hold
+            self.out("Holding the machine for this job (the Fletchery queue).")
+        return hold
 
     def _timeout(self) -> None:
         self.out("##[error] the job ran past its time limit; stopping it")
@@ -1033,10 +1034,17 @@ class Job:
             mark_round(cfg, True, f"merge round job {job.get('id')} is running here")
         beat = threading.Thread(target=self._beat, daemon=True)
         beat.start()
-        round_token = self.hold_for_round()
+        deadline = time.monotonic() + float(job.get("timeout_minutes") or 120) * 60   # the wait for a turn counts too
+        hold = self.take_turn()
+        if hold is not None and not hold:
+            said = "Cancelled from Fletchery" if self.cancelled else f"No result: the machine stayed in use by {hold.why}; nothing was started"
+            self.out(f"##[error] {said}")
+            self.done.set()
+            beat.join(timeout=5)
+            self.flush()
+            return 130 if self.cancelled else 2, said[:400], None
         tmp = Path(tempfile.mkdtemp(prefix=f"fletchery-job-{job['id']}-"))
         result_json = tmp / "node-result.json"
-        deadline = time.monotonic() + float(job.get("timeout_minutes") or 120) * 60
         env = _git_env(cfg)
         code, summary, out_dir = 0, "", ""
         try:
@@ -1052,7 +1060,8 @@ class Job:
                     job_env["GIT_SSH_COMMAND"] = (f'ssh -i "{cfg["gitPushKey"]}" -o IdentitiesOnly=yes -o BatchMode=yes')
                 if job["recipe"] == "package":  # the node picks the folder; the coordinator never names a path
                     params["out_dir"] = str(package_out(cfg.get("buildsDir") or Path(cfg["workRoot"]) / "builds",
-                                                        "LifeShare", str(params.get("version") or ""), job["sha"]))
+                                                        str(cfg.get("buildName") or checkout_name(cfg)),
+                                                        str(params.get("version") or ""), job["sha"]))
                     out_dir = params["out_dir"]
                 if params.get("imports"):   # an import reads the PC's asset folders: mirror them first, or stop here
                     self.out("\n##[step] Mirror the PC's asset folders")
@@ -1085,8 +1094,9 @@ class Job:
             code, summary = 1, f"Worker error: {type(e).__name__}: {e}"
             self.out(summary)
         finally:
-            if round_token:
-                drop_lease(cfg, round_token)
+            cfg.pop("_hold", None)
+            if hold and not hold.release():
+                self.log(f"job {job['id']}: the queue hold could not be given back; it ends with this worker")
             self.done.set()
             beat.join(timeout=5)
             self.flush()
@@ -1162,6 +1172,7 @@ def run(cfg: dict, once: bool = False) -> int:
     bad_checkouts, rest_until = 0, 0.0   # failed checkouts in a row; take no job until rest_until (monotonic)
     next_sync = 0.0   # mirror the asset folders as soon as the worker starts: a new node fills itself
     next_scratch = 0.0
+    next_reclaim = 0.0
     next_compact = time.monotonic() + 600   # not in the first minutes: let a waiting job go first
     while True:
         try:
@@ -1185,14 +1196,10 @@ def run(cfg: dict, once: bool = False) -> int:
                            and not st.get("checkout_failing"), "a merge round job is queued for this machine")
                 if job:
                     log(f"job {job['id']}: {job['recipe']} at {job['sha'][:10]}")
-                    token = take_lease(cfg, job, _workspace(cfg))
-                    if cfg.get("heavyLeaseFile") and not token:
-                        log(f"job {job['id']}: the heavy lease stayed taken ({lease_holder(cfg)}); running without it")
                     try:
                         code, summary, result = Job(coord, cfg, job, log).run()
                     finally:
-                        drop_lease(cfg, token)
-                        mark_round(cfg, False)   # the next claim says again if another round job waits
+                        mark_round(cfg, False)   # the next claim says again if another such job waits
                     log(f"job {job['id']}: exit {code}: {summary}")
                     bad_checkouts = bad_checkouts + 1 if summary == "Checkout failed" else 0
                     rest = checkout_backoff(bad_checkouts)
@@ -1212,6 +1219,9 @@ def run(cfg: dict, once: bool = False) -> int:
                     continue
                 if once:
                     return 0
+                if st.get("lease") and time.monotonic() >= next_reclaim:
+                    next_reclaim = time.monotonic() + RECLAIM_SECONDS
+                    clear_dead_hold(cfg, log)
                 if not st.get("paused") and time.monotonic() >= next_sync:
                     next_sync = time.monotonic() + ASSET_IDLE_SECONDS
                     try:
@@ -1251,7 +1261,7 @@ TASK_RECHECK_MINUTES = 5   # the task tries again this often; a worker that alre
 
 def task_xml(runner: str, script: str, config: str, user: str, start: str) -> str:
     """The worker's scheduled task, for the signed-in user only. `schtasks /SC ONLOGON` makes an any-user logon trigger,
-    which needs administrator rights: on 2026-11-29 the Gaming PC's task was gone, `install` failed with "Access is
+    which needs administrator rights: on 2026-11-29 one machine's task was gone, `install` failed with "Access is
     denied", and its worker had not called in for 10 days (a package build waited 14 hours for it). A logon trigger for
     the user's own account needs no administrator. A repeating trigger starts the worker again if it stops, and
     IgnoreNew keeps it to one copy. No time limit: the worker runs for good. Priority 7 is below normal."""

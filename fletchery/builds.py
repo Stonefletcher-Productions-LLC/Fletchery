@@ -294,9 +294,11 @@ class Builds:
         folder = Path(row.get("output") or "")
         coord = getattr(self.engine, "machines", None)
         if row.get("output") and not folder.is_dir() and coord is not None:
-            # A node build whose summary named the node's folder: the copy it sent back has the same name here.
+            # A node build whose summary named the node's folder: use the copy that job sent back. Its folder has the
+            # same name here, unless another build already had that name.
             try:
-                folder = Path(coord.machines.upload_dir()) / PureWindowsPath(row["output"]).name
+                got = coord.machines.received(int(row.get("job") or 0))
+                folder = Path(got["path"]) if got else Path(coord.machines.upload_dir()) / PureWindowsPath(row["output"]).name
             except Exception:
                 pass
         if not row.get("output") or not folder.is_dir():
@@ -312,7 +314,7 @@ class Builds:
             self.update(row, publish="uploading",
                         publish_reason=f"Uploading {len(zips)} zip{'s' if len(zips) > 1 else ''} ({sum(z.stat().st_size for z in zips) / 2**30:.2f} GiB).")
             self._log(f"{row['version']}: uploading {', '.join(z.name for z in zips)}")
-            url = pub.release({**row, "name": self.engine.cfg.name}, zips)
+            url = pub.release({**row, "name": self.engine.cfg.name, "executable": p.get("executable")}, zips)
             gone = pub.prune(max(1, int(p.get("keep") or 3)))
             drive = ""
             drive_keep = max(1, int(p.get("driveKeep") or p.get("keep") or 3))

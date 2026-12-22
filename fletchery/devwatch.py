@@ -13,7 +13,7 @@ Three sources, merged into one snapshot (`DevWatch.snapshot()`), which portal.py
 
    Why not webhooks: GitHub would need a public address into this PC, and the portal is deliberately tailnet-only.
 
-2. The machines themselves. reporter.py, on each machine, posts what LaneGuard's lease says the machine is doing ("PR
+2. The machines themselves. reporter.py, on each machine, posts what the Fletchery queue says the machine is doing ("PR
    check #2290", "Hand merge batch 7", proofs, builds), who queues for it, which tools run (GitHub job, Unreal, Claude,
    Blender) and its CPU, memory and disk, every ~10 seconds, to the machines worker API (/v1/report), signed with the
    machine's existing key. That covers work GitHub never sees.
@@ -29,7 +29,8 @@ far too long, an offline runner, a failed check, an issue labelled blocked).
 Profile, under `workers.portal` (all optional):
 
     "live": {"owners": ["My-Org", "me"], "exclude": ["me/old-repo"], "activeDays": 21,
-             "fastSeconds": 15, "slowSeconds": 90, "names": {"MY-PC": "Gaming PC"},
+             "fastSeconds": 15, "slowSeconds": 90, "names": {"MY-PC": "Main PC"},
+             "people": ["sam"],            # who a "needs-sam" or "waiting on sam" label waits for
              "agentIssues": {"My-Org/game": 123}, "agentActiveMinutes": 15}
 
 Standard library only."""
@@ -61,17 +62,23 @@ import store as storemod
 
 API = "https://api.github.com"
 ACTIVE = ("queued", "in_progress", "waiting", "requested", "pending")
-# A label that says the item is blocked: the whole label, after an optional "status:"-style prefix. "sev: blocker" (how
-# bad a bug is) is not one (2026-11-18: it put a crash report under Stuck or blocked).
-BLOCKED_LABEL = re.compile(r"^(?:[\w .-]{1,20}[:/]\s*)?(?:blocked(?:[\s_:-].*)?|needs[\s_:-]*(?:alex|you|human|person|owner|decision)"
-                           r"|waiting[\s_:-]*(?:on|for)(?:[\s_:-].*)?)$", re.I)
-# A blocked issue that waits on a person (not on other work) still counts as blocked (2026-11-18: triage labels parked
-# nine issues "blocked" on other issues and Stuck jumped from 9 to 23).
-NEEDS_PERSON_LABEL = re.compile(r"^(?:[\w .-]{1,20}[:/]\s*)?(?:needs[\s_:-]*(?:alex|you|human|person|owner|decision)"
-                                r"|(?:blocked|waiting)[\s_:-]*(?:on|for)[\s_:-]*(?:alex|you|human|person|owner|decision))$", re.I)
+def person_labels(people=None) -> tuple:
+    """(blocked, needs a person): the patterns of labels that say an item is blocked, and of those that say it waits on a
+    person and not on other work. `people` (workers.portal.live.people) adds names to the general words.
+
+    The whole label counts, after an optional "status:"-style prefix. "sev: blocker" (how bad a bug is) is not one
+    (2026-11-18: it put a crash report under Stuck or blocked). A blocked issue that waits on a person still counts as
+    blocked (2026-11-18: triage labels parked nine issues "blocked" on other issues and Stuck jumped from 9 to 23)."""
+    names = [re.escape(str(p).strip().lower()) for p in (people if isinstance(people, list) else [])[:20] if str(p).strip()]
+    who = "(?:" + "|".join([*names, "you", "human", "person", "owner", "decision"]) + ")"
+    start = r"^(?:[\w .-]{1,20}[:/]\s*)?"
+    return (re.compile(start + r"(?:blocked(?:[\s_:-].*)?|needs[\s_:-]*" + who + r"|waiting[\s_:-]*(?:on|for)(?:[\s_:-].*)?)$", re.I),
+            re.compile(start + r"(?:needs[\s_:-]*" + who + r"|(?:blocked|waiting)[\s_:-]*(?:on|for)[\s_:-]*" + who + r")$", re.I))
+
+
 FAILED = ("failure", "timed_out", "action_required", "startup_failure")
-# A check that gave no verdict on the PR: cancelled, or a run whose machine stayed busy (LifeShare's PrCheckJob exits 2
-# with "No result: ... Re-run this check"). It needs a re-run, not a fix, so it is not a blocker.
+# A check that gave no verdict on the PR: cancelled, or a run whose machine stayed busy (a job script that
+# exits 2 with "No result: ... Re-run this check"). It needs a re-run, not a fix, so it is not a blocker.
 RETIRED_STATUS = re.compile(r"(?:(?:Running|Passed|Failed) on the build PC|Cancelled|Skipped) \(run 900[0-9]{9}\)")
 NO_RESULT = re.compile(r"no result", re.I)
 # Coding agents' branches (and PR authors): one Agents row per branch with recent activity.
@@ -89,7 +96,7 @@ BACKFILL_RUNS = 30         # past runs read once at start when a repository has 
 RUNNER_REFUSED_RETRY = 3600   # a runner list GitHub refused (no admin rights) is asked again after an hour
 LIMITS = {                 # seconds before something counts as stuck
     "queued_run": 20 * 60,      # an Actions run nobody picked up
-    "step": 150 * 60,           # one job step (LifeShare's PR check "Build and test" runs 60-90 min)
+    "step": 150 * 60,           # one job step (a game's "Build and test" can run 60-90 min)
     "job": 3 * 3600,            # one job
     "lease": 4 * 3600,          # one hold on a machine
     "idle_lease": 10 * 60,      # a hold while the machine's CPU stays idle
@@ -248,7 +255,7 @@ def _upload_progress(raw, age: float) -> dict | None:
 
 
 def _holder_name(path) -> str:
-    """A folder's last two parts ("lifeshare-scratch\\wt-bus-lines"): enough to know it, without the machine's path."""
+    """A folder's last two parts ("scratch\\wt-new-harbor"): enough to know it, without the machine's path."""
     parts = [p for p in re.split(r"[\\/]+", str(path or "")) if p and not re.fullmatch(r"[A-Za-z]:", p)]
     return _text("\\".join(parts[-2:]) or "?", 80)
 
@@ -325,7 +332,7 @@ def _presence(x) -> dict | None:
 
 
 def _disk_guard(g) -> dict | None:
-    """LifeShare's disk guard report (disk.json, sent by reporter.py 2+), cleaned for the page; None without one."""
+    """A machine's disk guard report (disk.json, sent by reporter.py 2+), cleaned for the page; None without one."""
     if not isinstance(g, dict) or _num(g.get("freeGB")) is None:
         return None
     free, warn = float(g["freeGB"]), float(_num(g.get("warnGB")) or DISK_WARN_GB)
@@ -344,7 +351,7 @@ BUILD_KINDS = ("building", "check", "proof", "merging", "importing")   # what "B
 
 
 def kind_of(purpose: str) -> str:
-    """What a machine's hold is for, from the name its run gave itself (LaneGuard's LS_LANE_PURPOSE)."""
+    """What a machine's hold is for, from the name its run gave itself (its purpose in the Fletchery queue)."""
     p = (purpose or "").lower()
     for kind, words in (("check", ("pr check", "pr-check", "check #")), ("merging", ("merge", "hand-land", "hand land", "landing", "batch")),
                         ("proof", ("proof", "navcheck", "spec", "test")), ("building", ("build", "package", "cook", "release")),
@@ -361,7 +368,7 @@ def tls_context() -> ssl.SSLContext:
     Python's default context only reads the roots that are already in the Windows store; it cannot make Windows fetch
     a missing root the way Windows' own TLS does. GitHub's certificate since 2026-10-28 chains to Sectigo Public Server
     Authentication Root E46, which Windows downloads on first use, so on a PC where nothing had fetched it yet every
-    direct call failed with CERTIFICATE_VERIFY_FAILED ("unable to get issuer certificate"; Gaming PC, 2026-11-20..22).
+    direct call failed with CERTIFICATE_VERIFY_FAILED ("unable to get issuer certificate"; 2026-11-20..22).
     truststore verifies through the OS (Windows CertGetCertificateChain, which fetches the root); without it, certifi's
     bundle; without either, the default context."""
     try:
@@ -384,7 +391,7 @@ TIMEOUTS_BEFORE_GH = 3  # this many requests in a row timing out twice each: tre
 _TRANSIENT = (TimeoutError,                 # socket.timeout is TimeoutError since 3.10
               http.client.IncompleteRead,   # the answer was cut short
               ConnectionResetError,         # includes http.client.RemoteDisconnected: GitHub closed a kept-alive
-              ConnectionAbortedError,       # connection without answering (Gaming PC, 2026-11-22 22:46Z)
+              ConnectionAbortedError,       # connection without answering (seen 2026-11-22)
               ssl.SSLEOFError)              # sudden TLS EOF on a kept-alive or congested socket (2026-12-14)
 
 
@@ -452,13 +459,13 @@ class GitHub:
                 if e.timeout:
                     self.timeouts += 1
                 if e.timeout and self.timeouts < TIMEOUTS_BEFORE_GH:
-                    # Slow, not blocked: a busy backend or a slow GitHub answer (2026-11-22, Gaming PC: one 20 s
+                    # Slow, not blocked: a busy backend or a slow GitHub answer (2026-11-22: one 20 s
                     # timeout sent every read through gh for an hour). This one request goes through gh; the feed
                     # stays on direct HTTPS.
                     code, headers, body = self._gh(url, etag)
                 else:
                     # Some processes on a PC can't open sockets of their own (a sandbox, a firewall rule for one
-                    # program) or can't verify GitHub's certificate, while `gh` can: 2026-11-18 the Gaming PC backend
+                    # program) or can't verify GitHub's certificate, while `gh` can: 2026-11-18 one backend
                     # got URLError on every call. Use gh from then on (tried again HTTPS_RETRY later). Timeouts that
                     # keep coming (TIMEOUTS_BEFORE_GH requests in a row) are read as blocked too.
                     with self._lock:
@@ -658,9 +665,10 @@ class DevWatch:
         self.fast = max(10.0, float(conf.get("fastSeconds") or 15))
         self.slow = max(self.fast, float(conf.get("slowSeconds") or 90))
         self.names = {str(k).lower(): _text(v, 60) for k, v in (conf.get("names") or {}).items()}
+        self.blocked_label, self.needs_person_label = person_labels(conf.get("people"))
         for note in set_agents(conf.get("agents")):
             self.log(note)
-        # Projects (workers.portal.live.projects): {"LifeShare": ["Owner/LifeShare", "Owner/LifeShare-Art"]}. A watched
+        # Projects (workers.portal.live.projects): {"Harbor": ["example/harbor", "example/harbor-art"]}. A watched
         # repository in none of them is a project of its own.
         self.projects: dict[str, list] = {}
         for name, repos in ((conf.get("projects") or {}) if isinstance(conf.get("projects"), dict) else {}).items():
@@ -1236,7 +1244,7 @@ class DevWatch:
             checks = (self._try(f"repos/{repo}/commits/{sha}/check-runs?per_page=50") or {}).get("check_runs") or []
             if not checks:
                 # A commit pushed with a workflow's token starts no check run; the job posts its result as a commit status
-                # instead (LifeShare's PR check on generated content). Without this such a PR looked unchecked, not failed.
+                # instead (such as a check on generated content). Without this such a PR looked unchecked, not failed.
                 checks = self._statuses(repo, sha)
             out["checks"][(repo, sha)] = checks
             checked.add(sha)
@@ -1639,7 +1647,7 @@ class DevWatch:
                     block("stuck", f"PR #{row['number']} is set to merge automatically but has waited "
                           f"{int(_age(row['updated'], at) // 3600)} h", f"{repo} · checks pass; a required review, a conflict or "
                           "the merge queue may be holding it", row["url"], row["updated"], f"automerge:{repo}:{row['number']}", repo)
-                if any(BLOCKED_LABEL.match(lab) for lab in labels):
+                if any(self.blocked_label.match(lab) for lab in labels):
                     block("label", f"PR #{row['number']} is marked blocked", f"{repo} · {', '.join(labels[:3])}", row["url"], row["updated"],
                           f"label:{repo}:{row['number']}", repo)
         order = {"failed": 0, "rerun": 1, "running": 2, "queued": 3, "none": 4, "passed": 5}
@@ -1652,9 +1660,9 @@ class DevWatch:
                 labels = [str(lab.get("name")) for lab in i.get("labels") or []][:10]
                 row = {"repo": repo, "number": i.get("number"), "title": _text(i.get("title"), 200), "url": _web(i.get("html_url")),
                        "labels": labels, "created": _text(i.get("created_at"), 30), "updated": _text(i.get("updated_at"), 30),
-                       "blocked": any(BLOCKED_LABEL.match(lab) for lab in labels)}
+                       "blocked": any(self.blocked_label.match(lab) for lab in labels)}
                 issues_out.append(row)
-                if row["blocked"] and any(NEEDS_PERSON_LABEL.match(lab) for lab in labels):
+                if row["blocked"] and any(self.needs_person_label.match(lab) for lab in labels):
                     block("label", f"#{row['number']} needs you: {row['title']}", f"{repo} · {', '.join(labels[:3])}", row["url"], row["updated"],
                           f"label:{repo}:{row['number']}", repo)
                 elif row["blocked"]:
@@ -2291,7 +2299,7 @@ class DevWatch:
             if lease and lease.get("purpose"):
                 purpose = _scrub(lease.get("purpose"), 200)
                 acts.append({"kind": kind_of(purpose), "title": purpose, "since": _text(lease.get("since"), 40),
-                             "reservation_holder": True, "alive": lease.get("alive"),
+                             "reservation_holder": True, "alive": lease.get("alive"), "project": _text(lease.get("project"), 60),
                              "detail": "holds the machine" + ("" if lease.get("alive", True) else " (its process is gone)")})
                 output = lease.get("last_output")
                 if (age <= REPORT_STALE and lease.get("alive") and isinstance(output, dict) and output.get("label")
@@ -2323,7 +2331,7 @@ class DevWatch:
                 if not isinstance(q, dict):
                     continue
                 purpose = _scrub(q.get("purpose"), 200)
-                acts.append({"kind": "queued", "title": purpose, "since": _text(q.get("since"), 40),
+                acts.append({"kind": "queued", "title": purpose, "since": _text(q.get("since"), 40), "project": _text(q.get("project"), 60),
                              "position": position, "detail": "waiting for the machine"})
                 if _age(q.get("since"), at) > LIMITS["queue_wait"]:
                     block("stuck", f"{self.display(host)}: \"{purpose}\" has waited {int(_age(q.get('since'), at) // 60)} min in the queue", since=q.get("since") or "", key=f"queue:{host}:{q.get('since')}:{purpose}")

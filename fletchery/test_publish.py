@@ -15,9 +15,9 @@ from test_builds import Base, SHA  # noqa: E402
 
 
 def package(root: Path) -> Path:
-    folder = root / "LifeShare-0.4.0"
-    files = {"Windows/LifeShare.exe": 3000, "Windows/LifeShare/Binaries/Win64/LifeShare.pdb": 5000,
-             "Windows/LifeShare/Content/Paks/LifeShare-Windows.ucas": 40000, "Windows/LifeShare/Saved/Logs/LifeShare.log": 10,
+    folder = root / "Harbor-0.4.0"
+    files = {"Windows/Harbor.exe": 3000, "Windows/Harbor/Binaries/Win64/Harbor.pdb": 5000,
+             "Windows/Harbor/Content/Paks/Harbor-Windows.ucas": 40000, "Windows/Harbor/Saved/Logs/Harbor.log": 10,
              "Windows/Engine/Saved/Config/Windows/Manifest.ini": 10, "BUILD.txt": 50}
     for name, size in files.items():
         p = folder / name
@@ -58,10 +58,10 @@ class ZipTests(unittest.TestCase):
         return sorted(out)
 
     def test_one_zip_without_pdb_or_saved(self):
-        zips = publish.make_zips(package(self.root), self.root / "dl", "LifeShare-0.4.0-abc", 10**9)
-        self.assertEqual([z.name for z in zips], ["LifeShare-0.4.0-abc.zip"])
-        self.assertEqual(self.names(zips), ["LifeShare-0.4.0/BUILD.txt", "LifeShare-0.4.0/Windows/LifeShare.exe",
-                                            "LifeShare-0.4.0/Windows/LifeShare/Content/Paks/LifeShare-Windows.ucas"])
+        zips = publish.make_zips(package(self.root), self.root / "dl", "Harbor-0.4.0-abc", 10**9)
+        self.assertEqual([z.name for z in zips], ["Harbor-0.4.0-abc.zip"])
+        self.assertEqual(self.names(zips), ["Harbor-0.4.0/BUILD.txt", "Harbor-0.4.0/Windows/Harbor.exe",
+                                            "Harbor-0.4.0/Windows/Harbor/Content/Paks/Harbor-Windows.ucas"])
 
     def test_splits_into_whole_zips_under_the_limit(self):
         zips = publish.make_zips(package(self.root), self.root / "dl", "B", 58000)
@@ -88,36 +88,38 @@ class ZipTests(unittest.TestCase):
         gh = FakeGitHub()
         z = self.root / "a.zip"
         z.write_bytes(b"x")
-        row = {"version": "0.4.0", "sha": SHA, "ref": "Test-Staging", "name": "LifeShare"}
+        row = {"version": "0.4.0", "sha": SHA, "ref": "staging", "name": "Harbor"}
         with mock.patch("publish.subprocess.run", return_value=mock.Mock(returncode=0)) as run:
             url = publish.Publisher(gh, "o/r").release(row, [z])
         post = next(c for c in gh.calls if c[0] == "POST")
         self.assertEqual((post[2]["tag_name"], post[2]["target_commitish"], post[2]["prerelease"]),
                          (f"build-0.4.0-{SHA[:10]}", SHA, True))
+        self.assertIn("`Windows\\Harbor.exe`", post[2]["body"])
+        self.assertIn("`Bin\\Start.exe`", publish.notes({**row, "executable": "Bin\\Start.exe"}, [z]))
         self.assertEqual(url, f"https://github.com/o/r/releases/tag/build-0.4.0-{SHA[:10]}")
         self.assertIn("--clobber", run.call_args[0][0])
 
     def test_drive_copy_keeps_the_newest_builds(self):
         drive = self.root / "drive"
-        for i, name in enumerate(["LifeShare-0.3.9-a.zip", "LifeShare-0.4.0-b-part1.zip", "LifeShare-0.4.0-b-part2.zip"]):
+        for i, name in enumerate(["Harbor-0.3.9-a.zip", "Harbor-0.4.0-b-part1.zip", "Harbor-0.4.0-b-part2.zip"]):
             drive.mkdir(exist_ok=True)
             (drive / name).write_bytes(b"x")
             os.utime(drive / name, (1000 + i, 1000 + i))
         (drive / "notes.txt").write_text("mine")
-        new = self.root / "LifeShare-0.4.1-c.zip"
+        new = self.root / "Harbor-0.4.1-c.zip"
         new.write_bytes(b"y")
-        removed = publish.to_drive([new], drive, "LifeShare", 2)
-        self.assertEqual(removed, ["LifeShare-0.3.9-a.zip"])
+        removed = publish.to_drive([new], drive, "Harbor", 2)
+        self.assertEqual(removed, ["Harbor-0.3.9-a.zip"])
         self.assertEqual(sorted(f.name for f in drive.iterdir()),
-                         ["LifeShare-0.4.0-b-part1.zip", "LifeShare-0.4.0-b-part2.zip", "LifeShare-0.4.1-c.zip", "notes.txt"])
+                         ["Harbor-0.4.0-b-part1.zip", "Harbor-0.4.0-b-part2.zip", "Harbor-0.4.1-c.zip", "notes.txt"])
         self.assertFalse(new.exists())
 
     def test_remote_upload_is_checked_and_old_builds_pruned(self):
         import json
-        z = self.root / "LifeShare-0.4.3-c.zip"
+        z = self.root / "Harbor-0.4.3-c.zip"
         z.write_bytes(b"build")
-        listing = [{"Name": "LifeShare-0.4.1-a.zip", "Size": 1, "ModTime": "2026-11-13T00:00:00Z"},
-                   {"Name": "LifeShare-0.4.2-b.zip", "Size": 1, "ModTime": "2026-11-14T00:00:00Z"},
+        listing = [{"Name": "Harbor-0.4.1-a.zip", "Size": 1, "ModTime": "2026-11-13T00:00:00Z"},
+                   {"Name": "Harbor-0.4.2-b.zip", "Size": 1, "ModTime": "2026-11-14T00:00:00Z"},
                    {"Name": "notes.txt", "Size": 1, "ModTime": "2026-11-01T00:00:00Z"},
                    {"Name": z.name, "Size": 5, "ModTime": "2026-11-14T21:00:00Z",
                     "Hashes": {"md5": publish._md5(z)}}]
@@ -128,20 +130,20 @@ class ZipTests(unittest.TestCase):
             out = json.dumps(listing) if argv[1] == "lsjson" else ("https://drive.google.com/open?id=X\n" if argv[1] == "link" else "")
             return mock.Mock(returncode=0, stdout=out, stderr="")
         with mock.patch("publish.subprocess.run", side_effect=run):
-            removed, links = publish.to_remote([z], "gdrive:LifeShare Builds", "LifeShare", 2)
-        self.assertEqual(removed, ["LifeShare-0.4.1-a.zip"])
+            removed, links = publish.to_remote([z], "gdrive:Harbor Builds", "Harbor", 2)
+        self.assertEqual(removed, ["Harbor-0.4.1-a.zip"])
         self.assertEqual(links, ["https://drive.google.com/open?id=X"])
-        self.assertEqual(calls[0][:3], ["copyto", str(z), "gdrive:LifeShare Builds/" + z.name])
-        self.assertIn(["deletefile", "gdrive:LifeShare Builds/LifeShare-0.4.1-a.zip"], calls)
+        self.assertEqual(calls[0][:3], ["copyto", str(z), "gdrive:Harbor Builds/" + z.name])
+        self.assertIn(["deletefile", "gdrive:Harbor Builds/Harbor-0.4.1-a.zip"], calls)
 
     def test_remote_upload_fails_loudly_when_the_file_is_not_there(self):
-        z = self.root / "LifeShare-0.4.3-c.zip"
+        z = self.root / "Harbor-0.4.3-c.zip"
         z.write_bytes(b"build")
         def run(argv, **kw):
             return mock.Mock(returncode=0, stdout="[]" if argv[1] == "lsjson" else "", stderr="")
         with mock.patch("publish.subprocess.run", side_effect=run):
             with self.assertRaises(RuntimeError):
-                publish.to_remote([z], "gdrive:B", "LifeShare", 3)
+                publish.to_remote([z], "gdrive:B", "Harbor", 3)
 
 
 class HookTests(Base):
@@ -209,12 +211,12 @@ class HookTests(Base):
         self.engine.cfg.builds = {"publish": {"to": "github", "keep": 3}}
         self.engine.gh = FakeGitHub()
         package(Path(self.m.upload_dir()))
-        row = self.done_row("0.4.0", "2026-11-12T04:00:00+00:00", "E:\\buildlane-node\\_work\\builds\\LifeShare-0.4.0")
+        row = self.done_row("0.4.0", "2026-11-12T04:00:00+00:00", "E:\\buildlane-node\\_work\\builds\\Harbor-0.4.0")
         with mock.patch("publish.subprocess.run", return_value=mock.Mock(returncode=0)) as run:
             self.b._publish_next()
             self.wait()
         self.assertEqual(row["publish"], "published", row.get("publish_reason"))
-        self.assertTrue(run.call_args[0][0][4].endswith("LifeShare-0.4.0-" + SHA[:10] + ".zip"))
+        self.assertTrue(run.call_args[0][0][4].endswith("Harbor-0.4.0-" + SHA[:10] + ".zip"))
 
 
 if __name__ == "__main__":

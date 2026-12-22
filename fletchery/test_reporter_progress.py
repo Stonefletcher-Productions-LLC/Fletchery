@@ -1,4 +1,5 @@
 """Read-only PR check progress from the job's own reserved checkout."""
+import json
 import os
 import sys
 import tempfile
@@ -7,8 +8,20 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
+os.environ["ProgramData"] = tempfile.mkdtemp(prefix="fletchery-test-")   # never this machine's own queue setting
+for _name in [n for n in os.environ if n.startswith(("FLETCHERY_QUEUE_", "LS_"))]:
+    del os.environ[_name]
 sys.path.insert(0, str(Path(__file__).parent))
 import reporter
+
+
+WORDS = {
+    "outputs": {"Logs/BuildTown_City.log": "Building the City map", "Logs/ImportHomeShots.log": "Importing home-selection photos",
+                "Logs/ImportEnvironment.log": "Environment import", "../outside.log": "never read"},
+    "counts": [{"folder": "HomeShots", "prefix": "T_UI_Home_City_", "suffix": ".png", "noun": "photo", "log": "City.log",
+                "label": "City home-selection photos"}],
+    "runs": [{"folder": "FlowTest", "prefix": "flow_", "label": "Testing the menus", "files": ["Ava.log", "Ben.log"]},
+             {"folder": "FourPlayer", "prefix": "four_", "label": "Testing a four-player game", "files": ["Dana.log"]}]}
 
 
 class CheckObservations(unittest.TestCase):
@@ -19,6 +32,9 @@ class CheckObservations(unittest.TestCase):
         self.now = int(time.time())
         self.acquired = self.now - 3600
         self.lease = {"workspaces": [str(self.root)], "acquiredUtc": self.iso(self.acquired)}
+        self.words = self.root / ".fletchery" / "progress.json"
+        self.words.parent.mkdir()
+        self.words.write_text(json.dumps(WORDS), encoding="utf-8")
 
     @staticmethod
     def iso(stamp):
@@ -35,25 +51,75 @@ class CheckObservations(unittest.TestCase):
 
     def test_photo_count_tracks_written_images_and_gives_way_to_import(self):
         self.write("Logs/BuildTown_City.log", self.now - 500)
-        self.write("LSHomeCardShots/City.log", self.now - 310)
-        self.write("LSHomeCardShots/T_UI_Home_City_old.png", self.acquired - 10)
-        self.write("LSHomeCardShots/T_UI_Home_City_future.png", self.now + 10)
-        self.write("LSHomeCardShots/T_UI_Home_City_empty.png", self.now - 1, b"")
-        self.write("LSHomeCardShots/T_UI_Home_Other_3.png", self.now - 1)
-        self.write("LSHomeCardShots/T_UI_Home_City_A.png", self.now - 304)
-        self.write("LSHomeCardShots/T_UI_Home_City_B.png", self.now - 300)
+        self.write("HomeShots/City.log", self.now - 310)
+        self.write("HomeShots/T_UI_Home_City_old.png", self.acquired - 10)
+        self.write("HomeShots/T_UI_Home_City_future.png", self.now + 10)
+        self.write("HomeShots/T_UI_Home_City_empty.png", self.now - 1, b"")
+        self.write("HomeShots/T_UI_Home_Other_3.png", self.now - 1)
+        self.write("HomeShots/T_UI_Home_City_A.png", self.now - 304)
+        self.write("HomeShots/T_UI_Home_City_B.png", self.now - 300)
         self.assertEqual(self.latest(), {"label": "City home-selection photos (2 photos saved)",
                                          "at": self.iso(self.now - 300)})
         self.write("Logs/ImportHomeShots.log", self.now - 2)
         self.assertEqual(self.latest()["label"], "Importing home-selection photos")
 
     def test_scenario_output_ignores_archived_retries_and_other_reservations(self):
-        self.write("LSFlowTest/flow_20261119_100000/Ava.log", self.acquired - 30)
-        self.write("LSFlowTest/RunFlowTest_attempt1_flow_20261119_100000/Ben.log", self.now - 1)
+        self.write("FlowTest/flow_20261119_100000/Ava.log", self.acquired - 30)
+        self.write("FlowTest/RunFlowTest_attempt1_flow_20261119_100000/Ben.log", self.now - 1)
         self.write("Logs/checks.log", self.now - 1)
         self.assertIsNone(self.latest())
-        self.write("LSFourPlayerSmoke/four_123/Dana.log", self.now - 12)
+        self.write("FourPlayer/four_123/Dana.log", self.now - 12)
         self.assertEqual(self.latest(), {"label": "Testing a four-player game", "at": self.iso(self.now - 12)})
+
+
+    def test_the_words_are_the_projects_own_and_bounded(self):
+        self.write("Logs/ImportEnvironment.log", self.now - 5)
+        self.assertEqual(self.latest()["label"], "Environment import")
+        words = reporter.progress_words(self.root)
+        self.assertNotIn("../outside.log", words["outputs"])
+        for bad in ("[]", "{", '{"outputs": 3, "runs": [1, {"folder": "../x"}], "counts": [{}]}'):
+            self.words.write_text(bad + " ", encoding="utf-8")
+            self.assertEqual(reporter.progress_words(self.root), {"outputs": {}, "runs": [], "counts": []}, bad)
+        self.words.unlink()
+        self.assertIsNone(self.latest())                      # no words: the run shows without a step
+        other = self.root / "words.json"
+        other.write_text(json.dumps(WORDS), encoding="utf-8")  # reporter.json "progressFile", for older branches
+        self.assertEqual(reporter.latest_check_output(self.lease, self.now, None, str(other))["label"], "Environment import")
+
+
+class QueueReport(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.cfg = {"leaseFile": str(self.root / "heavy.json"), "disks": [], "keyFile": "k", "coordinator": "x",
+                    "machine": "m", "claudeSessions": False}
+
+    def test_a_queue_that_cannot_be_read_never_looks_free(self):
+        self.assertIsNone(reporter.Reporter(self.cfg).collect()["lease"])
+        (self.root / "heavy.json").write_text('{"owner', encoding="utf-8")
+        got = reporter.Reporter(self.cfg).collect()
+        self.assertTrue(got["busy"])
+        self.assertIn("cannot be read", got["lease"]["purpose"])
+        (self.root / "heavy.json").write_text("{}", encoding="utf-8")
+        self.assertTrue(reporter.Reporter(self.cfg).collect()["busy"])
+
+    @unittest.skipUnless(os.name == "nt", "queue.json is a Windows machine's")
+    def test_a_machine_nobody_set_up_never_looks_free(self):
+        del self.cfg["leaseFile"]
+        got = reporter.Reporter(self.cfg).collect()
+        self.assertTrue(got["busy"])
+        self.assertIn("not set up", got["lease"]["purpose"])
+        self.cfg["leaseFile"] = ""                              # it says it has no queue
+        self.assertIsNone(reporter.Reporter(self.cfg).collect()["lease"])
+
+    def test_it_says_which_project_holds_and_waits(self):
+        (self.root / "heavy.json").write_text(json.dumps({"owner": "local", "pid": os.getpid(), "purpose": "nightly",
+                                                          "project": "Harbor", "acquiredUtc": "2026-01-01T00:00:00Z"}), encoding="utf-8")
+        (self.root / "heavy.queue").mkdir()
+        (self.root / "heavy.queue" / "2-20260101T0000000000000Z-ab.json").write_text(json.dumps({"purpose": "bake", "project": "Quarry"}))
+        got = reporter.Reporter(self.cfg).collect()
+        self.assertEqual((got["lease"]["project"], [q["project"] for q in got["queue"]]), ("Harbor", ["Quarry"]))
 
 
 class RunnerUpload(unittest.TestCase):
@@ -108,6 +174,8 @@ class RunnerUpload(unittest.TestCase):
         saved.parent.mkdir(parents=True)
         saved.touch()
         os.utime(saved, (self.now + 203, self.now + 203))
+        (self.root / ".fletchery").mkdir()
+        (self.root / ".fletchery" / "progress.json").write_text('{"outputs": {"Logs/Specs.log": "Automation specs"}}', encoding="utf-8")
         self.assertEqual(self.latest(203)["label"], "Automation specs")
 
     def test_exact_lease_and_stream_required_and_no_old_state_after_handoff(self):
@@ -166,23 +234,23 @@ class PipelineProgress(unittest.TestCase):
         t_build = CheckObservations.iso(self.now - 1800)
         t_val = CheckObservations.iso(self.now - 900)
         self.write("Logs/checks.log", self.now - 900,
-                   f"[{t_build}] PEAK  Build LifeShareEditor Development: step working set 8718 MB, step commit 6485 MB (its own processes); system commit peak 74846 MB (whole machine)\n"
+                   f"[{t_build}] PEAK  Build HarborEditor Development: step working set 8718 MB, step commit 6485 MB (its own processes); system commit peak 74846 MB (whole machine)\n"
                    f"[{t_val}] PEAK  ValidateData: step working set 11973 MB, step commit 15882 MB (its own processes); system commit peak 88157 MB (whole machine)\n")
         ue = lambda delta: datetime.fromtimestamp(self.now + delta, timezone.utc).strftime("%Y.%m.%d-%H.%M.%S:000")
         specs_text = (
-            f"[{ue(-600)}][ 15]LogAutomationCommandLine: Display: Found 3223 automation tests based on 'LifeShare'\n"
-            f"[{ue(-580)}][ 20]LogAutomationController: Display: Test Started. Name={{FastSpec}} Path={{LifeShare.FastSpec}}\n"
-            f"[{ue(-579)}][ 21]LogAutomationController: Display: Test Completed. Result={{Success}} Name={{FastSpec}} Path={{LifeShare.FastSpec}}\n"
-            f"[{ue(-550)}][ 42]LogAutomationController: Display: Test Started. Name={{TerrainStrokePreview}} Path={{LifeShare.Perf.TerrainStrokePreview}}\n"
-            f"[{ue(-548)}][ 42]LogAutomationController: Error: Test Completed. Result={{Fail}} Name={{TerrainStrokePreview}} Path={{LifeShare.Perf.TerrainStrokePreview}}\n"
-            f"[{ue(-548)}][ 42]LogAutomationController: Error: height commit rebuilds collision [E:\\lifeshare-scratch\\Source\\LSTests\\Private\\LSTerrainStrokePreviewSpec.cpp(57)]\n"
-            f"[{ue(-420)}][947]LogAutomationController: Display: Test Started. Name={{LotLayout}} Path={{LifeShare.Town.LotLayout}}\n"
+            f"[{ue(-600)}][ 15]LogAutomationCommandLine: Display: Found 3223 automation tests based on 'Harbor'\n"
+            f"[{ue(-580)}][ 20]LogAutomationController: Display: Test Started. Name={{FastSpec}} Path={{Harbor.FastSpec}}\n"
+            f"[{ue(-579)}][ 21]LogAutomationController: Display: Test Completed. Result={{Success}} Name={{FastSpec}} Path={{Harbor.FastSpec}}\n"
+            f"[{ue(-550)}][ 42]LogAutomationController: Display: Test Started. Name={{TerrainStrokePreview}} Path={{Harbor.Perf.TerrainStrokePreview}}\n"
+            f"[{ue(-548)}][ 42]LogAutomationController: Error: Test Completed. Result={{Fail}} Name={{TerrainStrokePreview}} Path={{Harbor.Perf.TerrainStrokePreview}}\n"
+            f"[{ue(-548)}][ 42]LogAutomationController: Error: height commit rebuilds collision [E:\\scratch-area\\Source\\LSTests\\Private\\LSTerrainStrokePreviewSpec.cpp(57)]\n"
+            f"[{ue(-420)}][947]LogAutomationController: Display: Test Started. Name={{LotLayout}} Path={{Harbor.Town.LotLayout}}\n"
             f"[{ue(-5)}][947]LogAudioMixer: Display: Audio Buffer Underrun (starvation) detected. InstanceID=1\n"
         )
         self.write("Logs/Specs.log", self.now - 5, specs_text)
         pipe = reporter.pipeline_progress(self.lease, self.now)
         self.assertIsNotNone(pipe)
-        self.assertEqual([p["name"] for p in pipe["phases"]], ["Build LifeShareEditor Development", "ValidateData"])
+        self.assertEqual([p["name"] for p in pipe["phases"]], ["Build HarborEditor Development", "ValidateData"])
         self.assertEqual(pipe["phases"][1]["sys_gb"], 86.1)
         sp = pipe["specs"]
         self.assertEqual((sp["total"], sp["passed"], sp["failed"]), (3223, 1, 1))

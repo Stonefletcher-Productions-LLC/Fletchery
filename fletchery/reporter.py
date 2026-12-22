@@ -1,9 +1,9 @@
 """Fletchery reporter: tells the Live tab what this machine is doing, every few seconds.
 
 What it reads (reading starts, stops and changes nothing):
-  - LaneGuard's lease (heavy.json): who holds the machine, named by the run itself ("PR check #2290", "Hand merge batch
+  - the Fletchery queue's hold (heavy.json; machine_queue.py finds it): who holds the machine, named by the run itself ("PR check #2290", "Hand merge batch
     7"), since when, and whether that process is still alive;
-  - LaneGuard's queue (heavy.queue beside the lease): who waits for the machine;
+  - the Fletchery queue's line: who waits for the machine;
   - <lease folder>/activity/*.json: anything else a script wants shown, one small file per activity, kept fresh while it
     runs: {"title": "Proof run for #2263", "kind": "proof", "detail": "NavCheck", "since": "<UTC ISO>"}. A file not
     rewritten for 3 minutes is ignored (its script died);
@@ -12,10 +12,10 @@ What it reads (reading starts, stops and changes nothing):
     Remote Control sessions, each busy or idle), asked at most every 30 seconds; the Live tab's Agents card lists them;
   - CPU, memory and free disk;
   - <PR checkout>\\Saved\\StuckFiles: how many files there cannot be opened for writing, so a process that cannot be
-    ended is still alive (LifeShare #2530; unjam.py restarts the machine for it);
+    ended is still alive (unjam.py restarts the machine for it);
   - whether someone is using this machine: seconds since the last keyboard or mouse input and which games run (for
     unjam.py's guard on a personal PC: never restart it under someone);
-  - <lease folder>/disk.json, written by LifeShare's disk guard (Tools/CI/DiskGuard.ps1) every 10 minutes: the build
+  - <lease folder>/disk.json, written by a project's disk guard script, if it has one, about every 10 minutes: the build
     drive's free and total space, its state (ok, low, full), the thresholds, the runner services it stopped and the
     biggest folders. Sent as it is, bounded; the Live tab warns from it.
 
@@ -30,11 +30,15 @@ secret and no new open port. The Live tab marks the machine silent after a minut
                                                        every 5 minutes if it is not running; no admin needed)
 
 reporter.json:
-    {"coordinator": "http://100.64.0.10:8771", "machine": "SF-NODE-01", "keyFile": "C:\\StoneNode\\keys\\fletchery_node_key",
-     "leaseFile": "E:\\GitHubRunner\\ResourceLeases\\heavy.json", "disks": ["C:\\", "E:\\"], "every": 10}
+    {"coordinator": "http://100.64.0.10:8771", "machine": "NODE-01", "keyFile": "C:\\FletcheryNode\\keys\\fletchery_node_key",
+     "disks": ["C:\\", "E:\\"], "every": 10}
 or {"nodeConfig": "<the node worker's node.json>"}, which supplies coordinator, machine, keyFile and heavyLeaseFile.
+"leaseFile" is only for a machine whose queue is not named in %ProgramData%\\Fletchery\\queue.json (docs/QUEUE.md); ""
+means the machine has no queue.
+"progressFile" names a file that says in words which log or picture means which step of a check, so the Live tab can
+show it: the project's own .fletchery/progress.json is used when it is not set (docs/MACHINES.md shows the format).
 Set runnerRoots to the local GitHub runner installation paths if the PR runner is outside the default
-UnrealPR folder beside ResourceLeases. Only matched job progress is sent.
+UnrealPR folder beside the queue folder. Only matched job progress is sent.
 
 Standard library only."""
 from __future__ import annotations
@@ -56,13 +60,13 @@ from itertools import islice
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import machine_queue as mq  # noqa: E402
 import restart as restartmod  # noqa: E402
 
-VERSION = "8"  # 6: boot time and restart requests (restart.py); 7: stuck files and presence (unjam.py);
+VERSION = "9"  # 9: the Fletchery queue through machine_queue.py, step names from progress.json; 6: boot time and restart requests (restart.py); 7: stuck files and presence (unjam.py);
 #              8: open Claude Code sessions
 WINDOWS = os.name == "nt"
-DEFAULT_LEASE = r"E:\GitHubRunner\ResourceLeases\heavy.json"
-FRESH = 180                     # seconds a queue ticket or activity file stays valid without a rewrite
+FRESH = 180                     # seconds an activity file stays valid without a rewrite
 LOCK_PORT = 8779                # one reporter per machine: the second one cannot bind and exits
 SESSIONS_EVERY = 30             # seconds between `claude agents --json` calls (it starts a program)
 MAX_SESSIONS = 40               # sessions sent in one report
@@ -95,12 +99,11 @@ def load_config(path: str) -> dict:
     if cfg.get("nodeConfig"):
         node = _read_json(Path(cfg["nodeConfig"])) or {}
         for ours, theirs in (("coordinator", "coordinator"), ("machine", "machine"), ("keyFile", "keyFile"), ("leaseFile", "heavyLeaseFile")):
-            if not cfg.get(ours) and node.get(theirs):
+            if ours not in cfg and theirs in node:
                 cfg[ours] = node[theirs]
     for k in ("coordinator", "machine", "keyFile"):
         if not cfg.get(k):
             sys.exit(f"reporter: {path} needs \"{k}\" (or \"nodeConfig\")")
-    cfg.setdefault("leaseFile", os.environ.get("LS_HEAVY_LEASE") or DEFAULT_LEASE)
     cfg.setdefault("disks", ["C:\\", "E:\\"] if WINDOWS else ["/"])
     cfg["every"] = max(5, int(cfg.get("every") or 10))
     return cfg
@@ -158,28 +161,7 @@ def process_names() -> list[str]:
 
 
 def alive(pid) -> bool | None:
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return None
-    if pid <= 0:
-        return None
-    if WINDOWS:
-        h = _k32.OpenProcess(0x1000, False, pid)     # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return ctypes.get_last_error() == 5      # access denied: it exists
-        try:
-            code = wintypes.DWORD()
-            return bool(_k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259   # STILL_ACTIVE
-        finally:
-            _k32.CloseHandle(h)
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+    return mq.alive({"pid": pid})
 
 
 class Cpu:
@@ -240,13 +222,12 @@ GUARD_FRESH = 3600   # a disk.json older than this is left out (its guard stoppe
 STUCK_MAX = 400                 # files looked at under one checkout's Saved\StuckFiles per scan
 STUCK_EVERY = 60                # seconds between scans (each one opens files)
 LOCKED = (32, 33, 1224)         # sharing violation, lock violation, user-mapped section: a process still holds it
-GAMES = ["Wow", "WowClassic", "WowT", "WowB", "eu5"]   # LifeShare Tools/CI/GameThrottle.ps1's defaults
+GAMES = ["Wow", "WowClassic", "WowT", "WowB", "eu5"]   # unless machine.json "yieldTo" names others
 
 
 def pr_checkouts(cfg: dict, runner_roots) -> list[Path]:
     """The PR checks' standing checkouts on this machine: "prCheckouts" in reporter.json, else every folder under the
-    PR_CHECKOUT_ROOT that each PR runner's .env names (LifeShare Tools/CI/InstallPrRunner.ps1 writes it). Only that one
-    key of the .env is read."""
+    PR_CHECKOUT_ROOT that each PR runner's .env names. Only that one key of the .env is read."""
     if isinstance(cfg.get("prCheckouts"), list):
         return [Path(str(p)) for p in cfg["prCheckouts"][:8] if p]
     out: list[Path] = []
@@ -268,8 +249,7 @@ def pr_checkouts(cfg: dict, runner_roots) -> list[Path]:
 
 def _locked(path: Path) -> bool | None:
     """True when the file cannot be opened for writing because a process holds it; None when that cannot be told
-    (no access, gone). Opening it changes nothing in it. On Windows the open is exclusive (share none), as LifeShare's
-    Tools/CI/Stop-JobProcesses.ps1 tests it: a DLL mapped as an image lets a shared open for writing through."""
+    (no access, gone). Opening it changes nothing in it. On Windows the open is exclusive (share none), because a DLL mapped as an image lets a shared open for writing through."""
     if WINDOWS:
         h = _k32.CreateFileW(str(path), 0xC0000000, 0, None, 3, 0x80, None)   # read+write, share none, open existing
         if h and h != wintypes.HANDLE(-1).value:
@@ -308,7 +288,7 @@ def zombie_editors() -> int:
 
 
 def stuck_files(checkouts) -> dict | None:
-    """What the PR check left in <checkout>\\Saved\\StuckFiles (LifeShare #2530: Tools/CI/Stop-JobProcesses.ps1 moves a
+    """What the PR check left in <checkout>\\Saved\\StuckFiles (a job's clean-up moves a
     file there that a process which cannot be ended keeps locked, so the build can go on). A file there that still
     cannot be opened for writing means that process still lives: only a restart ends it. None when no checkout has
     the folder."""
@@ -336,11 +316,11 @@ def stuck_files(checkouts) -> dict | None:
 
 def presence(lease_dir: Path | None, names, cfg: dict) -> dict:
     """Whether someone is using this machine, for the restart guard on a personal PC (unjam.py).
-    attended: this machine is someone's PC: "attended" in reporter.json, else LifeShare's game throttle runs here
-    (<lease folder>\\game-throttle.last, Tools/CI/GameThrottle.ps1 writes it every minute).
+    attended: this machine is someone's PC: "attended" in reporter.json, else a game throttle script runs here
+    (it writes <queue folder>\\game-throttle.last every minute).
     input_idle: seconds since the last keyboard or mouse input in the signed-in session; None when that cannot be read,
     or when this reporter is not in the console session (it would read some other session's input).
-    games: the games from GameThrottle's list (<lease folder>\\machine.json "yieldTo", else its defaults) running now."""
+    games: the games in <queue folder>\\machine.json "yieldTo" (else GAMES) running now."""
     attended = cfg.get("attended")
     if not isinstance(attended, bool):
         attended = bool(lease_dir and (lease_dir / "game-throttle.last").exists())
@@ -374,7 +354,7 @@ def input_idle() -> int | None:
 
 
 def disk_guard(folder: Path) -> dict | None:
-    """LifeShare's disk guard report (<lease folder>/disk.json), or None when there is none or it is stale."""
+    """The disk guard's report (<queue folder>/disk.json), or None when there is none or it is stale."""
     f = folder / "disk.json"
     try:
         if time.time() - f.stat().st_mtime > GUARD_FRESH:
@@ -441,44 +421,50 @@ def claude_sessions(exe: str | None = None, run=subprocess.run) -> list | None:
         found.append({"id": sid, "name": str(r.get("name") or "")[:120], "folder": folder[:120],
                       "kind": str(r.get("kind") or "")[:20], "status": str(r.get("status") or "")[:20], "since": since})
     return found
-# Only send descriptions of known outputs. Raw logs, paths and filenames stay on the machine.
-CHECK_OUTPUTS = {
-    "Logs/Build_LifeShareEditor.log": "Editor build",
-    "Logs/BuildContent.log": "Game data build",
-    "Logs/ValidateData.log": "Data validation",
-    "Logs/Specs.log": "Automation specs",
-    "Logs/CheckHomes.log": "Home checks",
-    "Logs/ImportEnvironment.log": "Environment import",
-    "Logs/ImportCharacters.log": "Character import",
-    "Logs/ImportAnimals.log": "Animal import",
-    "Logs/ImportFurniture.log": "Furniture import",
-    "Logs/ImportAudio.log": "Importing game audio",
-    "Logs/ImportIcons.log": "Importing interface icons",
-    "Logs/ImportActivityWardrobe.log": "Importing activity outfits",
-    "Logs/ImportQuaternius.log": "Importing character activity animations",
-    "Logs/ImportFolkClips.log": "Importing Folks' animations",
-    "Logs/ImportVehicles.log": "Importing vehicles",
-    "Logs/ImportHomeKit-stage.log": "Preparing home-building assets",
-    "Logs/ImportHomeKit.log": "Importing home-building assets",
-    "Logs/ImportSimReady.log": "Importing SimReady props",
-    "Logs/BuildMaps.log": "Building game maps",
-    "Logs/BuildTown_City.log": "Building the City map",
-    "Logs/NavBake_Bake.txt": "Baking walkable areas in City",
-    "Logs/NavBake_Game.txt": "Measuring walkable areas in the game",
-    "Logs/NavBake_Diff.txt": "Comparing walkable areas in City",
-    "LSMapShots/City.log": "Taking a City map photo",
-    "Logs/ImportMapShots.log": "Importing map photos",
-    "LSHomeCardShots/City.log": "Taking City home-selection photos",
-    "Logs/ImportHomeShots.log": "Importing home-selection photos",
-}
-SCENARIO_OUTPUTS = {
-    "LSNavCheck": ("navcheck_", "Checking walkable routes in City", ("host.log", "navcheck.txt")),
-    "LSFlowTest": ("flow_", "Testing the menus, family creation and save/load", ("Ava.log", "Ben.log")),
-    "LSFourPlayerSmoke": ("four_", "Testing a four-player game", ("Ava.log", "Ben.log", "Cleo.log", "Dana.log")),
-    "LSM3bTest": ("m3b_", "Testing multiplayer consent and spending", ("Ava.log", "Ben.log")),
-    "LSM4bTest": ("m4b_", "Testing multiplayer disconnect and rejoin", ("Ava.log", "Ben1.log", "Ben2.log")),
-    "LSM5aTest": ("m5a_", "Testing visits between player families", ("Ava.log", "Ben.log")),
-}
+
+
+# ---- what a check is doing, in the project's own words ----
+PROGRESS_FILE = Path(".fletchery") / "progress.json"
+_WORDS: dict = {}               # progress file -> ((modified, size), its cleaned content)
+
+
+def _relative(name) -> str:
+    """A path inside the Saved folder, or ""."""
+    name = str(name or "").replace("\\", "/")
+    return name if 0 < len(name) <= 200 and ":" not in name and not name.startswith("/") and ".." not in name.split("/") else ""
+
+
+def _words(data) -> dict:
+    """The usable parts of a progress file. It comes with the project's files, so everything in it is bounded."""
+    data = data if isinstance(data, dict) else {}
+    text = lambda v: " ".join(str(v or "").split())[:80]  # noqa: E731
+    part = lambda k, t: data.get(k) if isinstance(data.get(k), t) else t()  # noqa: E731
+    outputs = {_relative(k): text(v) for k, v in list(part("outputs", dict).items())[:100] if _relative(k) and text(v)}
+    runs = [{"folder": _relative(r.get("folder")), "prefix": str(r.get("prefix") or "")[:60], "label": text(r.get("label")),
+             "files": [f for f in map(_relative, r["files"][:10]) if f]}
+            for r in part("runs", list)[:30] if isinstance(r, dict) and isinstance(r.get("files"), list)]
+    counts = [{"folder": _relative(c.get("folder")), "prefix": str(c.get("prefix") or "").lower()[:80],
+               "suffix": str(c.get("suffix") or "").lower()[:20], "label": text(c.get("label")),
+               "noun": text(c.get("noun") or "file")[:20], "log": _relative(c.get("log"))}
+              for c in part("counts", list)[:10] if isinstance(c, dict)]
+    return {"outputs": outputs, "runs": [r for r in runs if r["folder"] and r["prefix"] and r["label"]],
+            "counts": [c for c in counts if c["folder"] and c["label"] and (c["prefix"] or c["suffix"])]}
+
+
+def progress_words(root, progress_file=None) -> dict:
+    """Which file means which step: `progress_file` (reporter.json "progressFile"), else the checkout's own
+    .fletchery/progress.json. Without one the Live tab shows the run without naming its step."""
+    path = Path(progress_file) if progress_file else Path(root) / PROGRESS_FILE
+    try:
+        info = path.stat()
+        stamp = (info.st_mtime_ns, info.st_size)
+    except (OSError, ValueError):
+        return _words(None)
+    if _WORDS.get(path, (None,))[0] != stamp:
+        if len(_WORDS) > 20:
+            _WORDS.clear()
+        _WORDS[path] = (stamp, _words(_read_json(path) if info.st_size < 256 * 1024 else None))
+    return _WORDS[path][1]
 
 
 def _output_time(path: Path) -> float:
@@ -491,45 +477,46 @@ def _output_time(path: Path) -> float:
     return 0
 
 
-def _check_observations(saved: Path, acquired: float, now: float):
-    for relative, label in CHECK_OUTPUTS.items():
+def _check_observations(saved: Path, acquired: float, now: float, words: dict):
+    """(time, description) of what this check wrote. Only the project's descriptions are sent: raw logs, paths and file
+    names stay on the machine."""
+    for relative, label in words["outputs"].items():
         yield _output_time(saved / relative), label
 
-    # Unreal may buffer its open log on Windows. Each separately written photo is a measured milestone.
-    photos = saved / "LSHomeCardShots"
-    latest_photo = 0
-    count = 0
-    try:
-        with os.scandir(photos) as entries:
-            for entry in islice(entries, 256):
-                if re.fullmatch(r"T_UI_Home_City_[A-Za-z0-9_-]+\.png", entry.name, re.I):
-                    info = entry.stat(follow_symlinks=False)
-                    if stat.S_ISREG(info.st_mode) and info.st_size and acquired <= info.st_mtime <= now:
-                        latest_photo = max(latest_photo, info.st_mtime)
-                        count += 1
-            truncated = next(entries, None) is not None
-        if count:
-            log_time = _output_time(photos / "City.log")
-            stamp = max(latest_photo, log_time if acquired <= log_time <= now else 0)
-            amount = f"at least {count}" if truncated else str(count)
-            noun = "photo" if count == 1 else "photos"
-            yield stamp, f"City home-selection photos ({amount} {noun} saved)"
-    except (OSError, ValueError):
-        pass
+    # Unreal may buffer its open log on Windows. Each separately written picture is a measured milestone.
+    for want in words["counts"]:
+        latest = count = 0
+        try:
+            with os.scandir(saved / want["folder"]) as entries:
+                for entry in islice(entries, 256):
+                    name = entry.name.lower()
+                    if name.startswith(want["prefix"]) and name.endswith(want["suffix"]):
+                        info = entry.stat(follow_symlinks=False)
+                        if stat.S_ISREG(info.st_mode) and info.st_size and acquired <= info.st_mtime <= now:
+                            latest = max(latest, info.st_mtime)
+                            count += 1
+                truncated = next(entries, None) is not None
+            if count:
+                log_time = _output_time(saved / want["folder"] / want["log"]) if want["log"] else 0
+                stamp = max(latest, log_time if acquired <= log_time <= now else 0)
+                amount = f"at least {count}" if truncated else str(count)
+                yield stamp, f"{want['label']} ({amount} {want['noun']}{'' if count == 1 else 's'} saved)"
+        except (OSError, ValueError):
+            pass
 
     # Test scripts create a new tagged directory per run. Ignore earlier runs and archived retries.
-    for folder, (prefix, label, filenames) in SCENARIO_OUTPUTS.items():
-        area = saved / folder
+    for want in words["runs"]:
+        area = saved / want["folder"]
         try:
             if area.stat().st_mtime < acquired:
                 continue
             with os.scandir(area) as entries:
                 for entry in islice(entries, 256):
-                    if not entry.name.startswith(prefix) or not entry.is_dir(follow_symlinks=False):
+                    if not entry.name.startswith(want["prefix"]) or not entry.is_dir(follow_symlinks=False):
                         continue
                     if entry.stat(follow_symlinks=False).st_mtime >= acquired:
-                        for filename in filenames:
-                            yield _output_time(Path(entry.path) / filename), label
+                        for filename in want["files"]:
+                            yield _output_time(Path(entry.path) / filename), want["label"]
         except (OSError, ValueError):
             continue
 
@@ -881,7 +868,7 @@ def _mesh_progress(logs: Path, acquired: float, now: float):
     return {"label": label, "done": len(seen), "total": total if total >= len(seen) else 0, "at": _iso_utc(last)}
 
 
-def pipeline_progress(lease: dict, now: float) -> dict | None:
+def pipeline_progress(lease: dict, now: float, progress_file=None) -> dict | None:
     """Structured internal step history and live automation spec counters for an active PR/branch check."""
     try:
         acquired = datetime.fromisoformat(lease["acquiredUtc"].replace("Z", "+00:00")).timestamp()
@@ -904,7 +891,7 @@ def pipeline_progress(lease: dict, now: float) -> dict | None:
             meshes = candidate
         phases = _parse_checks_log(saved / "Logs" / "checks.log", acquired, now) or phases
         specs = _parse_specs_log(saved / "Logs" / "Specs.log", acquired, now) or specs
-        for stamp, task in _check_observations(saved, acquired, now):
+        for stamp, task in _check_observations(saved, acquired, now, progress_words(root, progress_file)):
             if acquired <= stamp <= now + 5 and stamp > active_at:
                 active_at, active_label = stamp, task
     if meshes and (meshes["at"] < _iso_utc(active_at) or any(p["at"] > meshes["at"] for p in phases)):
@@ -922,7 +909,7 @@ def pipeline_progress(lease: dict, now: float) -> dict | None:
     return out
 
 
-def latest_check_output(lease: dict, now: float, runner_logs=None) -> dict | None:
+def latest_check_output(lease: dict, now: float, runner_logs=None, progress_file=None) -> dict | None:
     """Older check scripts have no phase marker. Report the last known tool to write in this lease, by timestamp."""
     try:
         acquired = datetime.fromisoformat(lease["acquiredUtc"].replace("Z", "+00:00")).timestamp()
@@ -935,7 +922,7 @@ def latest_check_output(lease: dict, now: float, runner_logs=None) -> dict | Non
     for root in roots[:4] if isinstance(roots, list) else []:
         if not isinstance(root, str) or root.startswith(("\\\\", "//")) or not Path(root).is_absolute():
             continue
-        for stamp, task in _check_observations(Path(root) / "Saved", acquired, now):
+        for stamp, task in _check_observations(Path(root) / "Saved", acquired, now, progress_words(root, progress_file)):
             if acquired <= stamp <= now and stamp >= newest and stamp > 0:
                 newest, label = stamp, task
     observation = {"label": label}
@@ -950,10 +937,12 @@ def latest_check_output(lease: dict, now: float, runner_logs=None) -> dict | Non
 class Reporter:
     def __init__(self, cfg: dict):
         self.cfg = cfg
-        self.lease = Path(cfg["leaseFile"]) if cfg.get("leaseFile") else None
+        self.queue: mq.Paths | None = None
+        self.queue_error = ""      # why the queue cannot be read; the machine then never looks free
+        self.find_queue()
         roots = cfg.get("runnerRoots")
         if roots is None:
-            roots = [str(self.lease.parent.parent / "UnrealPR")] if self.lease else []
+            roots = [str(self.queue.folder.parent / "UnrealPR")] if self.queue else []
         self.runner_logs = RunnerLogProgress(roots)
         self.runner_roots = roots
         self.stuck = (0.0, None)   # (scanned at, stuck_files())
@@ -963,6 +952,25 @@ class Reporter:
         self.ready = (0.0, {})     # (read at, restart.readiness()): asked every 10 minutes, it starts a program
         self.sessions: list | None = None
         self.sessions_at = 0.0
+
+    def find_queue(self) -> None:
+        self.queue, self.queue_error = None, ""
+        if self.cfg.get("leaseFile") == "":
+            return                 # this machine has no queue
+        try:
+            self.queue = mq.resolve(str(self.cfg.get("leaseFile") or ""), "leaseFile (or the node's heavyLeaseFile)")
+        except mq.QueueError as e:
+            self.queue_error = str(e)
+
+    def hold(self) -> dict | None:
+        """The hold's record; None when the machine is free. One that cannot be read is still a hold."""
+        try:
+            rec = mq.read_hold(self.queue)
+        except mq.QueueError:
+            return {"purpose": "Something holds this machine, but its record cannot be read"}
+        if rec and not (rec.get("purpose") or rec.get("runId")):
+            rec = {**rec, "purpose": "Something holds this machine without saying what"}
+        return rec
 
     def claude(self) -> list | None:
         """Open Claude Code sessions, asked at most every SESSIONS_EVERY seconds; `"claudeSessions": false` in
@@ -977,38 +985,35 @@ class Reporter:
     def collect(self) -> dict:
         lease = None
         queue, acts = [], []
-        if self.lease:
-            rec = _read_json(self.lease)
-            if isinstance(rec, dict) and (rec.get("purpose") or rec.get("runId")):
+        if self.queue_error:
+            self.find_queue()      # it may have been set up since
+        if self.queue_error:
+            lease = {"purpose": f"Unknown: {self.queue_error}"[:300], "since": "", "owner": "", "project": "", "alive": None}
+        if self.queue:
+            rec = self.hold()
+            if rec:
                 purpose = str(rec.get("purpose") or f"GitHub run {rec.get('runId')}")
                 lease = {"purpose": purpose[:300], "since": str(rec.get("acquiredUtc") or "")[:40],
-                         "owner": str(rec.get("owner") or "")[:20], "alive": alive(rec.get("pid"))}
+                         "owner": str(rec.get("owner") or "")[:20], "project": str(rec.get("project") or "")[:60],
+                         "alive": mq.alive(rec)}
                 if lease["alive"] and _PR_RUN.search(purpose):
                     now_ts = time.time()
-                    latest = latest_check_output(rec, now_ts, self.runner_logs)
+                    latest = latest_check_output(rec, now_ts, self.runner_logs, self.cfg.get("progressFile"))
                     if latest:
                         lease["last_output"] = latest
-                    pipe = pipeline_progress(rec, now_ts)
+                    pipe = pipeline_progress(rec, now_ts, self.cfg.get("progressFile"))
                     if pipe:
                         lease["pipeline"] = pipe
-            folder = self.lease.parent
-            qdir = Path(os.environ.get("LS_LANE_QUEUE") or folder / "heavy.queue")
+            folder = self.queue.folder
             now = time.time()
-            for f in sorted(qdir.glob("*.json")) if qdir.is_dir() else []:
-                try:
-                    if now - f.stat().st_mtime > FRESH:
-                        continue
-                except OSError:
-                    continue
-                rec = _read_json(f) or {}
-                queue.append({"purpose": str(rec.get("purpose") or "another run")[:300],
-                              "since": str(rec.get("queuedUtc") or "")[:40]})
-            marker = _read_json(folder / "heavy.round-waiting.json")
             try:
-                if marker and now - (folder / "heavy.round-waiting.json").stat().st_mtime < FRESH:
-                    queue.insert(0, {"purpose": "merge round" + (f" ({marker.get('why')})" if marker.get("why") else ""), "since": ""})
+                queue = [{"purpose": t["purpose"][:300], "since": t["since"][:40], "project": t["project"][:60]}
+                         for t in mq.tickets(self.queue)]
             except OSError:
-                pass
+                queue = [{"purpose": "the line of this machine's queue cannot be read", "since": "", "project": ""}]
+            first = mq.priority(self.queue)
+            if first:
+                queue.insert(0, {"purpose": first, "since": "", "project": ""})
             adir = folder / "activity"
             for f in sorted(adir.glob("*.json")) if adir.is_dir() else []:
                 try:
@@ -1019,7 +1024,7 @@ class Reporter:
                 rec = _read_json(f)
                 if isinstance(rec, dict) and rec.get("title"):
                     acts.append({k: str(rec.get(k) or "")[:300] for k in ("title", "kind", "detail", "since")})
-        guard = disk_guard(self.lease.parent) if self.lease else None
+        guard = disk_guard(self.queue.folder) if self.queue else None
         procs: dict[str, int] = {}
         names = process_names()
         if time.time() - self.stuck[0] > STUCK_EVERY:
@@ -1029,7 +1034,7 @@ class Reporter:
                 sf = dict(sf) if sf else {"locked": 0, "files": 0, "unknown": 0, "folders": [], "sample": ""}
                 sf["zombies"] = z
             self.stuck = (time.time(), sf)
-        here = presence(self.lease.parent if self.lease else None, names, self.cfg)
+        here = presence(self.queue.folder if self.queue else None, names, self.cfg)
         for n in names:
             if n in TOOLS:
                 procs[TOOLS[n]] = procs.get(TOOLS[n], 0) + 1
@@ -1061,7 +1066,7 @@ class Reporter:
 def code_stamp() -> tuple:
     """Changes when the reporter's code on disk does (an update was installed)."""
     out = []
-    for name in ("reporter.py", "restart.py"):
+    for name in ("reporter.py", "restart.py", "machine_queue.py"):
         try:
             st = (Path(__file__).resolve().parent / name).stat()
             out.append((name, st.st_mtime_ns, st.st_size))

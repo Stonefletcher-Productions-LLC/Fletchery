@@ -1,5 +1,6 @@
 """Scheduled builds (builds.py): schedule, daily repeat, queueing the `package` job, following it, the controls (start
 now, stop, build again) and the node's `package` recipe."""
+import os
 import sys
 import tempfile
 import unittest
@@ -7,6 +8,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+os.environ["ProgramData"] = tempfile.mkdtemp(prefix="fletchery-test-")   # never this machine's own queue setting
+for _name in [n for n in os.environ if n.startswith(("FLETCHERY_QUEUE_", "LS_"))]:
+    del os.environ[_name]
 sys.path.insert(0, str(Path(__file__).parent))
 import builds  # noqa: E402
 import machines  # noqa: E402
@@ -42,7 +46,7 @@ class Base(unittest.TestCase):
         self.logs = []
         self.engine = SimpleNamespace(
             state=FakeState(), state_dir=Path(self.tmp.name), dry_run=False, wake=lambda: None,
-            cfg=SimpleNamespace(base_branch="Test-Staging", repo="o/r", name="LifeShare", builds=None, heavy_lease_file=""),
+            cfg=SimpleNamespace(base_branch="staging", repo="o/r", name="Harbor", builds=None),
             log=self.logs.append, gh=None)
         self.m = machines.Machines(self.tmp.name, "o/r")
         self.engine.machines = FakeCoord(self.m)
@@ -70,7 +74,7 @@ class ScheduleTests(Base):
 
     def test_defaults_to_the_base_branch_and_waits_for_its_time(self):
         row = self.add()
-        self.assertEqual((row["ref"], row["state"]), ("Test-Staging", "scheduled"))
+        self.assertEqual((row["ref"], row["state"]), ("staging", "scheduled"))
         self.b.tick(NOW - timedelta(minutes=1))
         self.assertEqual(self.b.rows[0]["state"], "scheduled")
         self.assertEqual(self.engine.machines.resolved, [])
@@ -80,9 +84,9 @@ class ScheduleTests(Base):
         self.b.tick(NOW)
         row = self.b.rows[0]
         self.assertEqual((row["sha"], row["state"], row["route"]), (SHA, "queued", "node"))
-        self.assertEqual(self.engine.machines.resolved, ["Test-Staging"])
+        self.assertEqual(self.engine.machines.resolved, ["staging"])
         self.b.tick(NOW + timedelta(minutes=5))
-        self.assertEqual(self.engine.machines.resolved, ["Test-Staging"])  # not read again
+        self.assertEqual(self.engine.machines.resolved, ["staging"])  # not read again
         self.assertIn("none can take it right now", row["reason"])
 
     def test_daily_starts_a_copy_and_moves_on_a_day(self):
@@ -124,9 +128,9 @@ class RoutingTests(Base):
         self.m.claim("NODE-01")
         self.b.tick(NOW)
         self.assertEqual((row["state"], row["machine"]), ("running", "NODE-01"))
-        self.m.finish("NODE-01", row["job"], 0, r"Packaged to E:\fletchery-builds\LifeShare-0.3.9 on NODE-01")
+        self.m.finish("NODE-01", row["job"], 0, r"Packaged to E:\fletchery-builds\Harbor-0.3.9 on NODE-01")
         self.b.tick(NOW)
-        self.assertEqual((row["state"], row["output"]), ("done", r"E:\fletchery-builds\LifeShare-0.3.9"))
+        self.assertEqual((row["state"], row["output"]), ("done", r"E:\fletchery-builds\Harbor-0.3.9"))
 
     def test_a_failed_node_build_fails(self):
         self.node()
@@ -177,7 +181,7 @@ class ControlTests(Base):
         self.m.finish("NODE-01", row["job"], 1, "Package 0.3.9 failed (exit 1)")
         self.b.tick(NOW)
         again = self.b.retry(row["id"])
-        self.assertEqual((again["version"], again["ref"], again["tests"], again["state"]), ("0.3.9", "Test-Staging", "full", "scheduled"))
+        self.assertEqual((again["version"], again["ref"], again["tests"], again["state"]), ("0.3.9", "staging", "full", "scheduled"))
         with self.assertRaises(ValueError):
             self.b.retry(again["id"])  # still scheduled
 
@@ -191,11 +195,11 @@ class RecipeTests(unittest.TestCase):
 
     def test_node_steps(self):
         ws = Path("C:/w")
-        steps = node_worker.recipe_steps("package", {"version": "0.3.9", "tests": "", "out_dir": r"E:\b\LifeShare-0.3.9"},
+        steps = node_worker.recipe_steps("package", {"version": "0.3.9", "tests": "", "out_dir": r"E:\b\Harbor-0.3.9"},
                                          ws, {"engine": r"E:\UE_5.8"}, Path("r.json"))
         names = [n for n, _, _ in steps]
         self.assertEqual(names[2:5], ["Build the editor", "BuildContent", "Package 0.3.9"])
-        self.assertTrue(all(a for _, _, a in steps[-3:]))
+        self.assertTrue(all(a for _, _, a in steps[-2:]))
         full = node_worker.recipe_steps("package", {"version": "0.3.9", "tests": "full", "out_dir": "o"}, ws, {}, Path("r"))
         self.assertIn("Build, BuildContent and Full tests", [n for n, _, _ in full])
         with self.assertRaises(ValueError):
@@ -203,13 +207,13 @@ class RecipeTests(unittest.TestCase):
 
     def test_package_out_never_overwrites(self):
         with tempfile.TemporaryDirectory() as t:
-            first = node_worker.package_out(t, "LifeShare", "0.3.9", SHA)
-            self.assertEqual(first.name, "LifeShare-0.3.9")
+            first = node_worker.package_out(t, "Harbor", "0.3.9", SHA)
+            self.assertEqual(first.name, "Harbor-0.3.9")
             first.mkdir()
-            second = node_worker.package_out(t, "LifeShare", "0.3.9", SHA)
-            self.assertEqual(second.name, "LifeShare-0.3.9-" + SHA[:10])
+            second = node_worker.package_out(t, "Harbor", "0.3.9", SHA)
+            self.assertEqual(second.name, "Harbor-0.3.9-" + SHA[:10])
             second.mkdir()
-            self.assertEqual(node_worker.package_out(t, "LifeShare", "0.3.9", SHA).name, f"LifeShare-0.3.9-{SHA[:10]}-2")
+            self.assertEqual(node_worker.package_out(t, "Harbor", "0.3.9", SHA).name, f"Harbor-0.3.9-{SHA[:10]}-2")
 
 
 if __name__ == "__main__":
