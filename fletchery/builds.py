@@ -16,7 +16,7 @@ Packages go to the machine's own `buildsDir` and are copied back to this PC (`wo
 <state dir>\builds).
 
 Profile (all optional), in `workers`:
-    "builds": {"outDir": "E:\\\\lifeshare-scratch\\\\LifeShare-builds", "engine": "E:\\\\UE_5.8", "timeoutMinutes": 300,
+    "builds": {"outDir": "D:\\\\Builds", "engine": "D:\\\\UE_5.8", "timeoutMinutes": 300,
                "nodeLabels": ["unreal:5.8.3"]}
 `nodeLabels` are extra labels a machine needs to take a build (for example a matching engine version).
 `"publish": {"to": "github", "keep": 3}` also uploads each finished build to a private pre-release on the project

@@ -60,9 +60,9 @@ class Validate(unittest.TestCase):
                 presence.validate(b)
 
     def test_folder_paths_are_scrubbed_from_the_step(self):
-        step = presence.validate({**GOOD, "step": r"Building E:\lifeshare-scratch\wt-12\LifeShare.uproject"},
+        step = presence.validate({**GOOD, "step": r"Building E:\harbor-scratch\wt-12\Harbor.uproject"},
                                  clean=devwatch._scrub)["step"]
-        self.assertNotIn("lifeshare-scratch", step)
+        self.assertNotIn("harbor-scratch", step)
         self.assertIn("[a folder]", step)
 
 

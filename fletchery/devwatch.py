@@ -1928,7 +1928,7 @@ class DevWatch:
     def projects_now(self, repos=None) -> list:
         """[{"name", "repos", "configured"}]: the profile's projects (only repositories being watched), then one per
         other repository. `configured` says the profile names it, so the page shows it even while it has nothing to
-        report (Polis, 2026-12-10: a quiet project vanished from the chips and looked unconfigured)."""
+        report (2026-12-10: a quiet project vanished from the chips and looked unconfigured)."""
         watched = {r["full_name"].lower(): r["full_name"] for r in (self.repos if repos is None else repos)}
         out, used = [], set()
         for name, repos in self.projects.items():

@@ -38,6 +38,8 @@ WORKER_KEYS = {
     "scratchRoots": "scratch_roots", "scratchMode": "scratch_mode", "scratchKeep": "scratch_keep",
     "scratchTrimHours": "scratch_trim_hours", "scratchRemoveDays": "scratch_remove_days",
     "scratchDisposable": "scratch_disposable", "scratchBackupDir": "scratch_backup_dir",
+    "scratchPlanHours": "scratch_plan_hours", "scratchQuarantineDir": "scratch_quarantine_dir",
+    "scratchQuarantineDays": "scratch_quarantine_days",
     "mergeHelper": "merge_helper",
 }
 # profile key (top level) -> Config field
@@ -67,6 +69,9 @@ class Config:
     scratch_remove_days: float = 7
     scratch_disposable: list = None
     scratch_backup_dir: str = ""
+    scratch_plan_hours: float = 24
+    scratch_quarantine_dir: str = ""         # "" = "fletchery-quarantine" beside each root
+    scratch_quarantine_days: float = 7
 
     @staticmethod
     def load(path: Path | None = None) -> "Config":

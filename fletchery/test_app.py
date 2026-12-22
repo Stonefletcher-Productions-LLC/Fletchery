@@ -8,6 +8,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import app  # noqa: E402
@@ -226,6 +227,19 @@ class AppTests(unittest.TestCase):
         s = self.app.status()
         self.assertEqual((s["version"], len(s["version"])), (app.code_fingerprint()[:8], 8))
         self.assertTrue(s["started"])
+
+    def test_the_quarantine_settings_in_the_profile_count(self):
+        import scratch
+        profile = Path(self.tmp.name) / "p.json"
+        profile.write_text(json.dumps({"name": "Harbor", "workers": {"stateDir": self.tmp.name, "scratchRoots": ["x"], "scratchMode": "remove",
+            "scratchPlanHours": 48, "scratchQuarantineDir": "D:/kept", "scratchQuarantineDays": 14}}), encoding="utf-8")
+        seen = []
+        with patch.object(scratch, "retain", side_effect=lambda roots, **k: seen.append(k) or {"checked_at": "", "mode": k["mode"], "error": "",
+                          "freed_bytes": 0, "trimmed": [], "quarantined": [], "removed": []}):
+            for cfg in (Config.load(profile), self.app.cfg):
+                cfg.scratch_roots = ["x"]
+                app.App(cfg, log_print=lambda *a, **k: None)._scratch()
+        self.assertEqual([(k["plan_hours"], k["quarantine_dir"], k["quarantine_days"]) for k in seen], [(48, "D:/kept", 14), (24, "", 7)])
 
     def test_machine_controls_need_build_machines(self):
         for path in ("/api/jobs/cancel", "/api/jobs/retry", "/api/machines/pause", "/api/machines/hold"):

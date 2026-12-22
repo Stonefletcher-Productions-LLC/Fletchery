@@ -8,7 +8,7 @@ Every pull request walks the same six steps:
 - **Quick checks** and **Build & test** are the PR's check runs, split by name: `pipeline.quick` lists the quick ones
   (regular expressions; by default anything named like cheap, quick, lint or format); every other check is Build & test.
 - **Into <base>** is the merge (by itself when auto-merge is on).
-- **Staging build** is the first non-cancelled build on the base branch after the merge (LifeShare: Test-Staging, "Build and test").
+- **Staging build** is the first non-cancelled build on the base branch after the merge (its "Build and test" run, for example).
 - **In a release** is a GitHub release published after that.
 
 How long each step takes is learned from what already happened (`History`): every successful quick-check set, build,
@@ -238,7 +238,7 @@ def _timed(checks: list) -> bool:
 def _build_span(checks: list, jobs: dict) -> float | None:
     """How long a finished build took, green or red. A build that failed in its own work (a failed test after 45
     minutes) took that long too, and on a busy project most long builds end red: learning only from green ones
-    learned mostly the quick skips (2026-11-19: every green LifeShare "Compile and test" of the day took 2 minutes,
+    learned mostly the quick skips (2026-11-19: every green "Compile and test" of the day took 2 minutes,
     the red town builds 13 to 45). Not counted: a cancelled check, a commit status, a failure in set-up (checkout,
     the machine) or one whose job is not known."""
     if not checks or any(c.get("source") == "status" or c.get("status") != "completed" for c in checks):
@@ -260,7 +260,7 @@ def learn_checks(h: History, repo: str, kind: str, sha: str, quick: list, build:
     for name, checks in (("quick", quick), ("build", build)):
         # A skipped or neutral check (a job a workflow condition left out) did not run: it is not part of the time,
         # and it must not stop the rest from being timed (2026-11-19: no build time was ever learned again, because
-        # LifeShare's PR check always has skipped jobs).
+        # one project's PR check always has skipped jobs).
         checks = [c for c in checks if c.get("conclusion") not in ("skipped", "neutral")]
         if name == "build":
             took = _build_span(checks, jobs)

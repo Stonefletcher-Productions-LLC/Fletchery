@@ -105,10 +105,10 @@ class Feed(unittest.TestCase):
         self.assertEqual(w.interval, w.fast)                             # something runs: ask often
 
     def test_a_project_the_profile_names_stays_listed_while_it_is_quiet(self):
-        # Polis, 2026-12-10: a configured project with no open PR, issue or run vanished from the chips row.
-        w = devwatch.DevWatch({"projects": {"Polis": ["Owner/Polis"]}}, github=FakeGitHub(world()))
-        rows = w.projects_now([{"full_name": "Owner/Harbor"}, {"full_name": "Owner/Polis"}])
-        self.assertEqual([(p["name"], p["configured"]) for p in rows], [("Polis", True), ("Harbor", False)])
+        # 2026-12-10: a configured project with no open PR, issue or run vanished from the chips row.
+        w = devwatch.DevWatch({"projects": {"Quarry": ["Owner/Quarry"]}}, github=FakeGitHub(world()))
+        rows = w.projects_now([{"full_name": "Owner/Harbor"}, {"full_name": "Owner/Quarry"}])
+        self.assertEqual([(p["name"], p["configured"]) for p in rows], [("Quarry", True), ("Harbor", False)])
 
     def test_snapshot(self):
         s = self.watch().snapshot()

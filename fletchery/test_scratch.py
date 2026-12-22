@@ -141,7 +141,7 @@ class ScratchTest(unittest.TestCase):
         self.assertEqual(summary["error"], "")
         self.assertFalse(wt.exists())
         moved = Path(summary["quarantined"][0]["to"])
-        self.assertEqual(moved.parent, self.tmp / "lifeshare-quarantine")
+        self.assertEqual(moved.parent, self.tmp / "fletchery-quarantine")
         self.assertTrue((moved / "Work.cpp").exists())
         manifest = __import__("json").loads((moved.parent / (moved.name + ".quarantine.json")).read_text())
         self.assertEqual((manifest["original"], manifest["git"]), (str(wt), True))
@@ -219,6 +219,43 @@ class ScratchTest(unittest.TestCase):
         self.assertTrue((wt / "Intermediate" / "big.bin").exists())
         self.assertEqual(summary["planned"], [])
 
+    def passes(self, days=(0, 2, 4), **kw):
+        """Several passes of the full cycle; every path that any of them listed, moved, trimmed or removed."""
+        touched = []
+        for day in days:
+            summary = self.run_pass(mode="remove", plan_file=str(self.tmp / "plan.json"), now=self.later + day * 86400, **kw)
+            self.assertEqual(summary["error"], "")
+            touched += [x["path"] for k in ("planned", "quarantined", "trimmed", "removed") for x in summary[k]]
+        return touched, summary
+
+    def test_a_quarantine_with_another_name_is_left_as_it_is(self):
+        """An older version or a person named it. What it holds is due for everything, and nothing touches it."""
+        inside = self.worktree("harbor-quarantine/20261120-010101-film")
+        itself = self.worktree("Orchard-Quarantine")
+        beside = self.tmp / "harbor-quarantine" / "20261120-010101-dock"
+        beside.parent.mkdir()
+        git(self.host, "worktree", "move", str(self.worktree("dock")), str(beside))
+        (beside.parent / (beside.name + scratch.MANIFEST)).write_text(__import__("json").dumps(
+            {"entry": beside.name, "original": "x", "by": scratch.BY, "purgeAfter": self.later - 86400}), encoding="utf-8")
+        done = self.worktree("finished")
+        touched, summary = self.passes(days=(0, 2, 20))
+        self.assertEqual({p for p in touched if "finished" not in p}, set())
+        self.assertFalse(done.exists())                          # the same passes did retire an ordinary worktree
+        for wt in (inside, itself, beside):
+            self.assertTrue((wt / "Intermediate" / "Build" / "big.bin").exists(), wt)
+        self.assertIn("keep list", self.reason(summary, itself))
+
+    def test_the_quarantine_folder_can_be_named(self):
+        held = self.root / "held for later"                       # inside the root, with a name nothing recognises
+        wt = self.worktree("finished")
+        touched, _ = self.passes(quarantine_dir=str(held))
+        moved = [p for p in held.iterdir() if p.is_dir()]
+        self.assertEqual([p.name.split("-", 2)[2] for p in moved], ["finished"])
+        self.assertEqual(set(touched), {str(wt), *(str(wt / d) for d in ("Intermediate", "Binaries", "Saved\\Cooked" if os.name == "nt" else "Saved/Cooked"))})
+        self.assertFalse((self.tmp / scratch.QUARANTINE_NAME).exists())
+        _, summary = self.passes(days=(20,), quarantine_dir=str(held))
+        self.assertEqual([x["path"] for x in summary["removed"]], [str(moved[0])])      # and its time runs there
+
     def test_unpushed_dirty_untracked_and_unique_ignored_are_kept_for_a_person(self):
         unpushed = self.worktree("unpushed", pushed=False)
         dirty = self.worktree("dirty")
@@ -261,13 +298,13 @@ class ScratchTest(unittest.TestCase):
 
     def test_busy_recent_keep_protected_and_plain_folders_are_untouched(self):
         busy = self.worktree("busy")
-        kept = self.worktree("LifeShareArt")
+        kept = self.worktree("HarborArt")
         guarded = self.worktree("foreman")
         (guarded / "state").mkdir()
         plain = self.root / "notes"
         plain.mkdir()
         (plain / "Intermediate").mkdir()
-        summary = self.run_pass(mode="remove", keep=["lifeshareart", "rescue-*"], protected=[str(guarded / "state")],
+        summary = self.run_pass(mode="remove", keep=["harborart", "rescue-*"], protected=[str(guarded / "state")],
                                 lines=[f"unrealeditor.exe {str(busy).replace(os.sep, '/').lower()}/game.uproject"])
         self.assertEqual((summary["removed"], summary["trimmed"]), ([], []))
         self.assertIn("process", self.reason(summary, busy))
@@ -283,9 +320,9 @@ class ScratchTest(unittest.TestCase):
         nested = self.worktree("wt/petcorner")
         (self.root / "deep" / "er").mkdir(parents=True)
         deeper = self.worktree("deep/er/lost")
-        (self.root / "LifeShareArt").mkdir()
-        kept = self.worktree("LifeShareArt/owned")
-        summary = self.run_pass(mode="trim", keep=["LifeShareArt"])
+        (self.root / "HarborArt").mkdir()
+        kept = self.worktree("HarborArt/owned")
+        summary = self.run_pass(mode="trim", keep=["HarborArt"])
         self.assertFalse((nested / "Intermediate").exists())
         self.assertTrue((nested / "Work.cpp").exists())
         self.assertTrue((deeper / "Intermediate").exists())
@@ -395,7 +432,7 @@ class ScratchTest(unittest.TestCase):
         import node_worker
         wt = self.worktree("feature")
         work = self.root / "node-work"
-        (work / "fletchery" / "LifeShare" / "Intermediate").mkdir(parents=True)
+        (work / "fletchery" / "Harbor" / "Intermediate").mkdir(parents=True)
         said = []
         original = scratch.command_lines
         scratch.command_lines = lambda: []
@@ -409,14 +446,14 @@ class ScratchTest(unittest.TestCase):
             scratch.command_lines = original
         self.assertEqual(found["error"], "")
         self.assertFalse((wt / "Intermediate").exists())
-        self.assertTrue((work / "fletchery" / "LifeShare" / "Intermediate").exists())
+        self.assertTrue((work / "fletchery" / "Harbor" / "Intermediate").exists())
         self.assertTrue((work / "fletchery" / "scratch-retention.json").exists())
         self.assertTrue(any("trimmed 3" in line for line in said))
 
     def test_node_worker_compacts_its_checkout_and_keeps_live_and_hand_made_markers(self):
         import node_worker
         work = self.tmp / "nodework"
-        ws = work / "fletchery" / "LifeShare"
+        ws = work / "fletchery" / "Harbor"
         git(self.tmp, "clone", "-q", str(self.remote), str(ws))
         for n in range(3):   # three more packs, as repeated fetches leave them
             (ws / f"f{n}.txt").write_text(str(n), encoding="utf-8")

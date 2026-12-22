@@ -374,7 +374,8 @@ class App:
                                    trim_hours=c.scratch_trim_hours, remove_days=c.scratch_remove_days,
                                    disposable=list(c.scratch_disposable or []), protected=[str(self.state_dir)],
                                    backup_dir=c.scratch_backup_dir or str(self.state_dir / "scratch-backups"),
-                                   plan_file=str(self.state_dir / "scratch-plan.json"))
+                                   plan_file=str(self.state_dir / "scratch-plan.json"), plan_hours=c.scratch_plan_hours,
+                                   quarantine_dir=c.scratch_quarantine_dir, quarantine_days=c.scratch_quarantine_days)
             self.scratch_last = {"checked_at": found["checked_at"], "mode": found["mode"], "error": found["error"],
                                  "waiting": found.get("waiting") or "",
                                  "freed_gb": round(found["freed_bytes"] / 1024 ** 3, 1), "trimmed": len(found["trimmed"]),
