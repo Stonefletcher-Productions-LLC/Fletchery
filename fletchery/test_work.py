@@ -660,7 +660,8 @@ class Fixture(unittest.TestCase):
         full = t.w.job(row["id"])
         for j in f["jobs"].values():
             self.assertEqual(self.shape(j), self.shape(full), j["title"])
-            self.assertTrue({"id", "name", "state", "parent", "started", "seconds", "usualSeconds", "samples", "hasLog"} <= set(j["steps"][0]))
+            for step in j["steps"]:      # some jobs report none
+                self.assertTrue({"id", "name", "state", "parent", "started", "seconds", "usualSeconds", "samples", "hasLog"} <= set(step))
         self.assertEqual(set(f["log"]), set(t.w.job_log_tail(row["id"], "j70-s2")))
         self.assertEqual([r["id"] for r in f["work"]["jobs"]], [r["id"] for r in sorted(f["work"]["jobs"], key=lambda r: work.GROUPS.index(r["group"]))])
 

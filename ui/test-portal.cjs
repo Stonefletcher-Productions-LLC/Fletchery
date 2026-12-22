@@ -36,7 +36,7 @@ let mode = 'phone';   // phone | readonly | desktop: what the backend tells this
 let push = {available: true, key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U', events: [], phones: 0};
 let down = false;
 let newer = false;     // does the backend send the Work list (live.work) and answer /api/v2/job?
-let work = demo.work(), jobOver = {}, logOver = null, logStatus = 0;
+let work = demo.work(), routes = demo.routing(), jobOver = {}, logOver = null, logStatus = 0;
 function issueFixture(params) {
   const repo = params.get('repo'), state = params.get('state'), q = (params.get('q') || '').toLowerCase();
   const start = repo ? (Number(params.get('page')) - 1) * 30 : 0;
@@ -115,7 +115,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (url === '/api/summary') return down ? req.socket.destroy() : json({...data, desktop: mode === 'desktop', controls: mode !== 'readonly'});
-  if (url === '/api/live') return down ? req.socket.destroy() : json({...live, ...(newer ? {work, routing: demo.routing()} : {}), at: liveAt || ago(0), fresh: {...live.fresh, github: live.fresh.github && (liveAt || ago(0))}});
+  if (url === '/api/live') return down ? req.socket.destroy() : json({...live, ...(newer ? {work, routing: routes} : {}), at: liveAt || ago(0), fresh: {...live.fresh, github: live.fresh.github && (liveAt || ago(0))}});
   if (url.startsWith('/api/v2/job/')) {
     if (down) return req.socket.destroy();
     if (!newer) return json({error: 'Not found.'}, 404);
@@ -612,7 +612,7 @@ const server = http.createServer((req, res) => {
     await until(() => v2.evaluate(() => localStorage.getItem('fletchery-layout-dropped') === '1'), 'and only once');
     assert.deepEqual(await v2.evaluate(() => ['fletchery-folded', 'fletchery-sections', 'fletchery-layout'].map(k => localStorage.getItem(k))), [null, null, null]);
     await v2.selectOption('#pickProject', '');
-    assert.deepEqual(await groupsOf(v2), {'Needs attention': 11, Running: 7, Waiting: 5, Coding: 2, 'Finished today': 3});
+    assert.deepEqual(await groupsOf(v2), {'Needs attention': 13, Running: 9, Waiting: 8, Coding: 3, 'Finished today': 4});
 
     // Every kind of work in one list, each saying what it is, what it does and what it waits for.
     for (const [title, wanted] of [
@@ -623,12 +623,12 @@ const server = http.createServer((req, res) => {
       [/Photo sizes$/, /Orchard #22 · needs a re-run/],
       [/week of ferries$/, /Running: .* Simulation · Day 5 · 48m/],
       [/: Tide tables$/, /Harbor #12 · Build app · 31m · Claude/],
-      [/Boat pictures/, /Render · 36 of 96 pictures · 19m/],
+      [/Boat pictures/, /Render · running · 19m/],
       [/Island map test$/, /Compass · Studio test · running · 6m/],
       [/Count the seeds$/, /Seed count · running$/],
       [/Photo import$/, /for its turn on Build box/],
       [/Shipping build 0\.4\.7$/, /Waiting: .* Shipping build · for a game to close · 41m/],
-      [/Upload build 0\.4\.6$/, /behind Build 0\.4\.6 · 1st in line · 9m/],
+      [/Upload build 0\.4\.6$/, /for Build 0\.4\.6 to finish · 9m/],
       [/ferry-times$/, /Coding: .* Lantern · Agent · Claude · /],
       [/Dock at night$/, /Cancelled: .* cancelled /]]) assert.match(await rowText(v2, title), wanted);
     const look1 = title => v2.locator('.j', {has: v2.locator('b', {hasText: title})}).first().locator('svg').evaluate(n => n.firstChild.getAttribute('href') + ' ' + getComputedStyle(n).color);
@@ -710,6 +710,37 @@ const server = http.createServer((req, res) => {
     await jobText('film/harbor-day-4');
     await v2.waitForSelector('.log-note:has-text("only when the job has ended")');
     logStatus = 0;
+    // A GitHub job has no log while it runs: the backend's reason is shown, and asked for once.
+    await jobText(['pr', 'example/harbor#12']);
+    await v2.waitForSelector('#job .job-main:has-text("only when the job has ended")');
+    assert.equal(await v2.locator('.steps button.r').count(), 0, 'no step pretends to have a log');
+    const once = logAsks();
+    await redraw(v2);
+    assert.equal(logAsks(), once);
+    // Counts the backend may add to a stage or a row are shown when they come.
+    jobOver = {steps: demo.detail(demo.id('pr', 'example/harbor#12')).steps.map(s => (s.name === 'Import pictures' ? {...s, progress: {done: 31, total: 60, unit: 'pictures'}} : s)), partial: ['The machine sends nothing about this job, so its log age and processor use are unknown']};
+    await redraw(v2);
+    assert.match(await text(v2, '#job'), /so its log age and processor use are unknown\.[\s\S]*Import pictures[, a-z.\s]*31 of 60 pictures/);
+    jobOver = {};
+    work.jobs.find(j => j.title.startsWith('Boat pictures')).progress = {done: 36, total: 96, unit: 'pictures'};
+    await go(v2, '#work');
+    await redraw(v2);
+    assert.match(await rowText(v2, 'Boat pictures'), /Render · 36 of 96 pictures · 19m/);
+    // The backend could not make its list this time: said plainly, and everything else is still there.
+    const madeWork = work, madeRoutes = routes;
+    work = routes = null;
+    await redraw(v2);
+    assert.match(await text(v2, '#broken'), /could not put the full list together just now/);
+    assert.match(await rowText(v2, 'Tide tables'), /Harbor #12/);
+    await openJob(v2, 'Tide tables');
+    assert.match(await text(v2, '#job'), /On its way to a release/);
+    assert.doesNotMatch(await text(v2, 'body'), /is updated|\bnull\b|undefined/);
+    await v2.click('#tab-machines');
+    assert.match(await text(v2, '#machineBody'), /Desk PC/);
+    work = madeWork; routes = madeRoutes;
+    await redraw(v2);
+    await go(v2, '#work');
+    assert.equal(await v2.locator('#broken').count(), 0);
 
     // ---- links, Back and an unknown job ----
     await go(v2, '#work');
@@ -770,12 +801,12 @@ const server = http.createServer((req, res) => {
     await win.keyboard.press('Tab');
     assert.equal(await win.evaluate(() => document.activeElement.id), 'skip');
     await win.locator('.j').first().focus();
-    await win.keyboard.press('ArrowDown');
+    for (let i = 0; i < 20 && !/Harbor day film/.test(await focused()); i++) await win.keyboard.press('ArrowDown');
     await win.keyboard.press('Enter');
     await win.waitForFunction(() => document.getElementById('jobTitle').textContent.startsWith('Harbor day film'));
     assert.match(await focused(), /Harbor day film/, 'the list keeps the focus');
     await win.keyboard.press('End');
-    assert.match(await focused(), /Dock at night/);
+    assert.equal(await focused(), await win.locator('.j').last().textContent());
     await win.waitForSelector('.steps button.r');
     await win.locator('.steps button.r').first().focus();
     await win.keyboard.press('Enter');

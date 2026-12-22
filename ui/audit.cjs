@@ -23,7 +23,10 @@ module.exports = {
       if (!walk.currentNode.data.trim() || /^(SCRIPT|STYLE)$/.test(node.tagName) || !shown(node)) continue;
       note('text', 4.5, getComputedStyle(node).color, node, behind(node));
     }
-    for (const n of document.querySelectorAll('.dot, .sw, .bars i:not(.x), .hours i:not(.zero)')) if (shown(n)) note('icon', 3, getComputedStyle(n).backgroundColor, n, behind(n.parentElement));
+    for (const n of document.querySelectorAll('.dot, .sw, .bars i:not(.x), .hours i:not(.zero)')) if (shown(n)) {   // on the phone a switch is its ::before, inside a larger touch area
+      const own = getComputedStyle(n).backgroundColor;
+      note('icon', 3, parse(own)[3] ? own : getComputedStyle(n, '::before').backgroundColor, n, behind(n.parentElement));
+    }
     for (const n of document.querySelectorAll('svg.i')) if (shown(n)) note('icon', 3, getComputedStyle(n).color, n, behind(n));
     for (const n of document.querySelectorAll('input:not([type="checkbox"]), select, button:not(.sw, .r, .icon-btn, .seg button, .primary), .button:not(.primary), .seg')) if (shown(n)) note('icon', 3, getComputedStyle(n).borderTopColor, n, behind(n.parentElement));
     return out;
@@ -42,7 +45,7 @@ module.exports = {
   },
   overflow() {
     const wide = document.documentElement.clientWidth;
-    const out = document.documentElement.scrollWidth > wide ? ['the page is ' + document.documentElement.scrollWidth + ' wide'] : [];
+    const out = document.documentElement.scrollWidth > wide ? ['the page is ' + document.documentElement.scrollWidth + ' wide, because of ' + [...document.querySelectorAll('body *')].filter(n => n.getBoundingClientRect().right > wide + 1 && n.checkVisibility()).slice(0, 3).map(n => n.tagName + '#' + n.id + '.' + (n.className.baseVal ?? n.className)).join(', ')] : [];
     for (const n of document.querySelectorAll('header *, main *')) {
       const r = n.getBoundingClientRect();
       if (r.width && r.right > wide + 1 && n.checkVisibility() && !n.closest('.tabs, .sc, pre')) out.push(n.tagName + '.' + n.className + ' "' + n.textContent.trim().slice(0, 24) + '" to ' + Math.round(r.right));
