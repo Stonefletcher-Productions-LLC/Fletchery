@@ -11,13 +11,11 @@ Every control asks first when it stops work, and every action is logged with the
 ("from the phone (you@example.com)"). Folder paths on the PC are removed from what it shows. To let the
 phone look but change nothing, set `"controls": false` in `workers.portal`.
 
-<p><img src="images/fletchery/portal-live.png" width="260" alt="The phone portal (demo data)">
-  <img src="images/fletchery/portal-live-dark.png" width="260" alt="The same in dark mode"></p>
+<p><img src="images/fletchery/phone-work.png" width="260" alt="The Work list on a phone (made-up data)">
+  <img src="images/fletchery/phone-work-dark.png" width="260" alt="The same in dark colours"></p>
 
 The bar on top says two things apart: whether this screen reaches Fletchery on the PC, and whether Fletchery can read
 GitHub. When the PC does not answer, one line on every tab says so and tells how old the data on the page is.
-
-<img src="images/fletchery/portal-base-checking.png" width="390" alt="Branch health: a failed check and a branch awaiting required checks">
 
 ## How it is kept safe
 
@@ -226,9 +224,11 @@ admin:org`); without it they still show through their jobs, and the list is aske
 
 <a id="the-live-tab"></a>
 
-**Each machine reports** with `reporter.py` (standard library, no window, read-only). It reads LaneGuard's lease and
-queue, so every run that names itself with `LS_LANE_PURPOSE` ("PR check #12", "Hand merge batch 7") shows by name,
-plus any `<lease folder>\activity\*.json` file a script keeps fresh, and posts to the machines worker API
+### Each machine reports
+
+Each machine reports with `reporter.py` (standard library, no window, read-only). It reads the
+[Fletchery queue](QUEUE.md), so every run shows with the purpose it gave ("PR check #12", "Hand merge batch 7"),
+plus any `<queue folder>\activity\*.json` file a script keeps fresh, and posts to the machines worker API
 (`/v1/report`) with the machine's existing node key. Needs `workers.machines.listen` on the PC. Install once per
 machine, no admin:
 
@@ -262,7 +262,7 @@ with its observation time, and the estimate expires.
 If the runner is installed outside the usual folders beside the machine's reservation directory, set
 `runnerRoots` in the reporter configuration to a list of local runner installation paths containing `_diag/pages`.
 
-**Disk space.** When a disk guard writes `<lease folder>\disk.json` (for example every 10
+**Disk space.** When a disk guard writes `<queue folder>\disk.json` (for example every 10
 minutes: `drive`, `freeGB`, `totalGB`, `state` ok/low/full, `warnGB`, `runnerStopped`, `holders`), the reporter (version
 2) sends it too. The Machines tab then shows that drive's free/total space, a warning under `warnGB` (50 GB by default),
 and its biggest folders (by folder name, never the full path). Under `warnGB` it is listed in **Needs attention** as

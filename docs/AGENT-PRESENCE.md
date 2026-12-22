@@ -1,8 +1,8 @@
 # Agent presence: which coding agents are working right now
 
-The Live tab's **Agents** card lists the Claude and Codex agents that are working **now**: what each one is on (issue
+The Work list names the Claude and Codex agents that are working **now**: what each one is on (issue
 or PR), its current step and when it last checked in. An agent that says it is done, or stops checking in, leaves the
-card. This note is the design; the code is `fletchery/presence.py`, `fletchery/agent_status.py`, the `/v1/agent` route
+list. This note is the design; the code is `fletchery/presence.py`, `fletchery/agent_status.py`, the `/v1/agent` route
 in `fletchery/machines.py` and `DevWatch._agents()` in `fletchery/devwatch.py`.
 
 ## Why not something simpler

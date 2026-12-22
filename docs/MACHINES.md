@@ -3,7 +3,7 @@
 Fletchery on the PC is the one queue and history for every build. Each build machine (a test node such as NODE-01,
 or this PC itself) runs a small worker, `fletchery/node_worker.py`, that connects **out** to Fletchery over Tailscale,
 asks for work, runs it and reports back. The **Builds** tab lists the machines (Offline, Building, Paused or Ready),
-the builds running and coming up, and the finished ones with their downloads and logs. **Live > Building now** shows
+the builds running and coming up, and the finished ones with their downloads and logs. The **Work** list shows
 every build on every machine.
 
 ## How it is kept safe
@@ -105,8 +105,8 @@ the job still passes. `"uploadBuilds": false` in a node's config turns it off. F
 ## Keeping a machine's disk free
 
 A node has no Fletchery backend, so nothing cleaned the worktrees that sessions left on it (on 2026-11-16 one
-node's work drive reached 0 GB). Worker version 8 runs the same scratch retention as the PC (`scratch.py`, README "Session
-folders"). Copy `fletchery\scratch.py` beside `node_worker.py` and add to the worker's config:
+node's work drive reached 0 GB). Worker version 8 runs the same scratch retention as the PC (`scratch.py`,
+[SCRATCH.md](SCRATCH.md)). Copy `fletchery\scratch.py` beside `node_worker.py` and add to the worker's config:
 
     "scratchRoots": ["D:\\scratch"],
     "scratchMode": "remove",                      # off, report, trim (default) or remove
@@ -118,7 +118,7 @@ The idle worker runs a pass when it starts and every hour, never during a job an
 exists. Under `scratchMinFreeGB` free on a root's drive, build output is trimmed after 2 idle hours instead of
 `scratchTrimHours`; nothing is ever removed sooner. In `remove` mode a clean, pushed worktree is first listed
 (`<workRoot>\fletchery\scratch-plan.json`), a day later moved to a quarantine folder beside the root, and a week
-after that removed; a folder that is not a git checkout is never removed (README "Session folders"). The worker's own
+after that removed; a folder that is not a git checkout is never removed. The worker's own
 `workRoot`, `buildsDir` and mirrored asset folders, `build-slots` and the quarantine are never entered. Receipts are
 in `<workRoot>\fletchery\scratch-retention.json`, and its `attention` list names the
 idle folders that still hold uncommitted or unpushed work. `python node_worker.py scratch --config <file>` runs one
