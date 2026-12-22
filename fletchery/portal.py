@@ -29,7 +29,8 @@ Profile, under `workers`:
                "controls": true, "push": {"contact": "mailto:you@example.com"}, "live": {...}}
 
 `live` is the Live tab (devwatch.py), on unless `"live": false`. `push` is optional (push.py): notifications on the
-phone for finished builds and anything Live lists as stuck. See docs/PORTAL.md."""
+phone for finished builds and anything Live lists as stuck. See docs/PORTAL.md. `live.detail` names projects that show
+only a summary: their detail is taken out here, before any answer leaves (privacy.py)."""
 from __future__ import annotations
 
 import gzip
@@ -44,6 +45,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import api  # beside this file, like every Fletchery module
 from http_request import JsonRequestHandler, MAX_BODY, RequestError
+from privacy import Privacy
 
 HERE = Path(__file__).parent
 UI = HERE.parent / "ui" / "portal"
@@ -255,6 +257,8 @@ class Portal:
         self._live_cache: tuple[float, bytes] = (0.0, b"")
         self.live = None
         self.issues = None
+        self.work = None           # work.Work: the Work list and the job view
+        self.privacy = Privacy((conf.get("live") or {}).get("detail"), (conf.get("live") or {}).get("projects"), self.log)
         if conf.get("live") is not None:
             import devwatch
             client = devwatch.GitHub(accounts.token, self.log, cli_env=accounts.cli_env) if accounts else None
@@ -274,13 +278,27 @@ class Portal:
                         source.cli_env = lambda client=source: {**stored_env(), "GH_TOKEN": client.token()}
                         sources[login] = source
             self.issues = Catalog(sources, self.live.owners, self.live.exclude, repo)
+            import work
+            self.work = work.Work(self.live, self.status_fn, state_dir, self.log, conf["live"], job_log)
         self.push = None
         if conf.get("push") is not None and state_dir is not None:
             import push
             self.push = push.Push(Path(state_dir) / "portal-push.json", conf["push"], self.summary, self.log, repo)
 
+    def main_hidden(self, status: dict | None = None) -> bool:
+        """Does this backend's own project show only a summary? Its builds and machine jobs name no project themselves."""
+        if not self.privacy:
+            return False
+        s = status if status is not None else self.status_fn() or {}
+        return bool(self.privacy.of(s.get("project"), s.get("repo")))
+
     def summary(self) -> dict:
-        out = summary(self.status_fn())
+        status = self.status_fn()
+        out = summary(status)
+        if self.main_hidden(status or {}):      # the Work list still says that something builds, and where
+            out.update(project="", repo="", base="", builds=[], jobs=[], log=[], errors=[], merge=None, automation=None)
+            for m in out["machines"]:
+                m["job"] = None
         if self.live is not None:   # for notifications (push.py): the alerts that fired (alerts.py), and those that cleared
             fields = ("kind", "key", "group", "title", "detail", "since", "repo", "fired")
             try:
@@ -291,7 +309,7 @@ class Portal:
                                        if x.get("notify") and not x.get("snoozed_until")]
             except Exception:
                 out["live_alerts"], out["live_cleared"] = [], []
-        return out
+        return self.privacy.prune(out)
 
     def summary_bytes(self) -> bytes:
         """One read serves every screen that asks within two seconds."""
@@ -309,9 +327,44 @@ class Portal:
                 snapshot = self.live.snapshot()
                 if self.accounts:
                     snapshot["github_login"] = self.accounts.login
-                body = json.dumps(snapshot).encode("utf-8")
+                extra = {}
+                for name, make in (("work", lambda: self.work.view(snapshot)), ("routing", self.work.routes)):
+                    try:
+                        extra[name] = make()
+                    except Exception as e:      # the rest of Live does not depend on it
+                        extra[name] = None
+                        self.log(f"live: no {name}: {type(e).__name__}: {e}"[:300])
+                body = json.dumps({**self.privacy.prune(snapshot), **extra}).encode("utf-8")
                 self._live_cache = (time.monotonic(), body)
             return body
+
+    def job(self, path: str, query: str, may_act: bool, may_read: bool) -> tuple[int, dict]:
+        """`/api/v2/job/<id>` and `/api/v2/job/<id>/log`. The id and the step are only looked up among known work."""
+        import work
+        found = re.fullmatch(r"/api/v2/job/([a-z]{2,7}-[0-9a-f]{16})(/log)?", path)
+        if not found or self.work is None:
+            return 404, {"error": "No such job."}
+        self.live_bytes()          # the list the id came from, at most two seconds old
+        try:
+            if not found.group(2):
+                return 200, self.work.job(found.group(1), may_act)
+            if not may_read:
+                return 403, {"error": "Logs are not shown on a read-only screen."}
+            q = {k: v[0] for k, v in parse_qs(query).items()}
+            lines = q.get("lines", "200")
+            if not re.fullmatch(r"\d{1,5}", lines, re.A) or not int(lines):
+                return 400, {"error": "lines is a number"}
+            return 200, self.work.job_log_tail(found.group(1), q.get("step", ""), int(lines))
+        except work.Unknown as e:
+            return 404, {"error": str(e.args[0])}
+
+    def off_limits(self, path: str, data: dict) -> bool:
+        """Is this control for a project that shows only a summary? Such a project is never controlled from here."""
+        if not self.privacy or path == "/api/github/account":
+            return False
+        if path.startswith(("/api/builds/", "/api/jobs/", "/api/merge/")) and self.main_hidden():
+            return True
+        return self.privacy.mentions({k: v for k, v in data.items() if k != "_from"})
 
     # ---- who may ask ----
     def _local(self, host: str, port: int | None = None) -> bool:
@@ -472,8 +525,17 @@ class Portal:
                         page = max(1, min(100000, int((params.get("page") or ["1"])[0])))
                     except ValueError:
                         return self._json(400, {"error": "Page is a number."})
-                    return self._json(200, portal.issues.view(state, (params.get("repo") or [""])[0][:140],
-                                                             (params.get("q") or [""])[0][:160], page))
+                    repo = (params.get("repo") or [""])[0][:140]
+                    if portal.privacy.of(repo):
+                        return self._json(404, {"error": "This project shows only a summary."})
+                    return self._json(200, portal.privacy.prune(portal.issues.view(state, repo, (params.get("q") or [""])[0][:160], page)))
+                if path.startswith("/api/v2/job/"):
+                    try:
+                        return self._json(*portal.job(path, parts.query, portal.can_act(self.headers, port, path)[0],
+                                                      desktop or portal.controls))
+                    except Exception as e:
+                        portal.log(f"job view: {type(e).__name__}: {e}"[:300])
+                        return self._json(503, {"error": f"Fletchery could not answer ({type(e).__name__})."})
                 if path in ("/api/v2/state", "/api/v2/history", "/metrics"):      # the stable read API (api.py, docs/API.md)
                     if portal.live is None:
                         return self._json(404, {"error": "The Live tab is off (workers.portal.live is false)."})
@@ -484,13 +546,13 @@ class Portal:
                             return self._send(200, api.metrics(json.loads(portal.live_bytes())).encode("utf-8"),
                                               "text/plain; version=0.0.4; charset=utf-8")
                         q = {k: v[0] for k, v in parse_qs(parts.query).items()}
-                        return self._json(200, api.history(portal.live.store, q.get("table", ""), q.get("since", 0),
-                                                           q.get("repo", ""), q.get("limit", 1000)))
+                        return self._json(200, portal.privacy.prune(api.history(portal.live.store, q.get("table", ""), q.get("since", 0),
+                                                                                q.get("repo", ""), q.get("limit", 1000))))
                     except ValueError as e:
                         return self._json(400, {"error": str(e)})
                     except Exception as e:
                         return self._json(503, {"error": f"Fletchery could not answer ({type(e).__name__})."})
-                if path == "/api/jobs/log" and (desktop or portal.controls) and portal.job_log is not None:
+                if path == "/api/jobs/log" and (desktop or portal.controls) and portal.job_log is not None and not portal.main_hidden():
                     try:
                         job = int((parse_qs(parts.query).get("id") or ["0"])[0])
                     except ValueError:
@@ -554,6 +616,8 @@ class Portal:
                     if not ok:
                         return self._json(403, {"error": "Do this in the Fletchery window on the PC." if portal.controls
                                                 else "The phone is read-only (workers.portal.controls is false)."})
+                    if portal.off_limits(self.path, data):
+                        return self._json(403, {"error": "This project shows only a summary here, so it has no controls."})
                     data["_from"] = who
                     try:
                         out = portal.actions[self.path](data)
@@ -580,12 +644,16 @@ class Portal:
             threading.Thread(target=server.serve_forever, name=f"fletchery-{name}", daemon=True).start()
         if self.live is not None:
             self.live.start()
+        if self.work is not None:
+            self.work.start()
         if self.push:
             self.push.start()
 
     def stop(self) -> None:
         if self.live is not None:
             self.live.stop()
+        if self.work is not None:
+            self.work.stop()
         if self.push:
             self.push.stop()
         for server in self.servers:
