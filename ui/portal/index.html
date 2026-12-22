@@ -17,85 +17,70 @@
 <link rel="stylesheet" href="portal.css">
 </head>
 <body>
+<svg class="shapes" width="0" height="0" aria-hidden="true">
+  <symbol id="i-waiting" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="3"/></symbol>
+  <symbol id="i-running" viewBox="0 0 16 16"><path d="M3 1.500 14.500 8 3 14.500z" fill="currentColor"/></symbol>
+  <symbol id="i-done" viewBox="0 0 16 16"><path d="M8 .8 15.200 8 8 15.200.8 8z" fill="currentColor"/></symbol>
+  <symbol id="i-stuck" viewBox="0 0 16 16"><rect x="1" y="1" width="14" height="14" rx="3" fill="currentColor"/><path d="M8 4v5M8 11v1.600" stroke="var(--panel)" stroke-width="2.200"/></symbol>
+  <symbol id="i-failed" viewBox="0 0 16 16"><rect x="1" y="1" width="14" height="14" rx="3" fill="currentColor"/><path d="m5 5 6 6m0-6-6 6" stroke="var(--panel)" stroke-width="2"/></symbol>
+  <symbol id="i-starved" viewBox="0 0 16 16"><path d="M2 2h12L9.200 8 14 14H2l4.800-6z" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linejoin="round"/></symbol>
+  <symbol id="i-offline" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.500" fill="none" stroke="currentColor" stroke-width="2.200"/><path d="M3 13 13 3" stroke="currentColor" stroke-width="2.200"/></symbol>
+  <symbol id="i-coding" viewBox="0 0 16 16"><path d="M5.500 3 1.500 8l4 5M10.500 3l4 5-4 5" fill="none" stroke="currentColor" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-idle" viewBox="0 0 16 16"><path d="M4 8h8" stroke="currentColor" stroke-width="2.500" stroke-linecap="round"/></symbol>
+  <symbol id="i-mark" viewBox="0 0 16 16"><path d="M3 1.500 14.500 8 3 14.500z" fill="#34D39B"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M10.300 2h3.400l.5 2.700 1.700.7 2.300-1.600 2.400 2.400L19 8.500l.7 1.700 2.700.5v3.400l-2.700.5-.7 1.700 1.600 2.300-2.400 2.400-2.300-1.600-1.700.7-.5 2.700h-3.400l-.5-2.700-1.700-.7L5.800 21l-2.400-2.400L5 16.300l-.7-1.700-2.700-.5v-3.400l2.700-.5L5 8.500 3.400 6.200l2.400-2.400 2.300 1.600 1.700-.7zM12 8.500a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7z" fill="currentColor" fill-rule="evenodd"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M17.700 6.300A8 8 0 1 0 20 12h-2a6 6 0 1 1-1.800-4.300L13 11h7V4z" fill="currentColor"/></symbol>
+</svg>
+<a class="skip" href="#main" id="skip">Skip to the page</a>
 <header class="top">
-  <img class="mark" src="icon-192.png" alt="" width="30" height="30">
-  <h1 id="project"><span id="scopeName">All projects</span></h1>
+  <a class="brand" href="#work" aria-label="Fletchery, Work"><svg class="i" aria-hidden="true"><use href="#i-mark"/></svg><span>Fletchery</span></a>
   <div class="fresh" id="fresh">
     <span class="link-state"><span class="dot" id="dot" aria-hidden="true"></span><span id="freshText">Connecting…</span></span>
     <span class="link-state" id="ghState" hidden><span class="dot" id="ghDot" aria-hidden="true"></span><span id="ghText"></span></span>
-    <button type="button" id="accountPick" aria-haspopup="dialog" hidden><span id="accountName"></span></button>
   </div>
-  <div class="top-btns">
-    <button type="button" class="icon-btn" id="refreshTop" aria-label="Refresh now" title="Refresh now">
-      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M17.7 6.3A8 8 0 1 0 20 12h-2a6 6 0 1 1-1.8-4.3L13 11h7V4z" fill="currentColor"/></svg>
-    </button>
-    <button type="button" class="icon-btn" id="themeTop" aria-label="Theme: System. Switch to Light." title="Theme: System. Switch to Light.">
-      <svg class="t-system" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 2v14a7 7 0 0 1 0-14Z" fill="currentColor"/></svg>
-      <svg class="t-light" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="currentColor"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-      <svg class="t-dark" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1Z" fill="currentColor"/></svg>
-    </button>
-    <button type="button" class="icon-btn" id="bell" aria-label="Notifications" aria-haspopup="dialog">
-      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v3.4L4.3 16a1 1 0 0 0 .9 1.5h13.6a1 1 0 0 0 .9-1.5L18 12.4V9a6 6 0 0 0-6-6Zm-2.2 16a2.3 2.3 0 0 0 4.4 0Z" fill="currentColor"/></svg>
-    </button>
-  </div>
+  <button type="button" class="icon-btn" id="refreshTop" aria-label="Refresh now" title="Refresh now"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+  <nav class="tabs" aria-label="Pages">
+    <a href="#work" id="tab-work" aria-current="page">Work<span class="badge" id="b-work" hidden></span></a>
+    <a href="#machines" id="tab-machines">Machines</a>
+    <a href="#issues" id="tab-issues">Issues</a>
+    <a href="#builds" id="tab-builds">Builds<span class="badge" id="b-builds" hidden></span></a>
+    <a href="#activity" id="tab-activity">Activity<span class="badge" id="b-activity" hidden></span></a>
+    <a href="#settings" id="tab-settings" class="gear" aria-label="Settings" title="Settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg></a>
+  </nav>
 </header>
 
-<nav class="tabs" aria-label="Sections">
-  <button type="button" id="tab-live" data-tab="live" aria-current="page"><span class="glyph" aria-hidden="true">◉</span>Live<span class="badge" id="b-live" hidden></span></button>
-  <button type="button" id="tab-queue" data-tab="queue" hidden><span class="glyph" aria-hidden="true">☰</span>Queue<span class="badge" id="b-queue" hidden></span></button>
-  <button type="button" id="tab-issues" data-tab="issues"><span class="glyph" aria-hidden="true">⊙</span>Issues</button>
-  <button type="button" id="tab-builds" data-tab="builds" hidden><span class="glyph" aria-hidden="true">▣</span>Builds<span class="badge" id="b-builds" hidden></span></button>
-  <button type="button" id="tab-activity" data-tab="activity"><span class="glyph" aria-hidden="true">◷</span>Activity<span class="badge" id="b-activity" hidden></span></button>
-  <button type="button" id="tab-settings" data-tab="settings"><span class="glyph" aria-hidden="true">⚙︎</span>Settings</button>
-</nav>
-
-<main id="main">
-  <div class="alert" id="liveStale" hidden></div>
+<main id="main" tabindex="-1">
+  <div class="notice" id="liveStale" hidden></div>
   <div id="alerts"></div>
-  <section class="gate" id="gate" aria-label="Getting started" hidden></section>
-  <div id="baseBanner" class="base-banner" hidden></div>
 
-  <section class="view" id="view-live" aria-labelledby="tab-live">
-    <div class="stats" id="liveStats"></div>
-    <div id="prCountNote" class="pr-count-note" hidden>
-      <p id="prCountSummary"></p>
-      <details id="prCountDetails" hidden><summary id="prCountMore"></summary><ul id="prCountRepos"></ul></details>
+  <section class="view" id="view-work" aria-label="Work">
+    <section class="gate" id="gate" aria-label="Getting started" hidden></section>
+    <div class="two" id="two">
+      <div class="list" id="listPane">
+        <div class="pick" id="filters">
+          <select id="pickProject" aria-label="Project"></select>
+          <select id="pickKind" aria-label="Kind of work"></select>
+        </div>
+        <div id="groups"></div>
+        <div class="list-foot" id="listFoot"></div>
+      </div>
+      <article class="job" id="job" aria-label="Job"></article>
     </div>
-    <div class="filters" id="liveRepos" role="group" aria-label="Show one project" hidden></div>
-    <section class="card" id="liveBlockersCard" aria-labelledby="h-lblock"><h2 id="h-lblock">Needs attention <span class="count" id="n-lblock"></span></h2><ul class="rows" id="liveBlockers"></ul><p class="sub" id="liveCleared" hidden></p><p class="sub" id="liveParked" hidden></p></section>
-    <section class="card" id="liveBuildingCard" aria-labelledby="h-lbuild"><h2 id="h-lbuild">Building now <span class="count" id="n-lbuild"></span></h2><ul class="rows acts" id="liveBuilding"></ul></section>
-    <section class="card" id="livePrsCard" aria-labelledby="h-lpr"><h2 id="h-lpr">Pull requests <span class="count" id="n-lpr"></span></h2><ul class="rows" id="livePrs"></ul></section>
-    <section class="card" id="liveChangesCard" aria-labelledby="h-lchg"><h2 id="h-lchg">Pull request progress <span class="count" id="n-lchg"></span></h2><p class="sub lead" id="liveChangesLead">Every change takes these steps, left to right. Times come from how long each step took before.</p><ul class="rows" id="liveChanges"></ul></section>
-    <section class="card" id="liveProblemsCard" data-col="2" aria-labelledby="h-lprob"><h2 id="h-lprob">Why checks failed <span class="count" id="n-lprob"></span></h2><p class="sub lead" id="liveCauses"></p><ul class="rows" id="liveProblems"></ul></section>
-    <section class="card" id="liveRunsCard" data-col="2" aria-labelledby="h-lact"><h2 id="h-lact">Actions</h2><ul class="rows" id="liveRuns"></ul></section>
-    <section class="card" id="liveMachinesCard" data-col="2" aria-labelledby="h-lmach"><h2 id="h-lmach">Machines</h2><ul class="rows" id="liveMachines"></ul></section>
-    <section class="card" id="liveRunnersCard" data-col="2" aria-labelledby="h-lrun"><h2 id="h-lrun">Runners <span class="count" id="n-lrun"></span></h2><p class="sub" id="liveRunnerNote" hidden></p><ul class="rows" id="liveRunners"></ul></section>
-    <section class="card" id="liveAgentsCard" data-col="2" aria-labelledby="h-lagents"><h2 id="h-lagents">Agents <span class="count" id="n-lagents"></span></h2><ul class="rows acts" id="liveAgents"></ul><p class="sub" id="liveAgentsQuiet" hidden></p></section>
-    <section class="card" id="liveFlowCard" data-col="2" aria-labelledby="h-lflow"><h2 id="h-lflow">Flow</h2><div class="flow" id="liveFlow"></div></section>
-    <div class="add-more" id="addMore" role="group" aria-label="Add more to Fletchery" hidden></div>
-    <p class="fine" id="liveFoot"></p>
   </section>
 
-  <section class="view" id="view-queue" aria-labelledby="tab-queue" hidden>
-    <section class="card" id="queueHoldsCard" aria-labelledby="h-qhold"><h2 id="h-qhold">Fletchery queue <span class="count" id="n-qhold"></span></h2>
-      <p class="sub lead">Heavy jobs take turns on each PC, one at a time, whichever project they come from.</p>
-      <div id="queueHolds"></div></section>
-    <section class="card" id="queuePoolsCard" aria-labelledby="h-qpool"><h2 id="h-qpool">Waiting for a machine <span class="count" id="n-qpool"></span></h2>
-      <p class="sub lead">GitHub Actions jobs, grouped by the kind of machine they need. Start and finish times are estimates from how long the same job took before.</p>
-      <div id="queuePools"></div></section>
-    <section class="card" id="queueCancelledCard" aria-labelledby="h-qcan"><h2 id="h-qcan">Cancelled today <span class="count" id="n-qcan"></span></h2><ul class="rows wide" id="queueCancelled"></ul></section>
+  <section class="view page" id="view-machines" aria-labelledby="h-machines" hidden>
+    <h1 id="h-machines">Machines</h1>
+    <div id="machineBody"></div>
   </section>
 
-  <section class="view" id="view-issues" aria-labelledby="tab-issues" hidden>
-    <section class="card" aria-labelledby="issues-heading">
-      <h2 id="issues-heading">GitHub issues</h2>
-      <form id="issueFilters" class="form issue-filters" role="search">
-        <label>Search issues <input id="issueQuery" type="search" maxlength="160" placeholder="Title, number, label, or assignee"></label>
-        <label>Repository <select id="issueRepo"><option value="">All repositories</option></select></label>
-        <label>Status <select id="issueState"><option value="open">Open</option><option value="closed">Closed</option><option value="all">All</option></select></label>
-      </form>
-      <p class="sub" id="issueStatus" role="status" aria-live="polite">Loading issues…</p>
-    </section>
+  <section class="view page" id="view-issues" aria-labelledby="h-issues" hidden>
+    <h1 id="h-issues">Issues</h1>
+    <form id="issueFilters" class="form issue-filters" role="search">
+      <label>Search issues <input id="issueQuery" type="search" maxlength="160" placeholder="Title, number, label, or assignee"></label>
+      <label>Repository <select id="issueRepo"><option value="">All repositories</option></select></label>
+      <label>Status <select id="issueState"><option value="open">Open</option><option value="closed">Closed</option><option value="all">All</option></select></label>
+    </form>
+    <p class="sub" id="issueStatus" role="status" aria-live="polite">Loading issues…</p>
     <div id="issueGroups"></div>
     <div class="toolbar" id="issuePagination" hidden>
       <button type="button" class="small" id="issuePrev">Previous</button>
@@ -104,48 +89,76 @@
     </div>
   </section>
 
-  <section class="view" id="view-builds" aria-labelledby="tab-builds" hidden>
-    <section class="card" id="buildsOpenCard" aria-labelledby="h-bnow"><h2 id="h-bnow">Running and coming up <span class="count" id="n-bnow"></span></h2><ul class="rows" id="buildsOpen"></ul></section>
-    <section class="card ctrl" id="newBuildCard" aria-labelledby="h-newbuild" hidden>
+  <section class="view page" id="view-builds" aria-labelledby="h-builds" hidden>
+    <h1 id="h-builds">Builds</h1>
+    <p class="sub">Each build opens the same job view as everything else, with its steps and log.</p>
+    <section class="ctrl" id="newBuildCard" aria-labelledby="h-newbuild" hidden>
       <h2 id="h-newbuild">Start a build</h2>
-      <form id="newBuild" class="form">
+      <form id="newBuild" class="form box pad">
         <div class="form-row">
           <label>Version <input name="version" id="bVersion" required pattern="\d+\.\d+\.\d+" placeholder="0.4.5" autocomplete="off" inputmode="decimal"></label>
           <label>Branch or commit <input name="ref" id="bRef" autocomplete="off" spellcheck="false"></label>
+          <button type="submit" class="primary">Start build</button>
         </div>
         <details class="more"><summary>Later, daily or with Full tests</summary>
           <label>When (empty = now) <input name="at" id="bAt" type="datetime-local"></label>
           <label class="check"><input type="checkbox" name="daily" id="bDaily"> Every day</label>
           <label class="check"><input type="checkbox" name="tests" id="bTests"> Run the Full tests first</label>
         </details>
-        <div class="actions"><button type="submit" class="primary">Start build</button><span class="msg" id="bMsg" role="status" aria-live="polite"></span></div>
+        <span class="msg" id="bMsg" role="status" aria-live="polite"></span>
       </form>
     </section>
-    <section class="card" id="buildsDoneCard" aria-labelledby="h-bdone"><h2 id="h-bdone">Finished builds <span class="count" id="n-bdone"></span></h2><ul class="rows" id="buildsDone"></ul></section>
-    <section class="card" id="buildMachinesCard" data-col="2" aria-labelledby="h-bmach"><h2 id="h-bmach">Build machines</h2>
-      <div class="alert" id="heldNote" role="status" hidden><strong>All machines paused</strong>Running builds finish; nothing new starts until you resume.</div>
-      <ul class="rows" id="buildMachines"></ul>
-      <div class="toolbar ctrl" hidden><button type="button" class="small" id="holdAll">Pause all machines</button></div></section>
-    <section class="card" id="otherJobsCard" data-col="2" aria-labelledby="h-jobs" hidden><h2 id="h-jobs">Other machine jobs</h2><ul class="rows" id="jobs"></ul></section>
+    <h2>Running and coming up</h2><ul class="box rows" id="buildsOpen"></ul>
+    <h2>Finished</h2><ul class="box rows" id="buildsDone"></ul>
+    <section id="otherJobsCard" hidden><h2>Other machine jobs</h2><ul class="box rows" id="jobs"></ul></section>
   </section>
 
-  <section class="view" id="view-activity" aria-labelledby="tab-activity" hidden>
-    <section class="card" id="healthCard" aria-labelledby="h-health"><h2 id="h-health">Fletchery</h2><ul class="rows wide" id="health"></ul>
-      <div class="toolbar">
-        <button type="button" class="small" id="reload">Reload the page</button>
-        <button type="button" class="small ctrl" id="checkNow" hidden>Check GitHub now</button>
-        <button type="button" class="small ctrl" id="restart" hidden>Restart Fletchery</button>
-        <span class="msg" id="rMsg" role="status" aria-live="polite"></span>
+  <section class="view page" id="view-activity" aria-labelledby="h-activity" hidden>
+    <h1 id="h-activity">Activity</h1>
+    <div id="flow"></div>
+    <div class="cols">
+      <div>
+        <h2>What happened</h2><ol class="box log" id="log"></ol>
       </div>
-    </section>
-    <section class="card" id="logCard" aria-labelledby="h-log"><h2 id="h-log">Activity</h2><ol class="log" id="log"></ol></section>
+      <div>
+        <h2>Cancelled today</h2><ul class="box rows" id="cancelled"></ul>
+        <section id="clearedCard" hidden><h2>Alerts that cleared</h2><ul class="box rows" id="cleared"></ul></section>
+        <h2>Health</h2><ul class="box rows" id="health"></ul>
+      </div>
+    </div>
   </section>
 
-  <section class="view" id="view-settings" aria-labelledby="tab-settings" hidden>
-    <section class="card" id="mergeCard" aria-labelledby="h-merge" hidden><h2 id="h-merge">Merge helper <span class="count" id="n-merge"></span></h2>
+  <section class="view page" id="view-settings" aria-labelledby="h-settings" hidden>
+    <h1 id="h-settings">Settings</h1>
+    <div class="cols">
+      <div>
+        <h2>GitHub account</h2>
+        <div class="box pad line"><span id="accountName">Not signed in</span> <button type="button" class="small ctrl" id="accountPick" aria-haspopup="dialog" hidden>Switch account</button></div>
+        <h2 id="h-theme">Colours</h2>
+        <div class="seg" role="group" aria-labelledby="h-theme" id="themePick"><button type="button" data-pick="system">Same as the system</button><button type="button" data-pick="light">Light</button><button type="button" data-pick="dark">Dark</button></div>
+        <h2>Notifications</h2>
+        <div class="box pad" id="notify">
+          <p id="notifyText">Checking…</p>
+          <ol id="installSteps" hidden>
+            <li>Tap the Share button in Safari.</li>
+            <li>Choose <strong>Add to Home Screen</strong>.</li>
+            <li>Open Fletchery from the Home Screen, then come back here.</li>
+          </ol>
+          <p class="msg" id="notifyMsg" role="status" aria-live="polite"></p>
+          <div class="toolbar"><button type="button" class="small primary" id="notifyOn" hidden>Turn on notifications</button><button type="button" class="small" id="notifyTest" hidden>Send a test</button><button type="button" class="small" id="notifyOff" hidden>Turn off on this device</button></div>
+          <p class="fine" id="notifyFine"></p>
+        </div>
+        <h2>Fletchery</h2>
+        <div class="box pad">
+          <p class="sub" id="aboutText"></p>
+          <div class="toolbar"><button type="button" class="small" id="reload">Reload the page</button><button type="button" class="small ctrl" id="checkNow" hidden>Check GitHub now</button><button type="button" class="small ctrl" id="restart" hidden>Restart Fletchery</button><span class="msg" id="rMsg" role="status" aria-live="polite"></span></div>
+        </div>
+      </div>
+      <div>
+    <section id="mergeCard" aria-labelledby="h-merge" hidden><h2 id="h-merge">Merge helper <span class="count" id="n-merge"></span></h2>
       <p class="sub lead">An AI agent on the PC that fixes merge conflicts and failed checks by pushing commits to your pull requests. It turns on auto-merge for every pull request that is not a draft, and never skips a required check.</p>
-      <ul class="rows" id="mergeStatus"></ul>
-      <form id="mergeForm" class="form ctrl" hidden>
+      <ul class="box rows" id="mergeStatus"></ul>
+      <form id="mergeForm" class="form box pad ctrl" hidden>
         <label class="check"><input type="checkbox" role="switch" id="mOn"> Merge helper on</label>
         <label class="check"><input type="checkbox" id="mFix"> Also fix failed checks</label>
         <div class="form-row">
@@ -159,25 +172,17 @@
           <div class="actions"><button type="button" class="small primary" id="mKeySave">Save key</button><button type="button" class="small" id="mKeyDel">Remove key</button></div>
         </details>
       </form>
-      <ul class="rows" id="mergeRuns"></ul>
+      <h3>What it did</h3><ul class="box rows" id="mergeRuns"></ul>
     </section>
-    <section class="card" id="layoutCard" data-col="2" aria-labelledby="h-layout"><h2 id="h-layout">Page layout</h2>
-      <p class="sub">Drag any card by its <span aria-hidden="true">⠿</span> grip to move it, up or down or into another column, or focus the grip and use the arrow keys.<span id="layoutWhere" hidden> Your layout is saved on the PC, so a new install keeps it.</span></p>
-      <div class="toolbar"><span class="sub" id="layoutColsLabel">Columns on a wide window:</span>
-        <span class="layout-cols" role="group" aria-labelledby="layoutColsLabel"><button type="button" class="small" data-cols="1" aria-pressed="false">1</button><button type="button" class="small" data-cols="2" aria-pressed="true">2</button><button type="button" class="small" data-cols="3" aria-pressed="false">3</button></span>
-        <button type="button" class="small" id="layoutReset">Reset the layout</button>
-        <span class="msg" id="layoutMsg" role="status" aria-live="polite"></span>
+    <section id="autoCard" aria-labelledby="h-auto" hidden><h2 id="h-auto">Automatic repairs</h2>
+      <p class="sub">Small things Fletchery can do on its own so that work keeps moving.</p>
+      <ul class="box rows" id="automation"></ul></section>
       </div>
-      <fieldset class="sections"><legend>Extra sections on this screen</legend><div id="sectionList"></div></fieldset>
-    </section>
-    <section class="card" id="autoCard" data-col="2" aria-labelledby="h-auto" hidden><h2 id="h-auto">Automatic repairs</h2>
-      <p class="sub lead">Small things Fletchery can do on its own so that work keeps moving.</p>
-      <ul class="rows" id="automation"></ul></section>
+    </div>
   </section>
 </main>
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-
 
 <dialog id="accountDialog" aria-labelledby="accountTitle">
   <h2 id="accountTitle">Switch GitHub account</h2>
@@ -193,26 +198,8 @@
   <p class="sub">It pushes commits and turns on auto-merge there. You can turn it off here at any time.</p>
   <div class="actions row"><button type="button" id="mergeAskNo">Cancel</button><button type="button" class="primary" id="mergeAskYes">Turn on</button></div>
 </dialog>
-<dialog id="notify" aria-labelledby="h-notify">
-  <h2 id="h-notify">Notifications</h2>
-  <p id="notifyText">Checking…</p>
-  <ol id="installSteps" hidden>
-    <li>Tap the Share button in Safari.</li>
-    <li>Choose <strong>Add to Home Screen</strong>.</li>
-    <li>Open Fletchery from the Home Screen, then come back here.</li>
-  </ol>
-  <p class="msg" id="notifyMsg" role="status" aria-live="polite"></p>
-  <div class="actions">
-    <button type="button" class="primary" id="notifyOn" hidden>Turn on notifications</button>
-    <button type="button" id="notifyTest" hidden>Send a test</button>
-    <button type="button" id="notifyOff" hidden>Turn off on this device</button>
-    <button type="button" id="notifyClose">Close</button>
-  </div>
-  <p class="fine" id="notifyFine"></p>
-</dialog>
-
 <script src="kit.js"></script>
-<script src="portal.js"></script>
 <script src="live.js"></script>
+<script src="portal.js"></script>
 </body>
 </html>
