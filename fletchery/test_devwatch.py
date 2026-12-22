@@ -1351,7 +1351,7 @@ class GhFallback(unittest.TestCase):
         self.assertEqual(gh.get("user/repos"), [{"a": 1}])
         self.assertEqual((asked, gh.calls, gh.free, gh.remaining), (["", '"e1"'], 1, 1, 4990))
 
-    def test_tries_direct_https_again_after_an_hour(self):
+    def test_tries_direct_https_again_after_five_minutes(self):
         gh = devwatch.GitHub(lambda: "t")
         direct = []
         def flaky(url, etag):
@@ -1363,9 +1363,9 @@ class GhFallback(unittest.TestCase):
             return devwatch.parse_gh_output(b'HTTP/2.0 200 OK\r\n\r\n{"via": "gh"}')
         gh._urllib, gh._gh = flaky, via_gh
         self.assertEqual(gh.get("a"), {"via": "gh"})          # the first direct call fails: gh from now on
-        self.assertEqual(gh.get("b"), {"via": "gh"})          # within the hour: no direct try
+        self.assertEqual(gh.get("b"), {"via": "gh"})          # within five minutes: no direct try
         self.assertEqual(len(direct), 1)
-        gh.via_since -= devwatch.HTTPS_RETRY                    # an hour later
+        gh.via_since -= 300                                     # five minutes later
         self.assertEqual(gh.get("c"), {"via": "https"})
         self.assertEqual((gh.via, len(direct)), ("https", 2))
 
@@ -1412,11 +1412,15 @@ class GhFallback(unittest.TestCase):
     def test_timeouts_are_told_apart_from_blocked_sockets(self):
         import http.client
         import socket
+        import ssl
         import urllib.error
         self.assertTrue(devwatch._timed_out(TimeoutError("timed out")))
         self.assertTrue(devwatch._timed_out(socket.timeout("timed out")))
         self.assertTrue(devwatch._timed_out(urllib.error.URLError(TimeoutError("timed out"))))
         self.assertTrue(devwatch._timed_out(http.client.IncompleteRead(b"")))
+        eof = ssl.SSLEOFError(8, "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol")
+        self.assertTrue(devwatch._timed_out(eof))                              # a dropped TLS connection, not a refused one
+        self.assertTrue(devwatch._timed_out(urllib.error.URLError(eof)))
         self.assertFalse(devwatch._timed_out(urllib.error.URLError(PermissionError(10013, "forbidden"))))
         self.assertFalse(devwatch._timed_out(urllib.error.URLError("[SSL: CERTIFICATE_VERIFY_FAILED] unable to get issuer")))
 

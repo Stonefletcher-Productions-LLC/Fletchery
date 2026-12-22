@@ -52,6 +52,8 @@ class FakeGitHub:
             return {"workflow_runs": [r for r in self.runs if r["head_sha"] == sha]}
         if rest.startswith("pulls?"):
             return list(self.pulls)
+        if rest.startswith("pulls/") and rest[6:].isdigit():
+            return next(p for p in self.pulls if p["number"] == int(rest[6:]))
         if rest.startswith("actions/runs/"):
             return {"jobs": self.jobs_of.get(int(rest.split("/")[2]), jobs())}
         raise RuntimeError("404 " + path)
@@ -112,6 +114,12 @@ class RequeueTest(unittest.TestCase):
         self.assertEqual(r.round(), [{"repo": REPO, "pr": 10, "run": 1}])
         self.assertEqual(gh.posts, [1])
         self.assertIn("#10", self.lines[0])
+
+    def test_a_pull_request_with_a_conflict_is_left_alone(self):
+        gh = FakeGitHub([run(1, "a"), run(2, "b"), run(3, "c")],
+                        [{**pull(10, "a"), "mergeable": False}, {**pull(11, "b"), "mergeable_state": "dirty"}, {**pull(12, "c"), "mergeable": True}])
+        self.make(gh).tick()
+        self.assertEqual(gh.posts, [3])
 
     def test_waits_for_a_tip_fix_that_is_moving_builds(self):
         gh = FakeGitHub([run(1, "a")], [pull(10, "a")], moving=True)

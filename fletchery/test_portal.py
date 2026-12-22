@@ -3,6 +3,7 @@ the controls (the desktop window always; the phone's listed accounts unless cont
 import json
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -169,6 +170,18 @@ class Served(unittest.TestCase):
         self.assertEqual((code, json.loads(body)["rows"]), (200, []))
         self.assertEqual(self.ask("/api/v2/history?table=secrets", self.remote())[0], 400)
         self.assertEqual(self.ask("/metrics", self.remote(**{"Tailscale-User-Login": "someone@else.example"}))[0], 403)
+
+    def test_a_slow_summary_does_not_hold_up_the_live_page(self):
+        asked, go_on, wait = threading.Event(), threading.Event(), self.p.summary
+        self.addCleanup(go_on.set)
+        self.p.summary = lambda: (asked.set(), go_on.wait(20), wait())[2]
+        slow = threading.Thread(target=self.p.summary_bytes)
+        slow.start()
+        self.assertTrue(asked.wait(10))
+        self.assertEqual(self.ask("/api/live", self.remote())[0], 200)      # answered while the summary still waits
+        self.assertTrue(slow.is_alive())
+        go_on.set()
+        slow.join(10)
 
     def test_this_pc_reads_everything(self):
         for path in portal.STATIC:

@@ -278,4 +278,4 @@ Fletchery itself runs show under **Running** without a reporter.
 
 `fletchery/portal.py` (the server, `can_act()` which decides who may press a button, and `summary()`, which builds what
 the phone sees field by field), `fletchery/push.py` (Web Push: RFC 8291 encryption, RFC 8292 VAPID), `ui/portal/` (the
-page, no inline code, strict CSP). Checks: `python fletchery/test_portal.py` and `node ui/test-portal.cjs`.
+page, no inline code, strict CSP). Checks: `python fletchery/test_portal.py` and `npm test --prefix ui`.
