@@ -174,10 +174,11 @@
     $('pickProject').hidden = model.projects.length < 2;
     $('filters').hidden = $('pickKind').hidden && $('pickProject').hidden;
     const groups = Object.keys(GROUP).map(g => [g, rows.filter(r => r.group === g)]).filter(([, l]) => l.length);
-    patch($('groups'), groups.length ? groups.map(([g, l]) => el('section', {key: g, 'aria-labelledby': 'g-' + g},
+    const broken = model.broken ? el('p', {class: 'sub', key: 'broken', id: 'broken', text: 'Fletchery could not put the full list together just now. This is what GitHub and the machines report; jobs that run elsewhere, and whether a check is stuck, may be missing.'}) : null;
+    patch($('groups'), [broken, ...(groups.length ? groups.map(([g, l]) => el('section', {key: g, 'aria-labelledby': 'g-' + g},
       el('h2', {class: 'g', id: 'g-' + g}, GROUP[g] + ' ', el('span', {class: 'count', text: String(l.length)})),
       el('ul', null, capped('g-' + g, l.map(r => rowOf(r, current)), CAP, draw)))) :
-      [el('p', {class: 'empty', text: project || kind ? 'Nothing here with these filters.' : none('Nothing is running, waiting or failing. New work appears here by itself.')})]);
+      [el('p', {class: 'empty', text: project || kind ? 'Nothing here with these filters.' : none('Nothing is running, waiting or failing. New work appears here by itself.')})])]);
     const d = live.data || {}, idle = (d.counts || {}).agents_idle || 0, parked = list(d.parked).filter(x => inProject(x.repo)), pr = prCount(d);
     const signedIn = live.data && !['out', 'reading'].includes(github);
     patch($('listFoot'), [
@@ -232,7 +233,7 @@
     if (ask === jobAsk) jobTimer = setTimeout(loadJob, OPEN_MS);
   }
   async function loadLogs(id) {
-    const due = shownLogs.filter(x => x.job === id && (x.running || !logs.get(x.key)?.lines));
+    const due = shownLogs.filter(x => x.job === id && (x.once ? !logs.get(x.key)?.why : x.running || !logs.get(x.key)?.lines));
     await Promise.all(due.map(async x => {
       const log = logs.get(x.key) || {follow: true};
       logs.set(x.key, log);
@@ -241,7 +242,8 @@
         const body = x.text && r.ok ? {lines: (await r.text()).replace(/\n$/, '').split('\n')} : await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(body.error || (r.status === 404 ? 'No log is available for this step.' : 'Fletchery answered ' + r.status + '.'));
         const lines = list(body.lines).map(String);
-        if (!lines.length && body.whyNot) throw new Error(body.whyNot);
+        log.why = lines.length ? '' : body.whyNot || '';
+        if (log.why) throw new Error(log.why);
         Object.assign(log, {error: '', at: body.at || null, truncated: !!body.truncated || lines.length > LINES, source: body.source || ''});
         // Someone reading further up, or selecting text, keeps what they are reading; new lines wait behind a button.
         if (log.lines && (!log.follow || selecting(x.key))) log.next = lines.slice(-LINES);
@@ -285,7 +287,7 @@
       const took = s.state === 'skipped' ? 'skipped' : s.seconds != null ? short(s.seconds) : alive && s.started ? ticking(s.started, 'short') : ended ? clock(s.doneAt) : s.state === 'done' || alive ? '–' : '';
       if (open) shownLogs.push({job: id, key, running: alive || s.state === 'waiting', url: '/api/v2/job/' + encodeURIComponent(id) + '/log?step=' + encodeURIComponent(s.id) + '&lines=' + LINES});
       const cells = [shape(s.state),
-        el('span', {class: 'name'}, el('span', {text: s.name || 'Unnamed step'}), el('span', {class: 'sr-only', text: ', ' + (STEP[s.state] || 'state unknown') + '. '}), s.note ? el('small', {text: s.note}) : null),
+        el('span', {class: 'name'}, el('span', {text: s.name || 'Unnamed step'}), el('span', {class: 'sr-only', text: ', ' + (STEP[s.state] || 'state unknown') + '. '}), s.note || s.progress ? el('small', {text: s.note || work.progressText(s.progress)}) : null),
         el('span', {class: 't' + (over ? ' over' : ''), title: ended ? 'When it finished' : over ? 'Longer than usual' : null}, el('span', {class: 'sr-only', text: ended ? 'Finished ' : took ? 'Took ' : ''}), took),
         el('span', {class: 'u'}, s.usualSeconds != null ? [el('span', {class: 'sr-only', text: '. Usually '}), short(s.usualSeconds)] : '')];
       out.push(el('li', {key: s.id, class: 's ' + s.state + (depth ? ' in' : '') + (now && !kids.get(s.id) ? ' now' : ''), 'aria-current': now && !kids.get(s.id) ? 'step' : null},
@@ -399,7 +401,7 @@
       el('dl', {class: 'facts'}, d.facts.flatMap(([label, v1, mono]) => [el('dt', {key: 'k' + label, text: label}), el('dd', {key: 'v' + label, class: mono || null}, value(v1))]))) : null;
     if (d.private) return [el('div', {class: 'job-top', key: 'top'}, ...head, el('p', {class: 'private', text: 'Details are kept private for this project.'})), el('div', {class: 'job-side', key: 'side'}, facts)];
 
-    const notes = [got.error && got.error !== 'gone' && !live.failed ? got.error : '', d.stale > 60 ? 'Last confirmed ' + words(d.stale) + ' ago.' : '', d.partial.length ? 'Could not be read: ' + d.partial.join(', ') + '.' : ''].filter(Boolean);
+    const notes = [got.error && got.error !== 'gone' && !live.failed ? got.error : '', d.stale > 60 ? 'Last confirmed ' + words(d.stale) + ' ago.' : '', ...d.partial.map(x => String(x).replace(/[.]?$/, '.'))].filter(Boolean);
     const buttons = d.actions.map(a => actionButton(a, id)).filter(Boolean), steps = stepRows(d, id);
     const alerts = list(it.alerts).map(b => alertBlock(b, v.head + ' ' + v.why)).filter(Boolean);
     // A build's log is one text for the whole job.
@@ -407,6 +409,10 @@
     if (wholeOpen) shownLogs.push({job: id, key: whole, text: true, running: it.job.state === 'running', url: '/api/jobs/log?id=' + it.job.id});
     if (whole) buttons.unshift(el('button', {type: 'button', key: 'log', class: 'primary', 'aria-expanded': String(wholeOpen), text: wholeOpen ? 'Hide the log' : 'Open log',
       on: {click: () => { opened.set(whole, !wholeOpen); draw(); loadLogs(id); }}}));
+    // No step has a log: the backend knows why (GitHub gives one only when the job has ended). Asked once, not on every refresh.
+    const mute = !whole && d.answered && can && d.steps.some(s => s.state !== 'todo') && !d.steps.some(s => s.hasLog) ? id + '|why' : '';
+    if (mute) shownLogs.push({job: id, key: mute, once: true, url: '/api/v2/job/' + encodeURIComponent(id) + '/log?lines=1'});
+    const noLog = mute && logs.get(mute)?.why;
     const files = list(it.build?.links).filter(l => /^https:\/\//.test(l.url));
     if (files.length) for (const b of buttons.filter(b => b.textContent === 'Open')) buttons.splice(buttons.indexOf(b), 1);   // the download link says it better
     const runs = ['pr', 'run', 'build', 'local'].includes(r.kind) && r.state !== 'coding';
@@ -422,11 +428,11 @@
           el('ul', {class: 'box rows fails'}, d.failures.map((f, i) => el('li', {key: f.name + i}, el('b', {class: 'mono', text: f.name}), f.message ? el('pre', {text: f.message}) : null)))) : null,
         steps.length ? el('section', {key: 'steps'}, el('h2', {text: 'Steps'}), el('div', {class: 'box'},
           el('div', {class: 'th', key: 'th', 'aria-hidden': 'true'}, el('span'), el('span', {text: d.steps.some(s => s.hasLog) ? 'Select a step for its log' : 'Step'}), el('span', {text: 'Took'}), el('span', {text: 'Usual'})),
-          el('ol', {class: 'steps', key: 'steps'}, steps))) :
+          el('ol', {class: 'steps', key: 'steps'}, steps)), noLog ? el('p', {class: 'sub', key: 'nolog', text: noLog}) : null) :
           runs ? el('p', {class: 'sub', key: 'nosteps', text: r.state === 'waiting' ? 'It has not started, so there are no steps yet.' : 'This job does not report its steps.'}) : null,
         d.runs.length ? runsBlock(d) : null),
       el('div', {class: 'job-side', key: 'side'}, facts, it.change ? stagesBlock(it.change) : null, ...relatedBlocks(it),
-        !model.newer && ['pr', 'run'].includes(r.kind) ? el('p', {class: 'fine', key: 'older', text: 'Step logs and earlier runs show once Fletchery on the PC is updated.'}) : null)];
+        !model.newer && !model.broken && ['pr', 'run'].includes(r.kind) ? el('p', {class: 'fine', key: 'older', text: 'Step logs and earlier runs show once Fletchery on the PC is updated.'}) : null)];
   }
   let drawnJob = '';
   function drawJob(id) {

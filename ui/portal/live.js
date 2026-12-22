@@ -5,7 +5,7 @@
 // is used as it is. An older one does not, so the same rows are built here from the live data it does send. Either way a
 // fact nobody reported stays unknown: null, never a guess.
 //
-//   fletcheryWork.build(live, summary) -> {rows, find(id), projects, newer}
+//   fletcheryWork.build(live, summary) -> {rows, find(id), projects, newer, broken}
 //   fletcheryWork.detail(row, answer)  -> the job view's data; `answer` is GET /api/v2/job/<id>, or null
 (function (root) {
   'use strict';
@@ -261,7 +261,7 @@
   // ---- rows the backend made: its facts win, and what only the live data has (alerts, steps to a release) is added ----
   const ENUM = ['pr', 'run', 'build', 'local', 'machine', 'agent'];
   // What a job waits for, as part of a sentence: "for a game to close". A sender may also give a whole sentence.
-  const waitText = w => { const text = String((w && w.reason) || '').trim(); return !text || /^[A-Z]|[.]$|^(for|waiting|behind|held|until)\b/.test(text) ? text : 'for ' + text; };
+  const waitText = w => { const text = String((w && w.reason) || '').trim(); return !text || (/^[A-Z]/.test(text) && !/ to [a-z]/.test(text)) || /[.]$|^(for|waiting|behind|held|until)\b/.test(text) ? text : 'for ' + text; };
   function clean(row) {
     const kind = ENUM.includes(row.kind) ? row.kind : 'local', free = row.workKind || row.jobKind || (kind === 'local' && row.kind !== 'local' ? row.kind : '');
     const out = {...row, kind, agents: list(row.agents), jobKind: free || null, kindLabel: kindName(free || kind), given: true, listed: true,
@@ -313,7 +313,8 @@
     for (const row of rows) all.set(row.id, row);
     const names = new Set(rows.map(r => r.project).filter(Boolean));
     for (const p of list(live.projects)) if (p.configured) names.add(p.name);
-    return {rows, find: id => all.get(id) || null, projects: [...names].sort((a, b) => a.localeCompare(b)), partial: sent ? list(live.work.partial).map(String) : [], kinds: [...new Set(rows.map(r => r.kindLabel))].sort(), newer: !!sent};
+    return {rows, find: id => all.get(id) || null, projects: [...names].sort((a, b) => a.localeCompare(b)), partial: sent ? list(live.work.partial).map(String) : [], kinds: [...new Set(rows.map(r => r.kindLabel))].sort(), newer: !!sent,
+      broken: !sent && 'work' in live};   // the backend has a Work list, but could not make it this time
   }
 
   // ---- the job view ----
