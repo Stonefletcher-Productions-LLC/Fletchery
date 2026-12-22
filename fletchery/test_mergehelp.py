@@ -586,6 +586,7 @@ class UnionMergeTest(unittest.TestCase):
                                       capture_output=True, text=True, check=True)
             old = [f"K{i}" for i in range(300)]
             git("init", "-q", "-b", "tip")
+            git("config", "user.name", "t"); git("config", "user.email", "t@t")      # as _worktree sets it
             (wt / ".gitattributes").write_bytes(b"*.csv -text merge=union\n")
             (wt / "s.csv").write_bytes(self.table(old, b"\r\n"))
             git("add", "-A"); git("commit", "-q", "-m", "base")

@@ -328,7 +328,6 @@ class ReadOnlyPhone(Served):
     test_what_went_wrong_reaches_the_phone_without_this_pcs_paths = None
 
 
-@unittest.skipUnless(push.crypto_ready(), "the cryptography package is not installed")
 class LayoutFile(unittest.TestCase):
     def test_beside_the_profile_so_an_install_keeps_it(self):
         self.assertEqual(layout.path_for(Path("C:/a/Projects/Harbor.profile.json"), Path("E:/state")),
@@ -347,6 +346,7 @@ class LayoutFile(unittest.TestCase):
             self.assertEqual(lay.read(), {"version": 1, "columns": 2, "views": {"live": [["a"]]}, "folded": []})
 
 
+@unittest.skipUnless(push.crypto_ready(), "the cryptography package is not installed")
 class Notifications(unittest.TestCase):
     def setUp(self):
         from cryptography.hazmat.primitives import serialization
