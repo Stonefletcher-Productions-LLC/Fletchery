@@ -1,1222 +1,186 @@
 {
- "at": "2026-11-18T04:32:29Z",
- "fresh": {
-  "github": "2026-11-18T04:32:29Z",
-  "tried": "2026-11-18T04:32:29Z",
-  "every": 15,
-  "error": "",
-  "remaining": 4000,
-  "free": 0,
-  "calls": 0,
-  "runner_note": ""
- },
+ "at": "2026-11-18T12:00:00Z",
+ "schema": 2,
+ "fresh": {"github": "2026-11-18T12:00:00Z", "tried": "2026-11-18T12:00:00Z", "every": 15, "error": "", "remaining": 4000, "free": 0, "calls": 0, "runner_note": ""},
  "repos": [
-  {
-   "name": "Acme/Game",
-   "url": "https://github.com/Acme/Game"
-  }
+  {"name": "example/harbor", "url": "https://github.com/example/harbor"},
+  {"name": "example/orchard", "url": "https://github.com/example/orchard"},
+  {"name": "example/lantern", "url": "https://github.com/example/lantern"}
  ],
- "counts": {
-  "machines": 3,
-  "busy": 2,
-  "runs": 2,
-  "queued": 1,
-  "prs": 2,
-  "issues": 1,
-  "blockers": 6,
-  "building": 1,
-  "agents": 5,
-  "agents_idle": 12,
-  "changes": 4,
-  "changes_moving": 3,
-  "parked": 1
- },
+ "projects": [
+  {"name": "Harbor", "repos": ["example/harbor"], "configured": true},
+  {"name": "Orchard", "repos": ["example/orchard"], "configured": true},
+  {"name": "Lantern", "repos": ["example/lantern"], "configured": true}
+ ],
+ "counts": {"machines": 3, "busy": 2, "runs": 4, "queued": 2, "prs": 7, "issues": 1, "blockers": 6, "building": 2, "agents": 5, "agents_idle": 3, "changes": 5, "changes_moving": 4, "parked": 1},
  "blockers": [
-  {
-   "kind": "stuck",
-   "title": "PR check \u00b7 PR #13 has waited 30 min for a runner",
-   "detail": "Acme/Game: no free runner with its labels picked it up.",
-   "url": "",
-   "since": "2026-11-18T04:02:29Z",
-   "key": "queued:Acme/Game:13",
-   "alert": {
-    "state": "firing",
-    "group": "Acme/Game"
-   }
-  },
-  {
-   "kind": "stuck",
-   "title": "PR check \u00b7 PR #12: step \"Build editor\" has run 75 min",
-   "detail": "Acme/Game on MY-PC-unreal-pr",
-   "url": "https://github.com/Acme/Game/actions/runs/7",
-   "since": "2026-11-18T03:17:29Z",
-   "key": "step:Acme/Game:7:Build editor",
-   "alert": {
-    "state": "firing",
-    "group": "Acme/Game",
-    "snoozed_until": 1795544400
-   }
-  },
-  {
-   "kind": "check",
-   "title": "PR #13 check failed: Compile and test",
-   "detail": "Acme/Game \u00b7 Weather",
-   "url": "https://github.com/Acme/Game/runs/1",
-   "since": "2026-11-18T04:28:29Z",
-   "key": "problem:acme-13",
-   "alert": {
-    "state": "firing",
-    "group": "Acme/Game"
-   }
-  },
-  {
-   "kind": "runner",
-   "title": "Runner NODE-unreal-light is offline",
-   "detail": "NODE \u00b7 unreal-light",
-   "url": "",
-   "since": "",
-   "key": "runner:NODE-unreal-light",
-   "alert": {
-    "state": "pending",
-    "group": "machine:NODE",
-    "fires_in": 240
-   }
-  },
-  {
-   "kind": "label",
-   "title": "#40 is blocked: Bench clipping",
-   "detail": "Acme/Game \u00b7 foreman:blocked",
-   "url": "https://github.com/Acme/Game/issues/40",
-   "since": "2026-11-18T04:30:29Z",
-   "key": "label:Acme/Game:40",
-   "alert": {
-    "state": "firing",
-    "group": "Acme/Game"
-   }
-  },
-  {
-   "kind": "label",
-   "title": "PR #13 is marked blocked",
-   "detail": "Acme/Game \u00b7 status:needs-you",
-   "url": "https://github.com/Acme/Game/pull/13",
-   "since": "2026-11-18T04:27:29Z",
-   "key": "label:Acme/Game:13",
-   "alert": {
-    "state": "off",
-    "group": "Acme/Game"
-   }
-  }
+  {"kind": "stuck", "title": "PR check · PR #13 has waited 30 min for a runner", "detail": "Harbor: no free runner with its labels picked it up.", "url": "", "since": "2026-11-18T11:30:00Z", "repo": "example/harbor",
+   "key": "queued:example/harbor:13", "alert": {"state": "firing", "group": "example/harbor"}},
+  {"kind": "stuck", "title": "PR check · PR #12: step \"Build app\" has run 75 min", "detail": "Harbor on DESK-PC-windows-build", "url": "https://github.com/example/harbor/actions/runs/7", "since": "2026-11-18T10:45:00Z", "repo": "example/harbor",
+   "key": "step:example/harbor:7:Build app", "alert": {"state": "firing", "group": "example/harbor", "snoozed_until": 1795010400}},
+  {"kind": "check", "title": "PR #13 check failed: Compile and test", "detail": "Harbor · Berth map", "url": "https://github.com/example/harbor/runs/1", "since": "2026-11-18T11:56:00Z", "repo": "example/harbor",
+   "key": "problem:harbor-13", "alert": {"state": "firing", "group": "example/harbor"}},
+  {"kind": "runner", "title": "Runner LAPTOP-windows-light is offline", "detail": "Spare laptop · windows-light", "url": "", "since": "",
+   "key": "runner:LAPTOP-windows-light", "alert": {"state": "pending", "group": "machine:LAPTOP", "fires_in": 240}},
+  {"kind": "label", "title": "#41 is blocked: Map tiles", "detail": "Orchard · blocked", "url": "https://github.com/example/orchard/issues/41", "since": "2026-11-18T11:58:00Z", "repo": "example/orchard",
+   "key": "label:example/orchard:41", "alert": {"state": "firing", "group": "example/orchard"}},
+  {"kind": "label", "title": "PR #13 is marked blocked", "detail": "Harbor · needs-review", "url": "https://github.com/example/harbor/pull/13", "since": "2026-11-18T11:55:00Z", "repo": "example/harbor",
+   "key": "label:example/harbor:13", "alert": {"state": "off", "group": "example/harbor"}}
  ],
  "machines": [
-  {
-   "name": "Gaming PC",
-   "host": "MY-PC",
-   "online": true,
-   "last_report": "2026-11-18T04:32:29Z",
-   "busy": true,
-   "stats": {
-    "cpu": 82,
-    "ram_used_gb": 21.3,
-    "ram_total_gb": 32
-   },
-   "disks": [
-    {
-     "name": "C:",
-     "free_gb": 40,
-     "total_gb": 465
-    },
-    {
-     "name": "E:",
-     "free_gb": 140,
-     "total_gb": 1863
-    }
-   ],
-   "procs": {
-    "claude": 1,
-    "unreal": 1,
-    "runner": 1,
-    "compiler": 6
-   },
+  {"name": "Desk PC", "host": "DESK-PC", "online": true, "last_report": "2026-11-18T12:00:00Z", "busy": true, "version": "", "disk_guard": null,
+   "stats": {"cpu": 82, "ram_used_gb": 21.3, "ram_total_gb": 32},
+   "disks": [{"name": "C:", "free_gb": 40, "total_gb": 465}, {"name": "E:", "free_gb": 140, "total_gb": 1863}],
+   "procs": {"runner": 1, "compiler": 6},
    "activities": [
-    {
-     "kind": "check",
-     "title": "PR check #12 (GitHub run 7): PrCheckJob.ps1",
-     "since": "2026-11-18T04:23:29Z",
-     "detail": "holds the machine",
-     "change": "Acme/Game#12"
-    }
+    {"kind": "check", "title": "PR check #12 (GitHub run 7): check.ps1", "since": "2026-11-18T11:29:00Z", "detail": "holds the machine", "change": "example/harbor#12", "reservation_holder": true}
    ],
-   "runners": [
-    "MY-PC-unreal-pr"
-   ],
-   "version": "",
-   "disk_guard": null
-  },
-  {
-   "name": "NODE",
-   "host": "NODE",
-   "online": false,
-   "last_report": "",
-   "busy": false,
-   "stats": {},
-   "disks": [],
-   "procs": {},
-   "activities": [],
-   "runners": [
-    "NODE-unreal-light"
-   ],
-   "version": "",
-   "disk_guard": null
-  },
-  {
-   "name": "SF-NODE-01",
-   "host": "SF-NODE-01",
-   "online": true,
-   "last_report": "2026-11-18T04:32:29Z",
-   "busy": true,
-   "stats": {
-    "cpu": 95,
-    "ram_used_gb": 19,
-    "ram_total_gb": 24
-   },
-   "disks": [
-    {
-     "name": "C:",
-     "free_gb": 88,
-     "total_gb": 230
-    },
-    {
-     "name": "E:",
-     "free_gb": 31,
-     "total_gb": 250,
-     "full_in": 9000
-    }
-   ],
+   "runners": ["DESK-PC-windows-build"]},
+  {"name": "Build box", "host": "BUILD-01", "key": "BUILD-01", "online": true, "last_report": "2026-11-18T12:00:00Z", "busy": true, "version": "6", "boot": "2026-11-17T11:30:00Z",
+   "can_restart": true, "after_restart": {"signs_in": false, "guard": false}, "restart": null,
+   "stats": {"cpu": 95, "ram_used_gb": 19, "ram_total_gb": 24},
+   "disks": [{"name": "C:", "free_gb": 88, "total_gb": 230}, {"name": "E:", "free_gb": 31, "total_gb": 250, "full_in": 9000}],
    "procs": {},
    "activities": [
-    {
-     "kind": "check",
-     "title": "Build and test \u00b7 Test-Staging",
-     "since": "2026-11-18T04:17:29Z",
-     "detail": "step: Build \u00b7 Acme/Game",
-     "repo": "Acme/Game",
-     "pr": 0,
-     "run": 31,
-     "change": "Acme/Game#9"
-    },
-    {
-     "kind": "merging",
-     "title": "Hand merge batch 7: NavCheck",
-     "since": "2026-11-18T04:01:29Z",
-     "detail": "holds the machine"
-    },
-    {
-     "kind": "queued",
-     "title": "local run PR check #13",
-     "since": "2026-11-18T04:28:29Z",
-     "detail": "waiting for the machine"
-    }
+    {"kind": "check", "title": "Build and test · main", "since": "2026-11-18T11:45:00Z", "detail": "step: Build · Harbor", "repo": "example/harbor", "pr": 0, "run": 31, "change": "example/harbor#9", "reservation_holder": true},
+    {"kind": "queued", "title": "PR check #40 (GitHub run 51)", "since": "2026-11-18T11:48:00Z", "detail": "waiting for the machine", "position": 1, "progress": {"waiting_machine": true, "reservation": {"holder": "Build and test · main", "machine": "Build box", "since": "2026-11-18T11:45:00Z", "ahead": 0, "start_in": 1500, "release": {"basis": "job", "samples": 12, "failed": 0, "seconds": 1500}}}},
+    {"kind": "queued", "title": "local run PR check #13", "since": "2026-11-18T11:56:00Z", "detail": "waiting for the machine", "position": 2, "repo": "example/harbor"}
    ],
    "runners": [],
-   "version": "6",
-   "key": "NODE-01",
-   "boot": "2026-11-17T04:01:29Z",
-   "can_restart": true,
-   "after_restart": {
-    "signs_in": false,
-    "guard": false
-   },
-   "restart": null,
-   "disk_guard": {
-    "drive": "E:",
-    "free_gb": 31.4,
-    "total_gb": 250,
-    "state": "low",
-    "warn_gb": 50,
-    "min_gb": 20,
-    "low": true,
-    "runner_stopped": [],
-    "holders": [
-     {
-      "name": "lifeshare-scratch\\wt-bus-lines",
-      "gb": 61.2
-     },
-     {
-      "name": "GitHubRunner\\_work",
-      "gb": 40.5
-     },
-     {
-      "name": "build-slots\\slot-1",
-      "gb": 22
-     }
-    ],
-    "updated": "2026-11-18T04:01:29Z",
-    "last_clean": "",
-    "last_freed_gb": null
-   }
-  }
+   "disk_guard": {"drive": "E:", "free_gb": 31.4, "total_gb": 250, "state": "low", "warn_gb": 50, "min_gb": 20, "low": true, "runner_stopped": [],
+    "holders": [{"name": "scratch\\tide-tables", "gb": 61.2}, {"name": "runner\\work", "gb": 40.5}, {"name": "build-cache", "gb": 22}],
+    "updated": "2026-11-18T11:51:00Z", "last_clean": "", "last_freed_gb": null}},
+  {"name": "Spare laptop", "host": "LAPTOP", "online": false, "last_report": "", "busy": false, "stats": {}, "disks": [], "procs": {}, "activities": [], "runners": ["LAPTOP-windows-light"], "version": "", "disk_guard": null}
  ],
  "runners": [
-  {
-   "name": "MY-PC-unreal-pr",
-   "owner": "Acme",
-   "labels": [
-    "unreal-pr"
-   ],
-   "machine": "Gaming PC",
-   "online": true,
-   "busy": true,
-   "job": {
-    "title": "PR check \u00b7 PR #12",
-    "repo": "Acme/Game",
-    "step": "Build editor",
-    "url": "https://github.com/Acme/Game/actions/runs/7",
-    "started": "2026-11-18T03:12:29Z"
-   }
-  },
-  {
-   "name": "NODE-unreal-light",
-   "owner": "Acme",
-   "labels": [
-    "unreal-light"
-   ],
-   "machine": "NODE",
-   "online": false,
-   "busy": false,
-   "job": null
-  }
+  {"name": "DESK-PC-windows-build", "owner": "example", "labels": ["windows-build"], "machine": "Desk PC", "online": true, "busy": true,
+   "job": {"title": "PR check · PR #12", "repo": "example/harbor", "step": "Build app", "url": "https://github.com/example/harbor/actions/runs/7", "started": "2026-11-18T10:40:00Z"}},
+  {"name": "LAPTOP-windows-light", "owner": "example", "labels": ["windows-light"], "machine": "Spare laptop", "online": false, "busy": false, "job": null}
  ],
  "runs": [
-  {
-   "repo": "Acme/Game",
-   "id": 7,
-   "name": "PR check",
-   "title": "",
-   "event": "pull_request",
-   "status": "in_progress",
-   "conclusion": "",
-   "branch": "",
-   "pr": 12,
-   "url": "https://github.com/Acme/Game/actions/runs/7",
-   "created": "2026-11-18T03:12:29Z",
-   "started": "2026-11-18T03:12:29Z",
-   "updated": "2026-11-18T04:31:29Z",
-   "runner": "MY-PC-unreal-pr",
-   "job": "Compile and test",
-   "step": "Build editor",
-   "step_started": "2026-11-18T03:17:29Z",
-   "steps_done": 1,
-   "steps_total": 3
-  },
-  {
-   "repo": "Acme/Game",
-   "id": 8,
-   "name": "PR check",
-   "title": "",
-   "event": "",
-   "status": "queued",
-   "conclusion": "",
-   "branch": "",
-   "pr": 13,
-   "url": "",
-   "created": "2026-11-18T04:02:29Z",
-   "started": "2026-11-18T04:02:29Z",
-   "updated": "2026-11-18T04:02:29Z",
-   "runner": "",
-   "job": "",
-   "step": "",
-   "step_started": "",
-   "steps_done": 0,
-   "steps_total": 0
-  },
-  {
-   "repo": "Acme/Game",
-   "id": 6,
-   "name": "PR check",
-   "title": "",
-   "event": "",
-   "status": "completed",
-   "conclusion": "success",
-   "branch": "",
-   "pr": 0,
-   "url": "",
-   "created": "2026-11-18T01:12:29Z",
-   "started": "2026-11-18T01:12:29Z",
-   "updated": "2026-11-18T01:32:29Z",
-   "runner": "",
-   "job": "",
-   "step": "",
-   "step_started": "",
-   "steps_done": 0,
-   "steps_total": 0
-  }
+  {"repo": "example/harbor", "id": 7, "name": "PR check", "title": "", "event": "pull_request", "status": "in_progress", "conclusion": "", "branch": "claude/tide-tables", "pr": 12, "url": "https://github.com/example/harbor/actions/runs/7",
+   "created": "2026-11-18T10:40:00Z", "started": "2026-11-18T10:40:00Z", "updated": "2026-11-18T11:59:00Z", "runner": "DESK-PC-windows-build", "job": "Compile and test", "step": "Build app", "step_started": "2026-11-18T10:45:00Z", "steps_done": 1, "steps_total": 3},
+  {"repo": "example/harbor", "id": 31, "name": "Build and test", "title": "", "event": "push", "status": "in_progress", "conclusion": "", "branch": "main", "pr": 0, "url": "https://github.com/example/harbor/actions/runs/31",
+   "created": "2026-11-18T11:45:00Z", "started": "2026-11-18T11:45:00Z", "updated": "2026-11-18T11:59:00Z", "runner": "BUILD-01-windows-build", "job": "Build", "step": "Build", "step_started": "2026-11-18T11:48:00Z", "steps_done": 1, "steps_total": 4},
+  {"repo": "example/harbor", "id": 8, "name": "PR check", "title": "", "event": "pull_request", "status": "queued", "conclusion": "", "branch": "codex/berth-map", "pr": 13, "url": "https://github.com/example/harbor/actions/runs/8",
+   "created": "2026-11-18T11:30:00Z", "started": "2026-11-18T11:30:00Z", "updated": "2026-11-18T11:30:00Z", "runner": "", "job": "", "step": "", "step_started": "", "steps_done": 0, "steps_total": 0},
+  {"repo": "example/orchard", "id": 51, "name": "PR check", "title": "", "event": "pull_request", "status": "queued", "conclusion": "", "branch": "photo-import", "pr": 40, "url": "https://github.com/example/orchard/actions/runs/51",
+   "created": "2026-11-18T11:48:00Z", "started": "2026-11-18T11:48:00Z", "updated": "2026-11-18T11:48:00Z", "runner": "", "job": "", "step": "", "step_started": "", "steps_done": 0, "steps_total": 0},
+  {"repo": "example/orchard", "id": 50, "name": "PR check", "title": "", "event": "pull_request", "status": "completed", "conclusion": "failure", "branch": "photo-sizes", "pr": 22, "url": "https://github.com/example/orchard/actions/runs/50",
+   "created": "2026-11-18T10:30:00Z", "started": "2026-11-18T10:31:00Z", "updated": "2026-11-18T10:52:00Z", "runner": "BUILD-01-windows-build", "job": "", "step": "", "step_started": "", "steps_done": 0, "steps_total": 0},
+  {"repo": "example/lantern", "id": 6, "name": "Publish docs", "title": "", "event": "push", "status": "completed", "conclusion": "success", "branch": "main", "pr": 0, "url": "https://github.com/example/lantern/actions/runs/6",
+   "created": "2026-11-18T08:40:00Z", "started": "2026-11-18T08:40:00Z", "updated": "2026-11-18T09:00:00Z", "runner": "", "job": "", "step": "", "step_started": "", "steps_done": 0, "steps_total": 0}
  ],
  "prs": [
-  {
-   "repo": "Acme/Game",
-   "number": 13,
-   "title": "Weather",
-   "url": "https://github.com/Acme/Game/pull/13",
-   "draft": false,
-   "author": "dev",
-   "branch": "wx",
-   "base": "main",
-   "updated": "2026-11-18T04:27:29Z",
-   "created": "",
-   "labels": [
-    "status:needs-you"
-   ],
-   "checks": {
-    "state": "failed",
-    "total": 1,
-    "done": 1,
-    "failed": [
-     "Compile and test"
-    ],
-    "running": [],
-    "url": "https://github.com/Acme/Game/runs/1",
-    "rerun": [],
-    "cause": "own"
-   }
-  },
-  {
-   "repo": "Acme/Game",
-   "number": 12,
-   "title": "Bus lines",
-   "url": "https://github.com/Acme/Game/pull/12",
-   "draft": false,
-   "author": "dev",
-   "branch": "bus",
-   "base": "main",
-   "updated": "2026-11-18T04:30:29Z",
-   "created": "",
-   "labels": [],
-   "checks": {
-    "state": "running",
-    "total": 2,
-    "done": 1,
-    "failed": [],
-    "running": [
-     "Compile and test"
-    ],
-    "url": "",
-    "rerun": [
-     {
-      "name": "Cheap checks",
-      "job": 41,
-      "why": "cancelled"
-     }
-    ]
-   }
-  }
+  {"repo": "example/harbor", "number": 13, "title": "Berth map", "url": "https://github.com/example/harbor/pull/13", "draft": false, "author": "sam-demo", "branch": "codex/berth-map", "base": "main", "updated": "2026-11-18T11:55:00Z", "created": "", "labels": ["needs-review"],
+   "checks": {"state": "failed", "total": 1, "done": 1, "failed": ["Compile and test"], "running": [], "url": "https://github.com/example/harbor/runs/1", "rerun": [], "cause": "own"}},
+  {"repo": "example/harbor", "number": 12, "title": "Tide tables", "url": "https://github.com/example/harbor/pull/12", "draft": false, "author": "robin", "branch": "claude/tide-tables", "base": "main", "updated": "2026-11-18T11:58:00Z", "created": "", "labels": [], "auto_merge": true,
+   "checks": {"state": "running", "total": 2, "done": 1, "failed": [], "running": ["Compile and test"], "url": "", "rerun": [{"name": "Quick checks", "job": 41, "why": "cancelled"}]}},
+  {"repo": "example/orchard", "number": 40, "title": "Photo import", "url": "https://github.com/example/orchard/pull/40", "draft": false, "author": "robin", "branch": "photo-import", "base": "main", "updated": "2026-11-18T11:48:00Z", "created": "", "labels": [],
+   "checks": {"state": "queued", "total": 2, "done": 1, "failed": [], "running": ["Compile and test"], "url": "", "rerun": []}},
+  {"repo": "example/harbor", "number": 14, "title": "Sign-up form", "url": "https://github.com/example/harbor/pull/14", "draft": false, "author": "sam-demo", "branch": "sign-up", "base": "main", "updated": "2026-11-18T11:40:00Z", "created": "", "labels": [],
+   "checks": {"state": "queued", "total": 1, "done": 0, "failed": [], "running": ["Quick checks"], "url": "", "rerun": []}},
+  {"repo": "example/harbor", "number": 20, "title": "Dock list", "url": "https://github.com/example/harbor/pull/20", "draft": false, "author": "robin", "branch": "dock-list", "base": "main", "updated": "2026-11-18T10:20:00Z", "created": "", "labels": [],
+   "checks": {"state": "failed", "total": 2, "done": 2, "failed": ["Compile and test"], "running": [], "url": "", "rerun": [], "cause": "base"}},
+  {"repo": "example/harbor", "number": 21, "title": "Route search", "url": "https://github.com/example/harbor/pull/21", "draft": false, "author": "sam-demo", "branch": "route-search", "base": "main", "updated": "2026-11-18T10:05:00Z", "created": "", "labels": [],
+   "checks": {"state": "failed", "total": 2, "done": 2, "failed": ["Compile and test"], "running": [], "url": "", "rerun": [], "cause": "base"}},
+  {"repo": "example/orchard", "number": 22, "title": "Photo sizes", "url": "https://github.com/example/orchard/pull/22", "draft": false, "author": "robin", "branch": "photo-sizes", "base": "main", "updated": "2026-11-18T10:52:00Z", "created": "", "labels": [],
+   "checks": {"state": "failed", "total": 1, "done": 1, "failed": ["Compile and test"], "running": [], "url": "", "rerun": [], "cause": "machine"}}
  ],
  "issues": [
-  {
-   "repo": "Acme/Game",
-   "number": 40,
-   "title": "Bench clipping",
-   "url": "https://github.com/Acme/Game/issues/40",
-   "labels": [
-    "foreman:blocked"
-   ],
-   "created": "2026-11-18T04:29:29Z",
-   "updated": "2026-11-18T04:30:29Z",
-   "blocked": true
-  }
+  {"repo": "example/orchard", "number": 41, "title": "Map tiles", "url": "https://github.com/example/orchard/issues/41", "labels": ["blocked"], "created": "2026-11-18T11:57:00Z", "updated": "2026-11-18T11:58:00Z", "blocked": true}
  ],
  "building": [
-  {
-   "kind": "check",
-   "title": "PR check \u00b7 PR #12",
-   "since": "2026-11-18T03:12:29Z",
-   "detail": "step: Build editor \u00b7 Acme/Game",
-   "url": "https://github.com/Acme/Game/actions/runs/7",
-   "machine": "Gaming PC"
-  }
+  {"kind": "check", "title": "PR check · PR #12", "since": "2026-11-18T10:40:00Z", "detail": "step: Build app · Harbor", "url": "https://github.com/example/harbor/actions/runs/7", "machine": "Desk PC", "change": "example/harbor#12"},
+  {"kind": "check", "title": "Build and test · main", "since": "2026-11-18T11:45:00Z", "detail": "step: Build · Harbor", "url": "https://github.com/example/harbor/actions/runs/31", "machine": "Build box", "change": "example/harbor#9"}
  ],
  "agents": [
-  {
-   "agent": "Claude",
-   "source": "heartbeat",
-   "repo": "Acme/Game",
-   "number": 12,
-   "title": "Bus lines",
-   "url": "https://github.com/Acme/Game/pull/12",
-   "branch": "claude/bus-lines",
-   "state": "Working",
-   "tone": "run",
-   "step": "Fixing the bus stop importer",
-   "where": "Gaming PC",
-   "checks": "running",
-   "last": "2026-11-18T04:29:29Z",
-   "active": true
-  },
-  {
-   "agent": "Codex",
-   "source": "heartbeat",
-   "repo": "Acme/Game",
-   "number": 13,
-   "title": "Weather",
-   "url": "https://github.com/Acme/Game/pull/13",
-   "branch": "codex/weather",
-   "state": "Working",
-   "tone": "run",
-   "step": "Re-running the failed specs",
-   "where": "NODE-01",
-   "checks": "failed",
-   "last": "2026-11-18T04:24:29Z",
-   "active": true
-  },
-  {
-   "agent": "Claude",
-   "source": "heartbeat",
-   "repo": "Acme/Game",
-   "number": 40,
-   "title": "Hair import",
-   "url": "https://github.com/Acme/Game/issues/40",
-   "branch": "",
-   "state": "Waiting",
-   "tone": "wait",
-   "step": "Waiting on PR checks",
-   "where": "cloud",
-   "checks": "",
-   "last": "2026-11-18T04:31:29Z",
-   "active": true
-  },
-  {
-   "agent": "Claude",
-   "source": "session",
-   "repo": "",
-   "number": 0,
-   "title": "Cross-town travel",
-   "url": "",
-   "branch": "",
-   "state": "Working",
-   "tone": "run",
-   "step": "Open session in wt-travel",
-   "where": "Gaming PC",
-   "checks": "",
-   "last": "2026-11-18T04:31:29Z",
-   "since": "2026-11-18T03:40:00Z",
-   "active": true
-  },
-  {
-   "agent": "Claude",
-   "source": "github",
-   "repo": "Acme/Game",
-   "number": 0,
-   "title": "claude/town-benches",
-   "url": "https://github.com/Acme/Game/tree/claude/town-benches",
-   "branch": "claude/town-benches",
-   "state": "Coding, no PR yet",
-   "tone": "run",
-   "step": "",
-   "where": "",
-   "checks": "",
-   "last": "2026-11-18T04:20:29Z",
-   "active": true
-  }
+  {"agent": "Claude", "source": "heartbeat", "repo": "example/harbor", "number": 12, "title": "Tide tables", "url": "https://github.com/example/harbor/pull/12", "branch": "claude/tide-tables", "state": "Working", "tone": "run", "step": "Fixing the tide importer", "where": "Desk PC", "checks": "running", "last": "2026-11-18T11:57:00Z", "active": true},
+  {"agent": "Codex", "source": "heartbeat", "repo": "example/harbor", "number": 13, "title": "Berth map", "url": "https://github.com/example/harbor/pull/13", "branch": "codex/berth-map", "state": "Working", "tone": "run", "step": "Running the failed tests again", "where": "Build box", "checks": "failed", "last": "2026-11-18T11:52:00Z", "active": true},
+  {"agent": "Claude", "source": "heartbeat", "repo": "example/orchard", "number": 40, "title": "Photo import", "url": "https://github.com/example/orchard/pull/40", "branch": "photo-import", "state": "Waiting", "tone": "wait", "step": "Waiting on PR checks", "where": "cloud", "checks": "", "last": "2026-11-18T11:59:00Z", "active": true},
+  {"agent": "Claude", "source": "session", "repo": "", "number": 0, "title": "Offline mode", "url": "", "branch": "", "state": "Working", "tone": "run", "step": "Open session in offline-mode", "where": "Desk PC", "checks": "", "last": "2026-11-18T11:59:00Z", "since": "2026-11-18T11:08:00Z", "active": true},
+  {"agent": "Claude", "source": "github", "repo": "example/lantern", "number": 0, "title": "claude/ferry-times", "url": "https://github.com/example/lantern/tree/claude/ferry-times", "branch": "claude/ferry-times", "state": "Coding, no PR yet", "tone": "run", "step": "", "where": "", "checks": "", "last": "2026-11-18T11:48:00Z", "active": true}
  ],
  "changes": [
-  {
-   "key": "Acme/Game#13",
-   "repo": "Acme/Game",
-   "number": 13,
-   "title": "Weather",
-   "url": "https://github.com/Acme/Game/pull/13",
-   "kind": "Change",
-   "base": "Test-Staging",
-   "merged": false,
-   "stage": "build",
-   "status": "failed",
-   "stages": [
-    {
-     "id": "written",
-     "label": "Written",
-     "state": "done"
-    },
-    {
-     "id": "quick",
-     "label": "Quick checks",
-     "state": "done"
-    },
-    {
-     "id": "build",
-     "label": "Build & test",
-     "state": "failed"
-    },
-    {
-     "id": "merge",
-     "label": "Into Test-Staging",
-     "state": "todo"
-    },
-    {
-     "id": "staging",
-     "label": "Staging build",
-     "state": "todo"
-    },
-    {
-     "id": "release",
-     "label": "In a release",
-     "state": "todo"
-    }
-   ],
-   "step": {
-    "elapsed": 1140,
-    "avg": 2400,
-    "samples": 12,
-    "machine": "NODE-01",
-    "parts": [],
-    "pct": 47,
-    "left": null,
-    "late": false,
-    "stopped": "2026-11-18T02:10:00Z"
-   },
-   "since": "2026-11-18T02:10:00Z",
-   "overall": {
-    "pct": 40,
-    "left": null,
-    "learning": false
-   },
-   "note": "Failed: Compile and test. It starts again after a fix is pushed.",
-   "auto_merge": true,
-   "why": "Every change is built and tested on a real machine before it can merge.",
-   "updated": "2026-11-18T04:24:29Z"
-  },
-  {
-   "key": "Acme/Game#12",
-   "repo": "Acme/Game",
-   "number": 12,
-   "title": "Bus lines",
-   "url": "https://github.com/Acme/Game/pull/12",
-   "kind": "Town change",
-   "base": "Test-Staging",
-   "merged": false,
-   "stage": "build",
-   "status": "running",
-   "stages": [
-    {
-     "id": "written",
-     "label": "Written",
-     "state": "done"
-    },
-    {
-     "id": "quick",
-     "label": "Quick checks",
-     "state": "done"
-    },
-    {
-     "id": "build",
-     "label": "Build & test",
-     "state": "now"
-    },
-    {
-     "id": "merge",
-     "label": "Into Test-Staging",
-     "state": "todo"
-    },
-    {
-     "id": "staging",
-     "label": "Staging build",
-     "state": "todo"
-    },
-    {
-     "id": "release",
-     "label": "In a release",
-     "state": "todo"
-    }
-   ],
-   "step": {
-    "elapsed": 1860,
-    "avg": 2580,
-    "samples": 20,
-    "machine": "Gaming PC",
-    "pct": 72,
-    "left": 720,
-    "late": false,
-    "parts": [
-     {
-      "name": "Build editor",
-      "state": "done",
-      "avg": 840
-     },
-     {
-      "name": "Import",
-      "state": "done",
-      "avg": 360
-     },
-     {
-      "name": "Specs",
-      "state": "now",
-      "avg": 900
-     },
-     {
-      "name": "Town check",
-      "state": "todo",
-      "avg": 360
-     }
-    ],
-    "part": 2,
-    "part_elapsed": 600
-   },
-   "overall": {
-    "pct": 48,
-    "left": 4800,
-    "learning": false
-   },
-   "note": "",
-   "auto_merge": true,
-   "why": "Every change is built and tested on a real machine before it can merge.",
-   "updated": "2026-11-18T04:29:29Z"
-  },
-  {
-   "key": "Acme/Game#9",
-   "repo": "Acme/Game",
-   "number": 9,
-   "title": "Folk greetings",
-   "url": "https://github.com/Acme/Game/pull/9",
-   "kind": "Change",
-   "base": "Test-Staging",
-   "merged": true,
-   "stage": "staging",
-   "status": "running",
-   "stages": [
-    {
-     "id": "written",
-     "label": "Written",
-     "state": "done"
-    },
-    {
-     "id": "quick",
-     "label": "Quick checks",
-     "state": "done"
-    },
-    {
-     "id": "build",
-     "label": "Build & test",
-     "state": "done"
-    },
-    {
-     "id": "merge",
-     "label": "Into Test-Staging",
-     "state": "done"
-    },
-    {
-     "id": "staging",
-     "label": "Staging build",
-     "state": "now"
-    },
-    {
-     "id": "release",
-     "label": "In a release",
-     "state": "todo"
-    }
-   ],
-   "step": {
-    "elapsed": 900,
-    "avg": 2400,
-    "samples": 12,
-    "machine": "SF-NODE-01",
-    "pct": 37,
-    "left": 1500,
-    "late": false,
-    "parts": [
-     {
-      "name": "Get code",
-      "state": "done",
-      "avg": 180
-     },
-     {
-      "name": "Build",
-      "state": "now",
-      "avg": 1440
-     },
-     {
-      "name": "Tests",
-      "state": "todo",
-      "avg": 540
-     },
-     {
-      "name": "Package",
-      "state": "todo",
-      "avg": 240
-     }
-    ],
-    "part": 1,
-    "part_elapsed": 700
-   },
-   "overall": {
-    "pct": 78,
-    "left": 1500,
-    "learning": false
-   },
-   "note": "Building Test-Staging with this change and everything merged before it.",
-   "why": "After changes merge, the whole game is built again to make sure they work together. A green run here is what the next playable build comes from.",
-   "updated": "2026-11-18T03:52:29Z",
-   "run": 31
-  },
-  {
-   "key": "Acme/Game#14",
-   "repo": "Acme/Game",
-   "number": 14,
-   "title": "Shop signs",
-   "url": "https://github.com/Acme/Game/pull/14",
-   "kind": "Change",
-   "base": "Test-Staging",
-   "merged": false,
-   "stage": "quick",
-   "status": "queued",
-   "stages": [
-    {
-     "id": "written",
-     "label": "Written",
-     "state": "done"
-    },
-    {
-     "id": "quick",
-     "label": "Quick checks",
-     "state": "now"
-    },
-    {
-     "id": "build",
-     "label": "Build & test",
-     "state": "todo"
-    },
-    {
-     "id": "merge",
-     "label": "Into Test-Staging",
-     "state": "todo"
-    },
-    {
-     "id": "staging",
-     "label": "Staging build",
-     "state": "todo"
-    },
-    {
-     "id": "release",
-     "label": "In a release",
-     "state": "todo"
-    }
-   ],
-   "step": null,
-   "overall": {
-    "pct": null,
-    "left": null,
-    "learning": true
-   },
-   "note": "Waiting for its checks to start.",
-   "auto_merge": false,
-   "why": "",
-   "updated": "2026-11-18T04:31:29Z"
-  }
+  {"key": "example/harbor#13", "repo": "example/harbor", "number": 13, "title": "Berth map", "url": "https://github.com/example/harbor/pull/13", "kind": "Change", "base": "main", "merged": false, "stage": "build", "status": "failed",
+   "stages": [{"id": "written", "label": "Written", "state": "done"}, {"id": "quick", "label": "Quick checks", "state": "done"}, {"id": "build", "label": "Build & test", "state": "failed"}, {"id": "merge", "label": "Into main", "state": "todo"}, {"id": "staging", "label": "Staging build", "state": "todo"}, {"id": "release", "label": "In a release", "state": "todo"}],
+   "step": {"elapsed": 1140, "avg": 2400, "samples": 12, "machine": "Build box", "parts": [], "pct": 47, "left": null, "late": false, "stopped": "2026-11-18T09:38:00Z"},
+   "since": "2026-11-18T09:38:00Z", "overall": {"pct": 40, "left": null, "learning": false}, "note": "Failed: Compile and test. It starts again after a fix is pushed.", "auto_merge": true,
+   "why": "Every change is built and tested on a real machine before it can merge.", "updated": "2026-11-18T11:52:00Z"},
+  {"key": "example/harbor#12", "repo": "example/harbor", "number": 12, "title": "Tide tables", "url": "https://github.com/example/harbor/pull/12", "kind": "Map change", "base": "main", "merged": false, "stage": "build", "status": "running",
+   "stages": [{"id": "written", "label": "Written", "state": "done"}, {"id": "quick", "label": "Quick checks", "state": "done"}, {"id": "build", "label": "Build & test", "state": "now"}, {"id": "merge", "label": "Into main", "state": "todo"}, {"id": "staging", "label": "Staging build", "state": "todo"}, {"id": "release", "label": "In a release", "state": "todo"}],
+   "step": {"elapsed": 1860, "avg": 2580, "samples": 20, "machine": "Desk PC", "pct": 72, "left": 720, "late": false, "part": 2, "part_elapsed": 600,
+    "parts": [{"name": "Build app", "state": "done", "avg": 840}, {"name": "Import", "state": "done", "avg": 360}, {"name": "Tests", "state": "now", "avg": 900}, {"name": "Map check", "state": "todo", "avg": 360}]},
+   "overall": {"pct": 48, "left": 4800, "learning": false}, "note": "", "auto_merge": true, "why": "Every change is built and tested on a real machine before it can merge.", "updated": "2026-11-18T11:57:00Z"},
+  {"key": "example/harbor#9", "repo": "example/harbor", "number": 9, "title": "Login greeting", "url": "https://github.com/example/harbor/pull/9", "kind": "Change", "base": "main", "merged": true, "stage": "staging", "status": "running", "run": 31,
+   "stages": [{"id": "written", "label": "Written", "state": "done"}, {"id": "quick", "label": "Quick checks", "state": "done"}, {"id": "build", "label": "Build & test", "state": "done"}, {"id": "merge", "label": "Into main", "state": "done"}, {"id": "staging", "label": "Staging build", "state": "now"}, {"id": "release", "label": "In a release", "state": "todo"}],
+   "step": {"elapsed": 900, "avg": 2400, "samples": 12, "machine": "Build box", "pct": 37, "left": 1500, "late": false, "part": 1, "part_elapsed": 700,
+    "parts": [{"name": "Get code", "state": "done", "avg": 180}, {"name": "Build", "state": "now", "avg": 1440}, {"name": "Tests", "state": "todo", "avg": 540}, {"name": "Package", "state": "todo", "avg": 240}]},
+   "overall": {"pct": 78, "left": 1500, "learning": false}, "note": "Building main with this change and everything merged before it.", "why": "After changes merge, the whole app is built again to make sure they work together.", "updated": "2026-11-18T11:20:00Z"},
+  {"key": "example/harbor#14", "repo": "example/harbor", "number": 14, "title": "Sign-up form", "url": "https://github.com/example/harbor/pull/14", "kind": "Change", "base": "main", "merged": false, "stage": "quick", "status": "queued",
+   "stages": [{"id": "written", "label": "Written", "state": "done"}, {"id": "quick", "label": "Quick checks", "state": "now"}, {"id": "build", "label": "Build & test", "state": "todo"}, {"id": "merge", "label": "Into main", "state": "todo"}, {"id": "staging", "label": "Staging build", "state": "todo"}, {"id": "release", "label": "In a release", "state": "todo"}],
+   "step": null, "overall": {"pct": null, "left": null, "learning": true}, "note": "Waiting for its checks to start.", "auto_merge": false, "why": "", "updated": "2026-11-18T11:59:00Z"},
+  {"key": "example/orchard#40", "repo": "example/orchard", "number": 40, "title": "Photo import", "url": "https://github.com/example/orchard/pull/40", "kind": "Change", "base": "main", "merged": false, "stage": "build", "status": "queued",
+   "stages": [{"id": "written", "label": "Written", "state": "done"}, {"id": "quick", "label": "Quick checks", "state": "done"}, {"id": "build", "label": "Build & test", "state": "now"}, {"id": "merge", "label": "Into main", "state": "todo"}, {"id": "staging", "label": "Staging build", "state": "todo"}, {"id": "release", "label": "In a release", "state": "todo"}],
+   "step": null, "overall": {"pct": 22, "left": 5400, "learning": false}, "note": "Waiting for a machine.", "auto_merge": false, "why": "", "updated": "2026-11-18T11:48:00Z"}
  ],
  "parked": [
-  {
-   "kind": "parked",
-   "key": "parked:Acme/Game:42",
-   "title": "#42 Boathouse",
-   "detail": "Acme/Game \u00b7 blocked",
-   "url": "https://github.com/Acme/Game/issues/42",
-   "since": "",
-   "repo": "Acme/Game"
-  }
+  {"kind": "parked", "key": "parked:example/harbor:42", "title": "#42 Boat rental", "detail": "Harbor · blocked", "url": "https://github.com/example/harbor/issues/42", "since": "", "repo": "example/harbor"}
  ],
  "flow": {
-  "all": {
-   "merges_hour": 2,
-   "merges_day": 9,
-   "merges_week": 41,
-   "hours": [
-    0,
-    0,
-    1,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    1,
-    0,
-    0,
-    0,
-    1,
-    0,
-    2,
-    1,
-    0,
-    0,
-    0,
-    1,
-    0,
-    2
-   ],
-   "last": [
-    {
-     "repo": "Acme/Game",
-     "base": "main",
-     "number": 12,
-     "title": "Bus lines",
-     "at": 0,
-     "ago": 1260
-    }
-   ],
-   "since_merge": 1260,
-   "lead_p50": 15840,
-   "wait_p50": 420,
-   "wait_p90": 3300,
-   "wait_n": 31,
-   "build_queues": [{"repo":"Acme/Game","samples":17,"median":5400,"p90":18000,"waiting":4,"oldest":7200}],
-   "red_share": 0.18,
-   "red_n": 22,
-   "waiting": 5,
-   "verdict": {
-    "state": "moving",
-    "why": "Last merge 21 min ago; 2 in the last hour, 9 today."
-   }
-  },
+  "all": {"merges_hour": 2, "merges_day": 9, "merges_week": 41, "hours": [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 1, 0, 0, 0, 1, 0, 2],
+   "last": [{"repo": "example/harbor", "base": "main", "number": 9, "title": "Login greeting", "at": 0, "ago": 1260}, {"repo": "example/lantern", "base": "main", "number": 5, "title": "Ferry docs", "at": 0, "ago": 10800}],
+   "since_merge": 1260, "lead_p50": 15840, "wait_p50": 420, "wait_p90": 3300, "wait_n": 31,
+   "build_queues": [{"repo": "example/harbor", "samples": 17, "median": 5400, "p90": 18000, "waiting": 4, "oldest": 7200}],
+   "red_share": 0.18, "red_n": 22, "waiting": 5, "verdict": {"state": "moving", "why": "Last merge 21 min ago; 2 in the last hour, 9 today."}},
   "repos": {
-   "Acme/Game": {
-    "merges_hour": 2,
-    "merges_day": 9,
-    "merges_week": 41,
-    "hours": [
-     0,
-     0,
-     1,
-     0,
-     0,
-     0,
-     0,
-     0,
-     0,
-     0,
-     1,
-     0,
-     0,
-     0,
-     1,
-     0,
-     2,
-     1,
-     0,
-     0,
-     0,
-     1,
-     0,
-     2
-    ],
-    "last": [
-     {
-      "repo": "Acme/Game",
-      "base": "main",
-      "number": 12,
-      "title": "Bus lines",
-      "at": 0,
-      "ago": 1260
-     }
-    ],
-    "since_merge": 1260,
-    "lead_p50": 15840,
-    "wait_p50": 420,
-    "wait_p90": 3300,
-    "wait_n": 31,
-    "build_queues": [{"repo":"Acme/Game","samples":17,"median":5400,"p90":18000,"waiting":4,"oldest":7200}],
-    "red_share": 0.18,
-    "red_n": 22,
-    "waiting": 5,
-    "verdict": {
-     "state": "moving",
-     "why": "Last merge 21 min ago; 2 in the last hour, 9 today."
-    }
-   }
+   "example/harbor": {"merges_hour": 2, "merges_day": 6, "merges_week": 30, "hours": [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 2],
+    "last": [{"repo": "example/harbor", "base": "main", "number": 9, "title": "Login greeting", "at": 0, "ago": 1260}],
+    "since_merge": 1260, "lead_p50": 15840, "wait_p50": 420, "wait_p90": 3300, "wait_n": 31,
+    "build_queues": [{"repo": "example/harbor", "samples": 17, "median": 5400, "p90": 18000, "waiting": 4, "oldest": 7200}],
+    "red_share": 0.18, "red_n": 22, "waiting": 4, "verdict": {"state": "moving", "why": "Last merge 21 min ago; 2 in the last hour, 6 today."}}
   }
  },
  "bases": [
-  {
-   "repo": "Acme/Game",
-   "branch": "Test-Staging",
-   "state": "red",
-   "sha": "r2",
-   "checking": true,
-   "required": true,
-   "since": "2026-11-18T20:10:00Z",
-   "for": 25000,
-   "failing": [
-    {
-     "name": "PR check / Compile and test",
-     "tests": [
-      "LifeShare.Town.Fishing",
-      "RouteScale"
-     ]
-    }
-   ],
-   "first_bad": "r1",
-   "last_green": "g1",
-   "suspects": [
-    {
-     "number": 9,
-     "title": "Folk greetings",
-     "author": "dev",
-     "agent": "Claude",
-     "merged": "2026-11-18T19:40:00Z",
-     "first_bad": true
-    }
-   ],
-   "fixes": [
-    {
-     "number": 12,
-     "title": "Bus lines",
-     "url": "https://github.com/Acme/Game/pull/12",
-     "state": "running",
-     "auto_merge": true
-    }
-   ],
-   "issues": [
-    {
-     "number": 42,
-     "title": "Test-Staging is red",
-     "url": "https://github.com/Acme/Game/issues/42"
-    }
-   ],
-   "held": 3
-  },
-  {
-   "repo": "Acme/Game",
-   "branch": "main",
-   "state": "green",
-   "sha": "g9",
-   "checking": false,
-   "required": false,
-   "green_at": "2026-11-18T10:00:00Z"
-  }
+  {"repo": "example/harbor", "branch": "main", "state": "red", "sha": "r2", "checking": true, "required": true, "since": "2026-11-18T05:03:00Z", "for": 25020,
+   "failing": [{"name": "PR check / Compile and test", "tests": ["Tides.HighWater", "RouteScale"]}], "first_bad": "r1", "last_green": "g1",
+   "suspects": [{"number": 9, "title": "Login greeting", "author": "robin", "agent": "Claude", "merged": "2026-11-18T04:40:00Z", "first_bad": true}],
+   "fixes": [{"number": 12, "title": "Tide tables", "url": "https://github.com/example/harbor/pull/12", "state": "running", "auto_merge": true}],
+   "issues": [{"number": 42, "title": "main is red", "url": "https://github.com/example/harbor/issues/42"}], "held": 3},
+  {"repo": "example/harbor", "branch": "release", "state": "green", "sha": "g9", "checking": false, "required": false, "green_at": "2026-11-18T10:00:00Z"}
  ],
  "problems": [
-  {
-   "key": "own:Acme/Game:compile and test:folk.hair lod #",
-   "cause": "own",
-   "words": "Own bug",
-   "check": "Compile and test",
-   "repo": "Acme/Game",
-   "base": "main",
-   "runner": "",
-   "tests": [
-    "LifeShare.Folk.Hair LOD 3"
-   ],
-   "prs": [
-    {
-     "repo": "Acme/Game",
-     "number": 13,
-     "title": "Weather",
-     "url": "https://github.com/Acme/Game/pull/13",
-     "job": 0,
-     "check": "Compile and test"
-    }
-   ],
-   "since": "2026-11-18T20:00:00Z",
-   "title": "PR #13 fails Compile and test (LifeShare.Folk.Hair LOD 3)"
-  },
-  {
-   "key": "base:Acme/Game:Test-Staging:compile and test",
-   "cause": "base",
-   "words": "Base is red",
-   "check": "Compile and test",
-   "repo": "Acme/Game",
-   "base": "Test-Staging",
-   "runner": "",
-   "tests": [
-    "LifeShare.Town.Fishing"
-   ],
-   "prs": [
-    {
-     "repo": "Acme/Game",
-     "number": 20,
-     "title": "Lots",
-     "url": "https://github.com/Acme/Game/pull/20",
-     "job": 0,
-     "check": "Compile and test"
-    },
-    {
-     "repo": "Acme/Game",
-     "number": 21,
-     "title": "Roads",
-     "url": "https://github.com/Acme/Game/pull/21",
-     "job": 0,
-     "check": "Compile and test"
-    }
-   ],
-   "since": "2026-11-18T19:00:00Z",
-   "title": "2 PRs fail Compile and test (LifeShare.Town.Fishing) because Test-Staging is red"
-  },
-  {
-   "key": "machine:NODE-unreal-pr:compile and test",
-   "cause": "machine",
-   "words": "Machine problem",
-   "check": "Compile and test",
-   "repo": "Acme/Game",
-   "base": "main",
-   "runner": "NODE-unreal-pr",
-   "tests": [],
-   "prs": [
-    {
-     "repo": "Acme/Game",
-     "number": 22,
-     "title": "Hair LODs",
-     "url": "https://github.com/Acme/Game/pull/22",
-     "job": 991,
-     "check": "Compile and test"
-    }
-   ],
-   "since": "2026-11-18T21:00:00Z",
-   "title": "PR #22: Compile and test gave no verdict on NODE-unreal-pr; re-run"
-  }
+  {"key": "own:example/harbor:compile and test:berths", "cause": "own", "words": "Own bug", "check": "Compile and test", "repo": "example/harbor", "base": "main", "runner": "", "tests": ["Berths.Lookup"],
+   "prs": [{"repo": "example/harbor", "number": 13, "title": "Berth map", "url": "https://github.com/example/harbor/pull/13", "job": 0, "check": "Compile and test"}],
+   "since": "2026-11-18T09:38:00Z", "title": "PR #13 fails Compile and test (Berths.Lookup)"},
+  {"key": "base:example/harbor:main:compile and test", "cause": "base", "words": "Base is red", "check": "Compile and test", "repo": "example/harbor", "base": "main", "runner": "", "tests": ["Tides.HighWater"],
+   "prs": [{"repo": "example/harbor", "number": 20, "title": "Dock list", "url": "https://github.com/example/harbor/pull/20", "job": 0, "check": "Compile and test"},
+    {"repo": "example/harbor", "number": 21, "title": "Route search", "url": "https://github.com/example/harbor/pull/21", "job": 0, "check": "Compile and test"}],
+   "since": "2026-11-18T10:05:00Z", "title": "2 PRs fail Compile and test (Tides.HighWater) because main is red"},
+  {"key": "machine:BUILD-01-windows-build:compile and test", "cause": "machine", "words": "Machine problem", "check": "Compile and test", "repo": "example/orchard", "base": "main", "runner": "BUILD-01-windows-build", "tests": [],
+   "prs": [{"repo": "example/orchard", "number": 22, "title": "Photo sizes", "url": "https://github.com/example/orchard/pull/22", "job": 991, "check": "Compile and test"}],
+   "since": "2026-11-18T10:52:00Z", "title": "PR #22: Compile and test gave no verdict on BUILD-01-windows-build; re-run"}
  ],
- "causes": {
-  "own": 1,
-  "base": 2,
-  "machine": 1,
-  "flaky": 0,
-  "cancelled": 0,
-  "red": 4,
-  "problems_own": 1
- },
+ "causes": {"own": 1, "base": 2, "machine": 1, "flaky": 0, "cancelled": 0, "red": 4, "problems_own": 1},
  "queue": {
   "pools": [
-   {
-    "name": "unreal-pr",
-    "labels": [
-     "unreal-pr"
-    ],
-    "workers": 2,
-    "online": 2,
-    "busy": 2,
-    "offline": 0,
-    "machines": [
-     "Gaming PC",
-     "SF-NODE-01"
-    ],
+   {"name": "windows-build", "labels": ["windows-build"], "workers": 2, "online": 2, "busy": 2, "offline": 0, "machines": ["Desk PC", "Build box"],
     "running": [
-     {
-      "repo": "Acme/Game",
-      "run": 7,
-      "name": "PR check",
-      "job": "Compile and test",
-      "pr": 12,
-      "url": "https://github.com/Acme/Game/actions/runs/7",
-      "runner": "MY-PC-unreal-pr",
-      "since": "2026-11-19T02:00:00Z",
-      "left": 1500,
-      "late": false
-     }
-    ],
+     {"repo": "example/harbor", "run": 7, "name": "PR check", "job": "Compile and test", "pr": 12, "url": "https://github.com/example/harbor/actions/runs/7", "runner": "DESK-PC-windows-build", "since": "2026-11-18T11:29:00Z", "left": 1500, "late": false},
+     {"repo": "example/harbor", "run": 31, "name": "Build and test", "job": "Build", "pr": 0, "url": "https://github.com/example/harbor/actions/runs/31", "runner": "BUILD-01-windows-build", "since": "2026-11-18T11:45:00Z", "left": 1500, "late": false}],
     "waiting": [
-     {
-      "repo": "Acme/Game",
-      "run": 8,
-      "name": "PR check",
-      "job": "Compile and test",
-      "pr": 13,
-      "branch": "wx",
-      "url": "https://github.com/Acme/Game/actions/runs/8",
-      "since": "2026-11-19T02:30:00Z",
-      "est": 3000,
-      "start_in": 1500,
-      "finish_in": 4500,
-      "waited": 1800
-     },
-     {
-      "repo": "Acme/Game",
-      "run": 11,
-      "name": "PR check",
-      "job": "Compile and test",
-      "pr": 20,
-      "branch": "lots",
-      "url": "https://github.com/Acme/Game/actions/runs/11",
-      "since": "2026-11-19T02:40:00Z",
-      "est": null,
-      "start_in": 2400,
-      "finish_in": null,
-      "waited": 1200
-     }
-    ],
-    "waiting_n": 2,
-    "wait_p50": 420,
-    "wait_p90": 3300,
-    "wait_n": 31,
-    "util": 0.71
-   },
-   {
-    "name": "unreal-light",
-    "labels": [
-     "unreal-light"
-    ],
-    "workers": 1,
-    "online": 0,
-    "busy": 0,
-    "offline": 1,
-    "machines": [
-     "NODE"
-    ],
-    "running": [],
-    "waiting": [],
-    "waiting_n": 0,
-    "wait_p50": null,
-    "wait_p90": null,
-    "wait_n": 0,
-    "util": null
-   }
+     {"repo": "example/harbor", "run": 8, "name": "PR check", "job": "Compile and test", "pr": 13, "branch": "codex/berth-map", "url": "https://github.com/example/harbor/actions/runs/8", "since": "2026-11-18T11:30:00Z", "est": 3000, "start_in": 1500, "finish_in": 4500, "waited": 1800},
+     {"repo": "example/orchard", "run": 51, "name": "PR check", "job": "Compile and test", "pr": 40, "branch": "photo-import", "url": "https://github.com/example/orchard/actions/runs/51", "since": "2026-11-18T11:48:00Z", "est": null, "start_in": 2400, "finish_in": null, "waited": 720}],
+    "waiting_n": 2, "wait_p50": 420, "wait_p90": 3300, "wait_n": 31, "util": 0.71},
+   {"name": "windows-light", "labels": ["windows-light"], "workers": 1, "online": 0, "busy": 0, "offline": 1, "machines": ["Spare laptop"], "running": [], "waiting": [], "waiting_n": 0, "wait_p50": null, "wait_p90": null, "wait_n": 0, "util": null}
   ],
   "cancelled": [
-   {
-    "repo": "Acme/Game",
-    "run": 9,
-    "name": "PR check",
-    "pr": 12,
-    "branch": "bus",
-    "url": "https://github.com/Acme/Game/actions/runs/9",
-    "at": "2026-11-19T01:00:00Z",
-    "how": "person",
-    "who": "ProjektPayne"
-   },
-   {
-    "repo": "Acme/Game",
-    "run": 10,
-    "name": "PR check",
-    "pr": 21,
-    "branch": "roads",
-    "url": "https://github.com/Acme/Game/actions/runs/10",
-    "at": "2026-11-19T00:30:00Z",
-    "how": "replaced",
-    "who": ""
-   }
+   {"repo": "example/harbor", "run": 9, "name": "PR check", "pr": 12, "branch": "claude/tide-tables", "url": "https://github.com/example/harbor/actions/runs/9", "at": "2026-11-18T10:35:00Z", "how": "person", "who": "robin"},
+   {"repo": "example/orchard", "run": 10, "name": "PR check", "pr": 22, "branch": "photo-sizes", "url": "https://github.com/example/orchard/actions/runs/10", "at": "2026-11-18T10:05:00Z", "how": "replaced", "who": ""}
   ],
   "holds": [],
   "waiting": 2
  },
- "alerts": {
-  "firing": [],
-  "pending": [],
-  "cleared": [
-   {
-    "key": "machine:Gaming PC",
-    "kind": "machine",
-    "group": "machine:Gaming PC",
-    "title": "Gaming PC stopped reporting",
-    "repo": "",
-    "cleared": 1795528200,
-    "fired": 1795527600,
-    "notify": true
-   }
-  ]
- },
- "schema": 2,
- "projects": [
-  {
-   "name": "Game",
-   "repos": [
-    "Acme/Game"
-   ]
-  }
- ]
+ "alerts": {"firing": [], "pending": [],
+  "cleared": [{"key": "machine:Desk PC", "kind": "machine", "group": "machine:Desk PC", "title": "Desk PC stopped reporting", "repo": "", "cleared": 1794999600, "fired": 1794999000, "notify": true}]}
 }
