@@ -21,13 +21,11 @@ module.exports = {
     while (walk.nextNode()) {
       const node = walk.currentNode.parentElement;
       if (!walk.currentNode.data.trim() || /^(SCRIPT|STYLE)$/.test(node.tagName) || !shown(node)) continue;
-      const icon = node.matches('.grip, .glyph, .ico, .j-ico, .mark, .pos') || node.matches('.stepper i') && !/\d/.test(node.textContent);
-      note(icon ? 'icon' : 'text', icon ? 3 : 4.5, getComputedStyle(node).color, node, behind(node));
+      note('text', 4.5, getComputedStyle(node).color, node, behind(node));
     }
-    for (const n of document.querySelectorAll('.dot, .state')) if (shown(n)) note('icon', 3, getComputedStyle(n).backgroundColor, n, behind(n.parentElement));
-    for (const n of document.querySelectorAll('.chev')) if (shown(n)) note('icon', 3, getComputedStyle(n).borderRightColor, n, behind(n));
-    for (const n of document.querySelectorAll('.icon-btn')) if (shown(n)) note('icon', 3, getComputedStyle(n).color, n, behind(n));
-    for (const n of document.querySelectorAll('input:not([type="checkbox"]), select, button.small, .filters button, .stepper i')) if (shown(n)) note('icon', 3, getComputedStyle(n).borderTopColor, n, behind(n.parentElement));
+    for (const n of document.querySelectorAll('.dot, .sw, .bars i:not(.x), .hours i:not(.zero)')) if (shown(n)) note('icon', 3, getComputedStyle(n).backgroundColor, n, behind(n.parentElement));
+    for (const n of document.querySelectorAll('svg.i')) if (shown(n)) note('icon', 3, getComputedStyle(n).color, n, behind(n));
+    for (const n of document.querySelectorAll('input:not([type="checkbox"]), select, button:not(.sw, .r, .icon-btn, .seg button, .primary), .button:not(.primary), .seg')) if (shown(n)) note('icon', 3, getComputedStyle(n).borderTopColor, n, behind(n.parentElement));
     return out;
   },
   small() {
@@ -47,7 +45,7 @@ module.exports = {
     const out = document.documentElement.scrollWidth > wide ? ['the page is ' + document.documentElement.scrollWidth + ' wide'] : [];
     for (const n of document.querySelectorAll('header *, main *')) {
       const r = n.getBoundingClientRect();
-      if (r.width && r.right > wide + 1 && n.checkVisibility() && !n.closest('.filters')) out.push(n.tagName + '.' + n.className + ' "' + n.textContent.trim().slice(0, 24) + '" to ' + Math.round(r.right));
+      if (r.width && r.right > wide + 1 && n.checkVisibility() && !n.closest('.tabs, .sc, pre')) out.push(n.tagName + '.' + n.className + ' "' + n.textContent.trim().slice(0, 24) + '" to ' + Math.round(r.right));
     }
     return out.slice(0, 8);
   },
