@@ -212,10 +212,15 @@ class Stages:
             entry = self.jobs.get(job) or {}
             best = max((entry.get(s) or [] for s in ("work", "phase", "log")), key=len)
             rows = [dict(r) for r in best]
-            if not any(r["state"] == "running" for r in rows):      # another source may know what runs now, and its count
-                now = next((r for s in ("work", "phase") for r in reversed(entry.get(s) or []) if r["state"] == "running"), None)
-                if now and (now["started"] or 0) >= max((r["ended"] or r["started"] or 0 for r in rows), default=0) - 5:
-                    rows.append(dict(now))
+            if best is not entry.get("log"):
+                return rows
+            # Its running row is the newest output it knows, which may be long over. What began last is what runs now.
+            now = max((r for s in ("work", "phase") for r in entry.get(s) or [] if r["state"] == "running" and r["started"]),
+                      key=lambda r: r["started"], default=None)
+            old = [r for r in rows if r["state"] == "running"]
+            if now and all(now["started"] > (r["started"] or 0) for r in old) and \
+                    now["started"] >= max((r["ended"] or 0 for r in rows), default=0) - 5:
+                rows = [r for r in rows if r not in old] + [dict(now)]
             return rows
 
     def save(self) -> None:
