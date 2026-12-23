@@ -17,8 +17,9 @@ SLOW = 2.0                   # times the usual time
 WAIT_TIMES, WAIT_LEAST = 3, 30 * 60
 NO_RUNNER = 2 * 60           # a runner that restarts is away for a moment
 IDLE_RUNNER, IDLE_WAITED = 3 * 60, 5 * 60
-# Waits that are part of a normal day, however long: a game in progress, behind another job, held on purpose, an approval.
-NORMAL_WAIT = re.compile(r"\bgames?\b|\bplaying\b|\bbehind\b|\bslot\b|\bheld\b|\bapproval\b", re.I)
+# Waits that are part of a normal day, however long: a game in progress, behind another job (that job
+# has its own row, and its own alert when it is the one that is stuck), held on purpose, an approval.
+NORMAL_WAIT = re.compile(r"\bgames?\b|\bplaying\b|\bbehind\b|\bslot\b|\bheld\b|\bapproval\b|\bto finish\b", re.I)
 
 
 def span(s) -> str:
@@ -111,10 +112,10 @@ def _waiting(g, say) -> dict:
         return say("stuck", "runner-idle", "Stuck: a free runner is not taking it",
                    f"{g('idle_runner') or 'A runner'} has its labels and has been idle for {span(g('idle_for'))}.",
                    "idle_runner", "idle_for", "wants", "waited")
-    what = reason or (f"{holder} to finish" if holder else None)
+    what = re.sub(r"^waiting for\s+", "", reason or "", flags=re.I).rstrip(". ") or (f"{holder} to finish" if holder else None)
     says = f"Waiting for {what}." if what else "What it waits for is not known."
     unknown = () if what else ("what it waits for",)
-    if g("normal_wait"):
+    if g("normal_wait") or g("holder_alive"):
         return say("waiting", "normal-wait", "Waiting", says + (f" {span(waited)} so far." if waited is not None else ""),
                    "waiting_for", "holder", "waited", unknown=unknown)
     usual = g("usual_wait")

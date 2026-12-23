@@ -2,7 +2,7 @@
 
 The portal is the same page as the desktop window, served by Fletchery itself for your phone. On an iPhone you add it
 to the Home Screen from Safari and it opens like an app: no App Store, no Apple developer account. It has six tabs
-([Work](#the-work-tab), [Machines](#the-machines-tab), Issues, Builds, [Activity](#the-activity-tab) and
+([Activity](#the-activity-tab), where it opens, [Work](#the-work-tab), [Machines](#the-machines-tab), Issues, Builds and
 [Settings](#the-settings-tab)), the same controls as the window (start, stop and repeat builds, pause machines, cancel
 or re-run Actions runs, restart Fletchery), and notifications when a build finishes or something gets stuck. Only the
 merge helper's API key is entered on the PC itself.
@@ -126,6 +126,9 @@ runs and the agent working on it are one row. An alert is on the row of the work
 | **Waiting** | What each one waits for. Waiting for a game to close or behind another job is normal, however long |
 | **Coding** | Agents working on something that has no pull request yet |
 | **Finished today** | Merged, done or cancelled |
+
+Click a section's heading to fold it away, and again to open it. Its count stays, and this device remembers the choice.
+Folding changes only this list: the badge and notifications still count everything.
 
 When two or more pull requests fail only because the branch they merge into fails, they are under that branch's row:
 **2 pull requests fail with it** opens them. They count as one in the heading and on the tab. A pull request that also

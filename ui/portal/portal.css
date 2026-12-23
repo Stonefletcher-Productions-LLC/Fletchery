@@ -54,7 +54,7 @@ main:focus, h1:focus { outline: none; }
 
 /* The bar on top: where you are, and whether the PC and GitHub answer */
 .top { position: sticky; top: 0; z-index: 5; background: var(--bar); color: #fff; display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px;
-  padding: calc(env(safe-area-inset-top) + 4px) max(12px, env(safe-area-inset-right)) 4px max(14px, env(safe-area-inset-left)); }
+  padding: calc(env(safe-area-inset-top) + 4px) max(12px, env(safe-area-inset-right), (100% - 98rem) / 2) 4px max(14px, env(safe-area-inset-left), (100% - 98rem) / 2); }
 .top :focus-visible { outline-color: #70DCC1; outline-offset: -3px; }
 .brand { display: flex; align-items: center; gap: 8px; min-height: 44px; color: #fff; text-decoration: none; font-weight: 700; font-size: 1rem; }
 .fresh { font-size: .8125rem; color: #B9C7D3; display: flex; flex-wrap: wrap; gap: 0 14px; min-width: 0; flex: 1 1 6rem; }
@@ -73,7 +73,7 @@ main:focus, h1:focus { outline: none; }
 #b-work, #b-activity { background: #FFB782; }
 #b-builds { background: #70DCC1; }
 
-main { padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+main { max-width: 98rem; margin: 0 auto; padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 .notice { margin: 10px 14px; border-radius: 9px; padding: 9px 13px; background: var(--hold-bg); color: var(--hold); border: 1px solid currentColor; overflow-wrap: anywhere; }
 .notice.bad { background: var(--blocked-bg); color: var(--blocked); }
 .page .notice { margin: 10px 0; }
@@ -135,7 +135,12 @@ progress { flex: 0 1 18rem; min-width: 6rem; height: 8px; accent-color: var(--ac
 .list { background: var(--panel); min-width: 0; }
 .pick { display: flex; gap: 8px; padding: 9px 10px; border-bottom: 1px solid var(--rule); }
 .pick select { flex: 1 1 0; }
-.g { font-size: .8125rem; color: var(--muted); margin: 0; padding: 13px 13px 4px; }
+.g { font-size: .8125rem; color: var(--muted); margin: 0; }
+.g button { display: flex; align-items: center; justify-content: flex-start; gap: 6px; width: 100%; min-height: 44px; padding: 6px 13px 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.g button::after { content: "›"; flex: none; width: 1em; margin-left: auto; font-size: 1.25em; line-height: 1; text-align: center; }
+.g button[aria-expanded="true"]::after { transform: rotate(90deg); }
+.g button:hover { background: var(--soft); }
+.g button:focus-visible { outline-offset: -3px; }
 .j { display: grid; grid-template-columns: 15px minmax(0, 1fr); gap: 1px 9px; align-items: center; padding: 8px 12px 9px 10px; border-left: 3px solid transparent; color: var(--ink); text-decoration: none; min-height: 44px; }
 .j:hover { background: var(--soft); }
 .j[aria-current] { background: var(--sel); border-color: var(--accent); }
@@ -216,7 +221,7 @@ progress { flex: 0 1 18rem; min-width: 6rem; height: 8px; accent-color: var(--ac
 .stages .now, .stages .failed { color: var(--ink); font-weight: 600; }
 
 /* The other tabs */
-.page { padding: 18px 14px 32px; max-width: 78rem; }
+.page { padding: 18px 14px 32px; max-width: 78rem; margin: 0 auto; }
 .page > h1 { margin-bottom: 4px; }
 .box .m { padding: 13px 14px; border-top: 1px solid var(--rule); }
 .box .m:first-child { border-top: 0; }
@@ -294,6 +299,8 @@ dialog .field { margin-top: 14px; }
 .toast.bad { background: #6E1626; }
 body:not(.desktop) .desk-only { display: none; }
 
+body:not([data-tab="work"], [data-tab="activity"]) #gate { display: none; }
+
 /* ---- by width ---- */
 @media (max-width: 759.98px) {
   body.job-open .list, body:not(.job-open) .job { display: none; }
@@ -354,6 +361,7 @@ body:not(.desktop) .desk-only { display: none; }
   .job > .job-main { grid-column: 1; }
   .job > .job-side { grid-column: 2; }
 }
+@media (min-width: 98rem) { .list { border-left: 1px solid var(--rule); } }
 /* A finger needs more room than a mouse */
 @media (max-width: 759.98px), (pointer: coarse) {
   :root { --tap: 44px; }

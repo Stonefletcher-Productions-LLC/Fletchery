@@ -56,11 +56,11 @@ from then on. To update, pull and run the installer again without `-Profile`.
 
 | Screen | What it shows |
 |---|---|
+| **Activity** | Merges, waiting times, what was cancelled and by whom, Fletchery's own health and log |
 | **Work** | One row for each pull request, run, build, coding agent and local job, in five groups: Needs attention, Running, Waiting, Coding, Finished today. A row opens its steps, log, last runs, the reason for its state, and its buttons (cancel, re-run, snooze) |
 | **Machines** | What each machine does now and next, its processor, memory and disks, its runners, and which machines can take which kind of job |
 | **Issues** | GitHub issues of all your repositories, with search |
 | **Builds** | Start a build now, later or every day; finished builds with their downloads |
-| **Activity** | Merges, waiting times, what was cancelled and by whom, Fletchery's own health and log |
 | **Settings** | GitHub account, merge helper, automatic repairs, notifications, colours |
 
 "Stuck" needs evidence, such as no new log line and almost no processor use, or a process that is gone. A job that only
