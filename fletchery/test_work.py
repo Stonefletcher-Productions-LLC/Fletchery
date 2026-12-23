@@ -583,6 +583,10 @@ class Local(Base):
         r = self.one()
         self.assertEqual((r["state"], r["waitingFor"], r["health"]), ("waiting", "a game to close", "waiting"))
 
+    def test_a_reason_never_says_waiting_for_twice(self):
+        self.put(waitingFor={"reason": 'Waiting for "Film the harbor" to finish.', "since": at(300)})
+        self.assertEqual(self.one()["waitingFor"], '"Film the harbor" to finish')   # the screens add their own "for"
+
     def test_why_it_is_on_its_machine(self):
         self.put(state="waiting", waitingFor={"reason": "a free PC"}, machineWhy="It stays on Slipway: D:\\Harbor\\film is only there\n" + "x" * 400)
         rid = self.one()["id"]

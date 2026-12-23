@@ -22,6 +22,11 @@ IDLE_RUNNER, IDLE_WAITED = 3 * 60, 5 * 60
 NORMAL_WAIT = re.compile(r"\bgames?\b|\bplaying\b|\bbehind\b|\bslot\b|\bheld\b|\bapproval\b|\bto finish\b", re.I)
 
 
+def plain_reason(text) -> str:
+    """What something waits for, without the "Waiting for" its source may have put in front: every screen adds its own."""
+    return re.sub(r"^waiting for\s+", "", str(text or "").strip(), flags=re.I).rstrip(". ")
+
+
 def span(s) -> str:
     s = int(s)
     if s < 90:
@@ -112,7 +117,7 @@ def _waiting(g, say) -> dict:
         return say("stuck", "runner-idle", "Stuck: a free runner is not taking it",
                    f"{g('idle_runner') or 'A runner'} has its labels and has been idle for {span(g('idle_for'))}.",
                    "idle_runner", "idle_for", "wants", "waited")
-    what = re.sub(r"^waiting for\s+", "", reason or "", flags=re.I).rstrip(". ") or (f"{holder} to finish" if holder else None)
+    what = plain_reason(reason) or (f"{holder} to finish" if holder else None)
     says = f"Waiting for {what}." if what else "What it waits for is not known."
     unknown = () if what else ("what it waits for",)
     if g("normal_wait") or g("holder_alive"):
