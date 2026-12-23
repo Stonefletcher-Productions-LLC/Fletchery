@@ -50,7 +50,7 @@ function Get-Said([string]$Label) {
 
 $Worker = Join-Path $Root 'worker.ps1'
 @'
-param([string]$Module, [string]$Folder, [string]$Name, [string]$Project, [int]$HoldMs, [int]$Rank = 2, [string]$Log, [double]$Wait = 2)
+param([string]$Module, [string]$Folder, [string]$Name, [string]$Project, [int]$HoldMs, [int]$Rank = 2, [string]$Log, [double]$Wait = 5)
 $ErrorActionPreference = 'Stop'
 function global:Get-CimInstance {
     # Real processes, without another account's Unreal: reclaiming rightly refuses while one of those cannot be inspected.
@@ -61,6 +61,7 @@ $Hold = Enter-FletcheryQueue -Paths (Get-FletcheryQueuePaths -Folder $Folder) -P
 try {
     [IO.File]::WriteAllText((Join-Path $Log "$([datetime]::UtcNow.Ticks)-start-$Name"), '')
     Start-Sleep -Milliseconds $HoldMs
+    while (Test-Path -LiteralPath (Join-Path $Log "keep-$Name")) { Start-Sleep -Milliseconds 100 }      # until the test lets it go
     [IO.File]::WriteAllText((Join-Path $Log "$([datetime]::UtcNow.Ticks)-end-$Name"), '')
 } finally { Exit-FletcheryQueue $Hold }
 '@ | Set-Content -LiteralPath $Worker
@@ -188,7 +189,8 @@ try {
 
     # ---- taking turns ----
     $Q = New-Folder 'turns'; $Paths = Get-FletcheryQueuePaths -Folder $Q; $Log = New-Folder 'turns-log'
-    $First = Start-Worker $Q 'first' $Log -HoldMs 6000
+    $Keep = Join-Path $Log 'keep-first'; [IO.File]::WriteAllText($Keep, '')      # a fixed time was too short on a busy machine
+    $First = Start-Worker $Q 'first' $Log
     Wait-Until { Test-Path -LiteralPath $Paths.LeaseFile } 'the first worker'
     $All = @($First)
     foreach ($Name in 'second', 'third') {
@@ -199,6 +201,7 @@ try {
     Wait-Until { @(Get-FletcheryQueueTickets $Paths).Count -eq 3 } 'the build''s ticket'
     $Status = Get-FletcheryQueueStatus $Paths
     Assert (-not $Status.free -and $Status.holderAlive -and $Status.waiting.Count -eq 3 -and $Status.waiting[0].purpose -match 'build' -and $Status.waiting[1].project -eq 'Quarry') 'status shows the holder, the line and each project'
+    Remove-Item -LiteralPath $Keep
     foreach ($Process in $All) { if (-not $Process.WaitForExit(90000)) { throw 'FAILED: a worker did not end' } }
     Assert ((Get-Order $Log) -join ' ' -eq 'start-first end-first start-build end-build start-second end-second start-third end-third') 'builds first, then first come first served, across two projects'
     $Log = New-Folder 'crowd-log'
