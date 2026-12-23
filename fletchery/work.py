@@ -452,6 +452,7 @@ class Builder:
         bases = {(c.repo.lower(), c.base) for c in self.cards.values() if c.kind == "pr" and c.base}
         for repo, runs in self.w["runs"].items():
             newest: dict = {}
+            passed: set = set()       # (check, branch) that a newer run already passed, whatever started that run
             for r in sorted((r for r in runs if type(r.get("id")) is int), key=lambda r: -r["id"]):
                 if r["id"] in self.by_run:
                     continue
@@ -477,6 +478,13 @@ class Builder:
                 same = (check_name(r), branch, event, devwatch._workload(str(r.get("display_title") or "")) if event == "workflow_dispatch" else "")
                 replaced = same in newest
                 newest.setdefault(same, r)
+                # A run started by hand clears a scheduled or pushed failure too. One with a title of its own may have
+                # checked something else, so it counts only for its like.
+                plain = event != "workflow_dispatch" or r.get("display_title") in (None, "", r.get("name"))
+                if plain and (check_name(r), branch) in passed:
+                    replaced = True
+                if plain and r.get("conclusion") == "success":
+                    passed.add((check_name(r), branch))
                 ended = ts(r.get("updated_at"))
                 result = r.get("conclusion")
                 if not active and (result == "skipped" or ended < self.w["day"] and (
