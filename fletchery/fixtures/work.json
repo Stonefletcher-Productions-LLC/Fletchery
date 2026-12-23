@@ -927,36 +927,36 @@
    },
    {
     "id": "agent-67969dda0e801f93",
-    "group": "coding",
-    "state": "coding",
-    "title": "Fog rolls in at night",
+    "group": "pushed",
+    "state": "pushed",
+    "title": "claude/fog",
     "project": "Harbor",
     "repo": "example/harbor",
     "pr": null,
     "branch": "claude/fog",
     "base": null,
-    "step": "writing the fog shader",
-    "since": "2026-11-16T19:16:00Z",
+    "step": null,
+    "since": "2026-11-16T15:00:00Z",
     "url": "https://github.com/example/harbor/tree/claude/fog",
     "agents": [
      {
       "name": "Claude",
-      "state": "working",
-      "since": "2026-11-16T19:16:00Z",
-      "note": "writing the fog shader"
+      "state": "pushed",
+      "since": "2026-11-16T15:00:00Z",
+      "note": null
      }
     ],
     "snoozed": null,
     "kind": "agent",
     "machine": "Desk PC",
-    "last": "2026-11-16T19:59:00Z",
+    "last": "2026-11-16T15:00:00Z",
     "waitingFor": null,
     "health": null,
     "note": null,
     "progress": null,
     "workKind": null,
     "version": null,
-    "stale": 0
+    "stale": 2
    },
    {
     "id": "pr-36028c4828e7a98c",

@@ -180,7 +180,7 @@ progress { flex: 0 1 18rem; min-width: 6rem; height: 8px; accent-color: var(--ac
 .v-stuck, .v-offline, .v-needs { background: var(--blocked-bg); } .v-failed { background: var(--failed-bg); } .v-running, .v-done, .v-coding { background: var(--running-bg); }
 .v-waiting { background: var(--queued-bg); } .v-starved, .v-slow, .v-look { background: var(--hold-bg); }
 .v-starved { border: 1px dashed var(--hold); }
-.v-offline, .v-cancelled, .v-notrun { background: var(--panel); border: 1px solid var(--edge); }
+.v-offline, .v-cancelled, .v-notrun, .v-pushed { background: var(--panel); border: 1px solid var(--edge); }
 .job-top > * + .sub { margin-top: 8px; }
 .job-top > .where { margin-top: 3px; }
 .agents { margin-top: 10px; display: grid; gap: 4px; overflow-wrap: anywhere; }
