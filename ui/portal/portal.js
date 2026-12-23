@@ -409,7 +409,7 @@
     const times = busy ? [e.elapsedSeconds != null ? words(e.elapsedSeconds) + ' so far' : '', e.usualSeconds != null ? 'usually ' + words(e.usualSeconds) : ''].filter(Boolean) : [];
     const head = [backLink(), el('h1', {key: 'title', id: 'jobTitle', tabindex: '-1', text: r.title}), where,
       el('div', {class: 'verdict v-' + v.state, key: 'verdict'}, shape(v.state), el('b', {text: v.head}), times.length ? el('span', {class: 'side sub', text: times.join(', ')}) : null,
-        busy && r.step ? el('p', {class: 'step', text: 'Now: ' + r.step}) : null, v.why ? el('p', {text: v.why}) : null,
+        busy && v.state !== 'stuck' && r.step ? el('p', {class: 'step', text: 'Now: ' + r.step}) : null, v.why ? el('p', {text: v.why}) : null,
         n ? el('div', {class: 'progress'}, p.total ? el('progress', {max: p.total, value: p.done, 'aria-label': n}) : null,
           String(v.why).includes(n) ? null : el('span', {text: n + (d.evidence.etaSeconds != null ? ', about ' + words(d.evidence.etaSeconds) + ' left' : '')})) : null)];
     const facts = d.facts.length ? el('section', {key: 'facts'}, el('h2', {text: 'Details'}),
