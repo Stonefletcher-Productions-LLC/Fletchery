@@ -105,7 +105,8 @@ Being slow is never "stuck". Stuck needs one of these:
 
 `starved` means it is alive but gets almost no processor time on a machine that is full: `state` stays `running`, the row
 moves to `attention`, and `busyWith` names what uses the rest. When the processor use or the age of the log is not known,
-the verdict is `slow` at most, and `unknown` says what is missing.
+the verdict is `slow` at most, and `unknown` says what is missing. `slow` also says when the machine itself is
+overloaded: its processor, or the memory it can promise to programs, is at least 90% taken.
 
 ### What it costs
 

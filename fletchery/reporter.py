@@ -40,6 +40,7 @@ show it: the project's own .fletchery/progress.json is used when it is not set (
 Set runnerRoots to the local GitHub runner installation paths if the PR runner is outside the default
 UnrealPR folder beside the queue folder. Only matched job progress is sent.
 "progress" lists which log lines count as progress of the job that holds the machine (jobwatch.py shows the format).
+A build log with lines such as "[55/89] Compile ..." needs no setting; "buildLogs" names other places, false turns it off.
 PARTS below are the files this one needs beside it.
 
 Standard library only."""
@@ -66,11 +67,11 @@ import machine_queue as mq  # noqa: E402
 import restart as restartmod  # noqa: E402
 from jobwatch import JobWatch  # noqa: E402
 
-VERSION = "10"  # 10: how the job that holds the machine is doing (jobwatch.py, sysinfo.py); 9: the Fletchery queue through machine_queue.py, step names from progress.json; 6: boot time and restart requests (restart.py); 7: stuck files and presence (unjam.py);
+VERSION = "11"  # 11: the checkout's repository and its build log (jobwatch.py); 10: how the job that holds the machine is doing (jobwatch.py, sysinfo.py); 9: the Fletchery queue through machine_queue.py, step names from progress.json; 6: boot time and restart requests (restart.py); 7: stuck files and presence (unjam.py);
 #              8: open Claude Code sessions
 WINDOWS = os.name == "nt"
 FRESH = 180                     # seconds an activity file stays valid without a rewrite
-PARTS = ("reporter.py", "restart.py", "machine_queue.py", "jobwatch.py", "sysinfo.py")     # copied to a machine together
+PARTS = ("reporter.py", "restart.py", "machine_queue.py", "jobwatch.py", "sysinfo.py", "privacy.py")     # copied to a machine together
 LOCK_PORT = 8779                # one reporter per machine: the second one cannot bind and exits
 SESSIONS_EVERY = 30             # seconds between `claude agents --json` calls (it starts a program)
 MAX_SESSIONS = 40               # sessions sent in one report
@@ -881,7 +882,7 @@ class Reporter:
         if roots is None:
             roots = [str(self.queue.folder.parent / "UnrealPR")] if self.queue else []
         self.runner_logs = RunnerLogProgress(roots)
-        self.jobwatch = JobWatch(cfg.get("progress"))
+        self.jobwatch = JobWatch(cfg.get("progress"), logs=cfg.get("buildLogs"))
         self.runner_roots = roots
         self.stuck = (0.0, None)   # (scanned at, stuck_files())
         self.cpu = Cpu()

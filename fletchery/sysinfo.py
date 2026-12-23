@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 WINDOWS = os.name == "nt"
+LITTLE = 0.25            # cores: below this a process looks idle or starved
 START_SLACK = 2.0        # seconds two clocks may round a process's start time apart
 
 if WINDOWS:
@@ -130,15 +131,18 @@ class CpuMeter:
         self.now: dict = {}         # pid -> (parent, name, start, cpu)
         self.cores: dict = {}       # (pid, start) -> cores over the last interval
         self.members: dict = {}     # (root pid, root start) -> {(pid, start)}
+        self.blind: set = set()     # parents of programs this account may not look at (another account's, the system's)
 
     def sample(self) -> None:
         at, table = self.clock(), self.table()
         before, self.now = self.now, {}
         span = at - self.at
-        self.at, self.cores = at, {}
+        self.at, self.cores, self.blind = at, {}, set()
         for pid, (parent, name) in table.items():
             got = self.times(pid) if pid else None
             if not got:
+                if got is None and pid:
+                    self.blind.add(parent)
                 continue
             self.now[pid] = (parent, name, *got)
             old = before.get(pid)
@@ -147,7 +151,8 @@ class CpuMeter:
         self.members = {k: v for k, v in self.members.items() if any(p in self.now and self.now[p][2] == s for p, s in v)}
 
     def tree(self, pid: int) -> float | None:
-        """Cores used by this process and everything it started, or None before the second sample."""
+        """Cores used by this process and everything it started. None before the second sample, and when it looks idle but
+        started a program whose processor time cannot be read: that one may be doing the work."""
         root = self.now.get(pid)
         if not root or (pid, root[2]) not in self.cores:
             return None
@@ -162,7 +167,8 @@ class CpuMeter:
                 if kid not in known and kid[1] >= s:      # older than its "parent": that number was used again
                     known.add(kid)
                     todo.append(kid)
-        return round(sum(self.cores.get(m, 0.0) for m in known), 2)
+        cores = round(sum(self.cores.get(m, 0.0) for m in known), 2)
+        return None if cores < LITTLE and any(p in self.blind for p, _ in known) else cores
 
     def busiest(self, count: int = 3, besides: int = 0) -> list:
         """The programs using the most processor time, by program name, without the tree of `besides`."""

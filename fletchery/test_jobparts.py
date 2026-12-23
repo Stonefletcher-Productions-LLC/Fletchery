@@ -264,6 +264,19 @@ class Process(unittest.TestCase):
         self.assertEqual((m.tree(1), m.busiest(besides=1)), (2.5, [{"name": "game.exe", "cores": 8.0}]))
         self.assertIsNone(m.tree(99))
 
+    def test_an_unreadable_child_is_never_idle(self):
+        now, cpu = [100.0], {1: 0.0, 3: 0.0}
+        table = {1: (0, "wrapper.exe"), 2: (1, "service-build.exe"), 3: (0, "other.exe")}
+        m = sysinfo.CpuMeter(lambda: table, lambda pid: (10.0, cpu[pid]) if pid in cpu else None, lambda: now[0])
+        m.sample()
+        now[0] += 10
+        m.sample()
+        self.assertEqual((m.tree(1), m.tree(3)), (None, 0.0))
+        now[0] += 10
+        cpu[1] = 20.0                                         # busy enough by itself: at least this much
+        m.sample()
+        self.assertEqual(m.tree(1), 2.0)
+
 
 class Watched(Folder):
     CONF = [{"stage": "Import art", "file": "Import*.log", "folder": "Saved", "line": r"^DONE (\w+)", "total": r"^TOTAL (\d+)", "done": "^ALL DONE",
@@ -287,6 +300,65 @@ class Watched(Folder):
         self.assertNotIn(self.dir.name, json.dumps(got))
         self.assertNotIn("stages", w.observe(7, [str(self.dir)], time.time() + 60))      # an earlier job's file
         self.assertNotIn("stages", jobwatch.JobWatch(None, meter=meter).observe(7, [str(self.dir)], start))
+
+    METER = SimpleNamespace(sample=lambda: None, tree=lambda pid: None, busiest=lambda **k: [])
+
+    def look(self, start=60, **k):
+        return jobwatch.JobWatch(meter=self.METER, **k).observe(7, str(self.dir), time.time() - start)
+
+    def test_a_build_log_counts_without_settings(self):
+        logs = self.dir / "Saved" / "Logs"
+        logs.mkdir(parents=True)
+        log = logs / "Build_Harbor.log"
+        log.write_text("Building\n[7/89] Compile [x64] Dock.cpp\n[8/89] Compile [x64] D:\\My Work\\Hull.cpp -DKEY=abc\n[9/8", encoding="utf-8")
+        got = self.look()
+        self.assertEqual({k: got["log"][k] for k in ("done", "total", "unit", "step")}, {"done": 8, "total": 89, "unit": "steps", "step": "Compile Hull.cpp"})
+        self.assertNotIn(self.dir.name, json.dumps(got))
+        self.assertNotIn("log", self.look(start=-60))                     # an earlier job's log
+        self.assertNotIn("log", self.look(logs=False))
+        self.assertNotIn("log", self.look(logs=[{"folder": "out", "file": "*.log"}]))
+        self.assertEqual(self.look(logs=[{"folder": "Saved/Logs", "file": "Build*.log", "line": r"^\[(\d+)/(\d+)\]"}])["log"]["step"], "")
+        old = time.time() - 600
+        os.utime(log, (old, old))                                         # a later log that counts nothing: another part of the job
+        (logs / "Cook.log").write_text("Cooking\n[12/5] no count\n", encoding="utf-8")
+        got = self.look(start=3600)["log"]
+        self.assertEqual((got["file"], got["line"], "done" in got), ("Cook.log", "no count", False))
+        (logs / "Cook.log").write_bytes(b"\xff\xfe" + "[3/4] Pack\r\n".encode("utf-16-le"))
+        self.assertEqual(self.look()["log"]["step"], "Pack")
+        said = []
+        self.assertEqual(jobwatch.build_logs([{"file": "../x"}, {"file": "x", "folder": "/up"}, {"file": "x", "line": "one"}, 5], said.append), [])
+        self.assertEqual(len(said), 4)
+
+    def test_any_newest_log_gives_its_name_and_last_line(self):
+        logs = self.dir / "Saved" / "Logs"
+        logs.mkdir(parents=True)
+        (logs / "Import-01234567-89ab-cdef-0123-456789abcdef.log").write_text(
+            "[2026.12.01-10.00.00:123][  0]LogImport: Sail 4 read from D:/Harbor/sails/four.fbx, token=abc\n[2026.12.01-10.00.01:123][  1]\n=====\nhalf a li", encoding="utf-8")
+        (logs / "Older.log").write_text("Old\n", encoding="utf-8")
+        os.utime(logs / "Older.log", (time.time() - 30, time.time() - 30))
+        got = self.look()["log"]
+        self.assertEqual(got["file"], "Import.log")
+        self.assertNotIn("abc", json.dumps(got))
+        self.assertEqual(got.get("line"), None)                           # the only line that says something held a credential
+        with open(next(logs.glob("Import*")), "a", encoding="utf-8") as f:
+            f.write("ne\n[2026.12.01-10.00.02:123][  2]LogImport: Sail 5 read from D:/Harbor/sails/five.fbx\n")
+        self.assertEqual(self.look()["log"]["line"], "LogImport: Sail 5 read from [a folder]")
+        with mock.patch.multiple(jobwatch, clean=None, scrub_log=None):   # a machine without privacy.py sends no text
+            self.assertEqual(list(self.look()["log"]), ["at"])
+
+    def test_the_repository_of_a_checkout_or_worktree(self):
+        main, tree = self.dir / "main", self.dir / "slot"
+        (main / ".git" / "worktrees" / "slot").mkdir(parents=True)
+        (tree / "Saved").mkdir(parents=True)
+        (main / ".git" / "config").write_text('[core]\n\tbare = false\n[remote "fork"]\n\turl = https://github.com/Someone/Else.git\n[remote "origin"]\n'
+                                              '\tfetch = x\n\turl = https://user:pass@github.com/Tidewater-Games/Harbor.git\n', encoding="utf-8")
+        (main / ".git" / "worktrees" / "slot" / "commondir").write_text("../..\n", encoding="utf-8")
+        (tree / ".git").write_text(f"gitdir: {(main / '.git' / 'worktrees' / 'slot').as_posix()}\n", encoding="utf-8")
+        for folder in (main, tree, tree / "Saved"):
+            self.assertEqual(jobwatch.repository(str(folder)), "Tidewater-Games/Harbor")
+        (main / ".git" / "config").write_text('[remote "origin"]\n\tfetch = x\n[remote "b"]\n\turl = https://github.com/A/B\n', encoding="utf-8")
+        self.assertIsNone(jobwatch.repository([str(tree)]))
+        self.assertIsNone(jobwatch.repository(["relative", 5, "//share/x"]))
 
     def test_wrong_settings_are_left_out(self):
         said = []

@@ -373,6 +373,69 @@ class Queue(Base):
         self.assertNotIn("PRIVATE", json.dumps(self.view))
 
 
+class Holds(Base):
+    """A job that holds a machine and is no GitHub run: what the machine says of it is shown, and else one plain sentence."""
+    def hold(self, title="Tools\\Build.ps1", minutes=30, machine=50, version="11", act=None, stats=None, **work_):
+        self.make(conf=getattr(self, "detail", None))
+        rec = {"purpose": title, "since": at(minutes), "alive": True, "owner": "local", "project": ""}
+        for i in range(25):
+            if work_:
+                rec["work"] = {"at": at(0), **work_}
+            self.live.report(stats={"cpu": machine, **(stats or {})}, lease=rec, version=version)
+            self.live.reports["TIDE-01"]["at"] = devwatch.now_iso_at(self.now)
+            self.w.observe()
+            self.now += 15
+        a = {"title": title, "kind": "working", "since": at(minutes), "reservation_holder": True, "alive": True, "detail": "holds the machine", **(act or {})}
+        r = self.one({"machines": [{"name": "Slipway", "host": "TIDE-01", "online": True, "last_report": devwatch.now_iso_at(self.now), "activities": [a]}]})
+        return r, self.w.job(r["id"])
+
+    def log(self, **over):
+        return {"at": at(-6), "started": at(29), "done": 55, "total": 89, "unit": "steps", "step": "Compile Hull.cpp", **over}
+
+    def test_a_local_build_shows_project_step_and_count(self):
+        r, d = self.hold(repo=REPO, cpu_cores=6.0, log=self.log())
+        self.assertEqual((r["project"], r["step"], r["progress"]), ("Harbor", "Compile Hull.cpp", {"done": 55, "total": 89, "unit": "steps"}))
+        self.assertEqual((d["verdict"]["state"], d["evidence"]["cpuCores"], d["evidence"]["unknown"], d["partial"]), ("running", 6.0, [], []))
+        self.assertIsNotNone(d["evidence"]["lastLogAt"])
+
+    def test_a_job_that_says_nothing_gets_one_sentence(self):
+        r, d = self.hold(title="Lantern battle-c (7746175b)", version="8")
+        self.assertEqual((r["project"], r["step"], r["progress"]), ("Lantern", None, None))
+        self.assertEqual(d["verdict"]["why"], "This job gives no details: it was started on Slipway itself, not by GitHub, and has held it for 36 min.")
+        self.assertEqual(d["partial"], ["Slipway runs an older reporter (version 8), which cannot send this job's steps, log or processor use"])
+
+    def test_a_title_that_names_two_projects_or_a_part_of_one_proves_nothing(self):
+        for title in ("Lantern art for Harbor", "Harbor-tools build", "Harbormaster", "D:/Harbor/x.ps1"):
+            self.live = Live()
+            self.assertIsNone(self.hold(title=title)[0]["project"], title)
+        self.live = Live()
+        self.assertEqual(self.hold(act={"project": "tidewater-games/lantern"})[0]["project"], "Lantern")
+
+    def test_no_processor_time_is_unknown_not_idle(self):
+        r, d = self.hold(cpu_cores=0.0, log=self.log(at=at(25)))
+        self.assertEqual((r["state"], d["verdict"]["rule"], d["evidence"]["cpuCores"]), ("running", "quiet", None))
+        self.live = Live()
+        self.now = NOW
+        r, d = self.hold(cpu_cores=0.02, log={"at": at(25)})            # a log that counts nothing may not be this job's
+        self.assertEqual((r["state"], d["verdict"]["rule"], d["evidence"]["unknown"]), ("running", "normal", []))
+        self.assertEqual(d["verdict"]["why"], "It has held Slipway for 36 min. It uses 0.02 of a core. Last log line 31 min ago.")
+
+    def test_a_log_without_a_count_is_named_and_quoted(self):
+        r, d = self.hold(title="Sail trial (4 meshes)", repo=REPO, cpu_cores=1.5, log={"at": at(-6), "file": "Import.log", "line": "Sail 5 from D:/x/y.fbx"})
+        self.assertEqual((r["project"], r["step"]), ("Harbor", "Writing Import.log"))
+        self.assertEqual(d["verdict"]["why"], "It has held Slipway for 36 min. It uses 1.5 cores. Its newest log, Import.log, last changed 15 s ago. Last line: Sail 5 from [a folder]")
+
+    def test_a_summary_project_is_found_by_its_repository(self):
+        self.detail = {"detail": {OTHER: "summary"}}
+        r, d = self.hold(repo=OTHER, log=self.log(step="Compile PRIVATE.cpp"))
+        self.assertEqual((r["detail"], r["step"]), ("summary", None))
+        self.assertNotIn("PRIVATE", json.dumps([self.view, d]))
+
+    def test_a_script_without_details(self):
+        _, d = self.hold(act={"reservation_holder": False, "detail": ""})
+        self.assertEqual(d["verdict"]["why"], "This job gives no details: it has run on Slipway for 36 min.")
+
+
 class Verdicts(Base):
     """Every rule through the whole path: machine report to row."""
     def observe(self, cpu, machine, minutes=6, **work_):
@@ -576,6 +639,15 @@ class Rules(unittest.TestCase):
                                ({"elapsed": 9e5, "log_age": 5}, "running"), ({"log_age": 5, "left": 50000}, "slow"), ({"log_age": 5, "left": 3000}, "running")):
             with self.subTest(change):
                 self.assertEqual(self.says(**{**base, **change})[0], expect)
+
+    def test_slow_names_a_full_machine(self):
+        slow = {"state": "running", "elapsed": 3000, "usual": 1000}
+        why = lambda **f: self.says(**slow, **f)  # noqa: E731
+        self.assertNotIn("overloaded", stuck.judge({**slow, "machine_cpu": 60, "machine_memory": 70})["why"])
+        got = stuck.judge({**slow, "machine_cpu": 96.6, "machine_memory": 93.2})
+        self.assertTrue(got["why"].endswith("The machine is overloaded: its processor is 97% busy and 93% of the memory it can promise is taken."), got["why"])
+        self.assertIn("93%", stuck.judge({**slow, "machine_memory": 93})["why"])
+        self.assertEqual(why(machine_cpu=99)[0], "slow")
 
     def test_waiting(self):
         for f, expect in (({}, "waiting"), ({"runners_online": 0, "waited": 300}, "no-runner"), ({"runners_online": 0, "waited": 30}, "waiting"),

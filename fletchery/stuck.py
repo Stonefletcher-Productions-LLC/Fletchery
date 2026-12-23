@@ -13,6 +13,7 @@ QUIET = 10 * 60              # a step may always be silent this long; longer whe
 IDLE_CORES = 0.05            # "almost no processor time" for a job whose machine has plenty left
 STARVED_CORES = 0.25         # ... and for one that must share a full machine
 FULL_CPU = 90                # percent of the whole machine: "near 100%"
+FULL_MEMORY = 90             # percent of the memory Windows can promise to programs
 QUIET_NOTED = 5 * 60      # a last log line older than this is worth a word
 LONG_LEFT = 3 * 3600    # a counted step that needs this much longer at its pace now is worth saying
 SLOW = 2.0                   # times the usual time
@@ -44,9 +45,16 @@ def cores(n) -> str:
     return f"{n:.2g} of a core" if n < 1 else f"{n:.1f} cores"
 
 
+def overloaded(cpu, memory) -> str:
+    """Why everything on a machine is slow, as a sentence to add; empty when it is not full, or that is not known."""
+    full = [f"its processor is {round(cpu)}% busy" if cpu is not None and cpu >= FULL_CPU else "",
+            f"{round(memory)}% of the memory it can promise is taken" if memory is not None and memory >= FULL_MEMORY else ""]
+    return f" The machine is overloaded: {' and '.join(filter(None, full))}." if any(full) else ""
+
+
 def judge(f: dict) -> dict:
     """`f`: state ("running" or "waiting"), elapsed, usual, quiet_limit, log_age, progress_age, cpu and cpu_peak
-    (cores over the last minutes), machine_cpu (percent), busy ([{"name", "cores"}]), alive, reporting, report_age, runner_online, waited, usual_wait, waiting_for, normal_wait,
+    (cores over the last minutes), machine_cpu and machine_memory (percent), busy ([{"name", "cores"}]), alive, reporting, report_age, runner_online, waited, usual_wait, waiting_for, normal_wait,
     holder, holder_alive, runners_online, idle_runner, idle_for, wants. Times in seconds; missing means unknown.
 
     Returns {"state", "rule", "head", "why", "evidence", "unknown"}. `state` is running, waiting, stuck, starved, slow or
@@ -77,6 +85,7 @@ def _running(g, say) -> dict:
     signs = [x for x in (g("log_age"), g("progress_age")) if x is not None]
     quiet = min(signs) if signs else None
     limit = max(QUIET, g("quiet_limit") or 0)
+    full = overloaded(machine, g("machine_memory"))
     unknown = [name for name, v in (("age of the last log line", quiet), ("processor use", cpu)) if v is None]
     if g("alive") and cpu is not None and cpu <= STARVED_CORES and machine is not None and machine >= FULL_CPU:
         busy = ", ".join(f"{b['name']} ({cores(b['cores'])})" for b in (g("busy") or [])[:3])
@@ -87,8 +96,8 @@ def _running(g, say) -> dict:
     if quiet is not None and quiet > limit:
         said = f"No new log line for {span(quiet)}; up to {span(limit)} is normal here"
         if cpu is None:
-            return say("slow", "quiet", "Slow: silent for a long time", said + ". How much processor time it uses is not known.",
-                       "log_age", "progress_age", "quiet_limit", "elapsed", unknown=unknown)
+            return say("slow", "quiet", "Slow: silent for a long time", said + ". How much processor time it uses is not known." + full,
+                       "log_age", "progress_age", "quiet_limit", "elapsed", "machine_cpu", "machine_memory", unknown=unknown)
         if (cpu if g("cpu_peak") is None else g("cpu_peak")) < IDLE_CORES:
             if machine is None:         # a full machine would make this "starved"
                 return say("slow", "quiet", "Slow: silent for a long time", f"{said}. It uses {cores(cpu)}; how busy the machine is, is not known.",
@@ -102,11 +111,12 @@ def _running(g, say) -> dict:
     life = f"Last sign of life {span(quiet)} ago." if quiet is not None and quiet > QUIET_NOTED else ""
     if usual and elapsed is not None and elapsed > SLOW * usual:
         return say("slow", "over-usual", "Slow: taking longer than usual",
-                   f"This step has run {span(elapsed)}; it usually takes {span(usual)}. {life}".strip(), "elapsed", "usual", "log_age", "cpu", unknown=unknown)
+                   f"This step has run {span(elapsed)}; it usually takes {span(usual)}. {life}".strip() + full,
+                   "elapsed", "usual", "log_age", "cpu", "machine_cpu", "machine_memory", unknown=unknown)
     left = g("left")
     if left is not None and left > LONG_LEFT:
-        return say("slow", "hours-left", f"Slow: about {span(left)} left", f"At this pace the step needs about {span(left)} more. {life}".strip(),
-                   "progress", "left", "elapsed", "log_age", "cpu", unknown=unknown)
+        return say("slow", "hours-left", f"Slow: about {span(left)} left", f"At this pace the step needs about {span(left)} more. {life}".strip() + full,
+                   "progress", "left", "elapsed", "log_age", "cpu", "machine_cpu", "machine_memory", unknown=unknown)
     return say("running", "normal", "Running normally" if quiet is not None or usual else "Running", life or None, "elapsed", "usual", "log_age", "cpu", unknown=unknown)
 
 

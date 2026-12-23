@@ -487,7 +487,7 @@
     add('Workflow', run.name && run.name + (run.job || it.now?.job ? ', ' + (run.job || it.now.job) : ''));
     if (clock.queued_seconds != null) add('Queued', {seconds: clock.queued_seconds}); else if (clock.queued) add('Queued', {at: clock.queued}); else if (it.line) add('Queued', {at: it.line.since});
     if (clock.started) add('On runner', {at: clock.started}); else if (time(act.steps?.[0]?.started)) add('Since first step', {at: act.steps[0].started});
-    if (act.reservation_holder) add('Holds', 'Fletchery queue on ' + it.machine);
+    if (act.reservation_holder) { add('Holds', 'Fletchery queue on ' + it.machine); add('Held since', time(act.since) ? {clock: act.since} : null); }
     add('Queue place', it.queue?.position ? 'Number ' + it.queue.position + ' for ' + it.queue.on : null);
     if (it.line?.finish_in != null) add('Done in about', {seconds: it.line.finish_in});
     if (st.avg) add('Usually takes', words(st.avg) + (st.own ? ' for this change' : c.kind && c.kind !== 'Change' && c.stage !== 'staging' ? (st.scope === 'all' ? ' for any change (no ' + c.kind.toLowerCase() + ' timed yet)' : ' for a ' + c.kind.toLowerCase()) : '') + (st.samples ? ' (' + count(st.samples, 'run') + ')' : ''));
