@@ -3,7 +3,7 @@
 Start a build here, hear when it is done, then download it on another computer. The project repository is private, so a release on it is only visible to
 people with access to the repository: sign in to GitHub on any computer and download it from the release page.
 
-Turned on in the profile, in `workers.builds`:
+Turned on in the profile, in `workers.builds` (with `projects`: in a game's own entry, and only for a private repository):
     "publish": {"to": "github", "keep": 3}
 optional: "repo" (default: the project repository), "partGb" (largest zip, default 1.9: GitHub refuses release files
 of 2 GiB or more), "driveDir" (a folder that a sync app such as Google Drive for desktop uploads, e.g.
@@ -30,6 +30,7 @@ Only the newest `keep` finished builds are ever published, so turning this on do
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import zipfile
 from pathlib import Path
@@ -102,7 +103,7 @@ def notes(row: dict, zips: list[Path]) -> str:
            f"Download all {len(zips)} parts and unzip each one into the same folder (they fill in different files), "
            f"then run `{program}`.")
     tests = " with the Full tests first" if row.get("tests") == "full" else ""
-    return (f"Packaged build {row['version']} of `{row['ref']}` at {row['sha']}{tests}, made by Fletchery on "
+    return (f"Packaged build {row['version'] or row.get('kind') or ''} of `{row['ref']}` at {row['sha']}{tests}, made by Fletchery on "
             f"{row.get('machine') or 'this PC'} (finished {row.get('finished') or '?'}).\n\n{how}\n\n"
             "Debug symbols (.pdb) are left out. Older `build-*` releases are deleted automatically; only the newest "
             "few are kept.")
@@ -113,7 +114,12 @@ class Publisher:
         self.gh, self.repo, self.cli, self.log = gh, repo, gh_cli, log
 
     def tag(self, row: dict) -> str:
-        return f"{TAG_PREFIX}{row['version']}-{row['sha'][:10]}"
+        kind = re.sub(r"[^A-Za-z0-9]+", "-", str(row.get("kind") or "")).strip("-").lower()
+        return TAG_PREFIX + "-".join(x for x in (kind, row["version"], row["sha"][:10]) if x)   # two kinds are two builds
+
+    def public(self) -> bool:
+        """Can anyone see this repository's releases? Not knowing counts as yes."""
+        return (self.gh.api(f"repos/{self.repo}", fresh=True) or {}).get("private") is not True
 
     def release(self, row: dict, zips: list[Path]) -> str:
         """Make (or reuse) the pre-release for this build, upload the zips, return its page."""
@@ -126,7 +132,7 @@ class Publisher:
             rel = None
         if not rel:
             rel = self.gh.api(f"repos/{self.repo}/releases", "POST", {
-                "tag_name": tag, "target_commitish": row["sha"], "name": f"{row.get('name') or 'Build'} {row['version']} ({row['sha'][:10]})",
+                "tag_name": tag, "target_commitish": row["sha"], "name": " ".join(x for x in (row.get("name") or "Build", row.get("kind"), row["version"], f"({row['sha'][:10]})") if x),
                 "body": notes(row, zips), "prerelease": True, "make_latest": "false"})
         # `gh release upload` streams large files and retries; --clobber replaces a half-uploaded asset after a failure.
         p = subprocess.run([self.cli, "release", "upload", tag, *[str(z) for z in zips], "--clobber", "--repo", self.repo],

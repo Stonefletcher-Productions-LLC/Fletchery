@@ -111,6 +111,11 @@ def collect(live, status: dict | None = None, snapshot: dict | None = None, loca
     return w
 
 
+def build_title(b: dict) -> str:
+    """The game, the kind and the version of a build; only the version for a profile without `projects`. live.js names it the same."""
+    return " ".join(str(x) for x in (b.get("project") or "Build", b.get("kind"), b.get("version")) if x)
+
+
 class Card:
     """One piece of work while its row is being made."""
     __slots__ = ("kind", "key", "title", "repo", "pr", "branch", "base", "url", "project", "runs", "agents", "truths", "locals", "build",
@@ -585,20 +590,31 @@ class Builder:
         for b in sorted(builds, key=lambda b: str(b.get("finished") or b.get("started") or b.get("created") or ""), reverse=True):
             job = jobs.get(b.get("job")) if b.get("job") else None
             used.add(b.get("job"))
-            c = self.card("build", f"b|{b.get('id')}", clean(f"Build {b.get('version')}" if b.get("version") else "Build", 120), repo,
+            c = self.card("build", f"b|{b.get('id')}", clean(build_title(b), 120), b.get("repo") or repo,
                           branch=clean(b.get("ref"), 120), build=b, job=job, machine=clean(b.get("machine"), 60))
-            replaced = b.get("ref") in newest
+            self.of_game(c, b.get("project"))
+            c.url = c.url or web(b.get("run_url"))
+            same = (b.get("project"), b.get("kind"), b.get("ref"))
+            replaced = same in newest
             if b.get("state") in ("done", "failed"):
-                newest.setdefault(b.get("ref"), b)
+                newest.setdefault(same, b)
             self.machine_job(c, job, b.get("state"), b.get("reason"), replaced, why, b)
         for jid, j in jobs.items():
             if jid in used or not jid:
                 continue
-            c = self.card("build", f"j|{jid}", clean(f"{j.get('recipe') or 'Job'} #{jid}", 120), repo, branch=clean(j.get("ref"), 120), job=j,
+            c = self.card("build", f"j|{jid}", clean(f"{j.get('recipe') or 'Job'} #{jid}", 120), j.get("repo") or repo, branch=clean(j.get("ref"), 120), job=j,
                           machine=clean(j.get("machine"), 60))
+            self.of_game(c, (j.get("params") or {}).get("project"))
             self.machine_job(c, j, j.get("state"), j.get("summary"), False, why, j)
         for key in [k for k, c in self.cards.items() if c.kind == "build" and not c.truths]:
             del self.cards[key]
+
+    def of_game(self, c: Card, name) -> None:
+        """A game's build belongs to that game, also when Live does not watch its repository."""
+        if name and str(c.repo or "").lower() not in self.projects:
+            c.project = name
+        if name:
+            c.words = [*(c.words or []), name]      # hidden by either name
 
     def machine_job(self, c: Card, job, state, reason, replaced, why, row) -> None:
         end = ts(row.get("finished"))
@@ -621,7 +637,7 @@ class Builder:
         elif state in ("queued", "waiting"):
             since = ts(job.get("created")) or ts(row.get("created"))
             name, reasons = why.get(row.get("job") or row.get("id"), (None, None))
-            facts = {"state": "waiting", "waited": self.at - since if since else None, "waiting_for": f"{name}: {clean(reasons, 120)}" if name and reasons else "a build machine"}
+            facts = {"state": "waiting", "waited": self.at - since if since else None, "waiting_for": f"{name}: {clean(reasons, 120)}" if name and reasons else "GitHub" if row.get("route") == "github" else "a build machine"}
             facts["normal_wait"] = bool(stuck.NORMAL_WAIT.search(facts["waiting_for"]) or " first" in facts["waiting_for"])
             if name == "no build machine":
                 facts.update(runners_online=0, waiting_for="a build machine")
@@ -992,7 +1008,8 @@ def summary_row(c: Card) -> dict:
     # thread is somebody's text, so those only say what they are.
     title = {"agent": f"{c.hidden}: agent at work", "machine": f"{c.hidden}: work on a machine", "run": f"{c.hidden}: GitHub run",
              "base": f"{c.hidden}: a branch", "issue": f"{c.hidden}: an issue", "flow": f"{c.hidden}: merging", "runner": f"{c.hidden}: a runner", "feed": "GitHub",
-             "alert": f"{c.hidden}: an alert"}.get(c.kind) or clean(c.title, 80)
+             "alert": f"{c.hidden}: an alert",
+             "build": clean(f"Build {full['version'] or (c.build or {}).get('version') or ''}", 40)}.get(c.kind) or clean(c.title, 80)
     return {**dict.fromkeys(full), "id": c.id, "group": full["group"], "state": full["state"], "title": title, "project": c.hidden, "agents": [],
             "kind": c.kind, "machine": full["machine"], "since": full["since"], "last": full["last"], "workKind": full["workKind"],
             "version": full["version"], "detail": "summary"}
@@ -1034,7 +1051,7 @@ def routing(live, status: dict | None = None, privacy=None, at: float | None = N
             out.append({"project": clean(b.project_of(repo), 60), "job": clean(name, 120), "order": order, "ordered": False, "repo": repo,
                         "labels": sorted(want), "last": {"machine": "GitHub" if order == ["GitHub"] else b.machine_name(runner), "why": why, "at": iso(started)}, "editable": False})
     s = status or {}
-    done = [x for x in (s.get("builds") or {}).get("builds") or [] if x.get("machine") and x.get("started")]
+    done = [x for x in (s.get("builds") or {}).get("builds") or [] if x.get("machine") and x.get("started") and (x.get("repo") or s.get("repo")) == s.get("repo")]
     nodes = (s.get("builds") or {}).get("nodes") or []
     if (done or nodes) and not privacy.of(s.get("project"), s.get("repo")):
         last = max(done, key=lambda x: str(x["started"]), default=None)

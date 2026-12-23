@@ -31,6 +31,15 @@ Config (JSON, e.g. C:\\FletcheryNode\\fletchery-worker.json):
      "assetFolders": ["D:\\\\shared\\\\models"],         # shared folders this node lets the PC fill (same path as on the PC)
      "assetMap": {"D:\\\\shared\\\\models": "E:\\\\assets\\\\models"}}   # or: a shared folder kept somewhere else here
 
+Games (optional, docs/BUILDS.md): "projects" lists what this machine builds for the Builds page, and how. A job only names a
+game and a kind; the commands, folders and settings are the ones written here, and anything not listed is refused:
+    "projects": [{"name": "Harbor", "repoUrl": "https://github.com/example/harbor.git", "engine": "D:\\UE_5.8",
+                  "keep": ["Intermediate", "Binaries"],   # folders not cleaned between builds
+                  "kinds": [{"name": "Test", "commands": [["powershell", "-File", "Scripts/Build.ps1", "-Out", "{out}"]],
+                             "testCommands": [], "env": {}, "output": [], "heavy": true, "minFreeGB": 60,
+                             "timeoutMinutes": 240}]}]
+A command is a list of arguments, never one line of text, and may use {version}, {out}, {sha} and {engine}.
+
 Asset folders: the PC shares workers.machines.assetRoots (folders a project's imports read by absolute path). The worker
 mirrors them before every import job, and also when it starts and every ASSET_IDLE_SECONDS while idle, so a new node
 fills itself. The PC never decides where this node writes: a shared folder is copied only when this config lists it in
@@ -72,7 +81,9 @@ except ImportError:
     raise SystemExit("node_worker.py needs machine_queue.py, FletcheryQueue.psm1 and fletchery-queue.ps1 beside it "
                      "(docs/MACHINES.md): without them it cannot share this machine safely") from None
 
-VERSION = "11"  # 11: the Fletchery queue (machine_queue.py): no built-in folder, waits its turn, never runs without it;
+VERSION = "12"  # 12: builds any game its own config lists under "projects" and says which ones; light builds run beside
+                #     the queue; checks for free disk space first;
+                # 11: the Fletchery queue (machine_queue.py): no built-in folder, waits its turn, never runs without it;
                 #     fills only asset folders its own config lists ("assetFolders");
                 # 10: sees other runs' holds without "heavyLeaseFile": takes only jobs that go first meanwhile
                 #     ("rounds_only" on the claim);
@@ -99,6 +110,11 @@ ONLY = re.compile(r"^[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*$")
 IMPORT_LIST = re.compile(r"^[A-Za-z0-9_]+(:[A-Za-z0-9_./-]+)?(,[A-Za-z0-9_]+(:[A-Za-z0-9_./-]+)?)*$")
 ROUND_BRANCH = re.compile(r"^fletchery/round-[0-9]{1,6}$")
 BUILD_VERSION = re.compile(r"^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$")
+ANY_VERSION = re.compile(r"^(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){0,3}$")
+BUILD_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._'&+-]{0,59}$")
+SLOT = re.compile(r"\{([A-Za-z_]+)\}")
+SLOTS = {"version", "out", "sha", "engine"}
+MIN_FREE_GB = {True: 30, False: 5}     # free space a heavy or a light build needs before it starts ("minFreeGB")
 WINDOWS = os.name == "nt"
 BELOW_NORMAL = 0x00004000
 CREATE_NO_WINDOW = 0x08000000
@@ -311,6 +327,242 @@ def package_steps(params: dict, ws: Path, engine: str, result_json: Path | None 
         ("Reset Content workspace", _ps("Tools/CI/ResetContentWorkspace.ps1", ws, []), True),
     ]
     return steps
+
+
+# ---- the games this machine builds ("projects" in its own config; docs/BUILDS.md) ----
+def _slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9.]+", "-", str(text)).strip("-.") or "build"
+
+
+def repo_name(url: str) -> str:
+    """owner/name of a repository address (https or ssh), lower case."""
+    parts = [x for x in re.split(r"[/:\\]", str(url or "").rstrip("/")) if x]
+    return "/".join(parts[-2:]).removesuffix(".git").lower()
+
+
+def _inside(path: str) -> bool:
+    """A path (or pattern) that stays in the checkout."""
+    return bool(path) and not path.startswith(("/", "\\", "-", "~")) and ":" not in path and ".." not in re.split(r"[/\\]", path) \
+        and path.strip("/\\. ") != "" and re.split(r"[/\\]", path)[0].lower() != ".git"
+
+
+def _commands(value, what: str, slots=SLOTS) -> list[list[str]]:
+    if not isinstance(value, list) or any(not isinstance(c, list) or not c or any(not isinstance(a, str) for a in c) or not c[0].strip()
+                                          for c in value):
+        raise ValueError(f"{what} is a list of commands, each one a list of arguments")
+    for c in value:
+        if SLOT.search(c[0].replace("{engine}", "")):
+            raise ValueError(f"{what}: the program to run can only use {{engine}}")
+        for a in c:
+            for name in SLOT.findall(a):
+                if name not in slots:
+                    raise ValueError(f"{what}: unknown placeholder {{{name}}}; known: {', '.join(sorted(slots))}")
+    return value
+
+
+def read_project(cfg: dict, entry) -> dict:
+    """One entry of "projects", checked: {"name", "repo", "cfg" (this worker's config for its checkout), "keep",
+    "submodules", "lfs", "kinds": {name: {...}}}. ValueError says what is wrong with it."""
+    if not isinstance(entry, dict) or not BUILD_NAME.match(str(entry.get("name") or "")):
+        raise ValueError("a project needs a name (letters, digits, spaces and . _ ' & + -)")
+    name = entry["name"]
+    url = str(entry.get("repoUrl") or "")
+    if not re.match(r"^(https://|ssh://|git@|[A-Za-z]:[\\/]|/)", url) or "/" not in repo_name(url):
+        raise ValueError(f"{name}: `repoUrl` is the repository's https or ssh address")
+    keep = entry.get("keep") or []
+    if not isinstance(keep, list) or any(not isinstance(k, str) or not _inside(k) for k in keep):
+        raise ValueError(f"{name}: `keep` lists folders inside the checkout")
+    folder = str(entry.get("checkoutName") or f"build-{_slug(name)}")
+    own = {**cfg, "repoUrl": url, "checkoutName": folder, "project": name, "buildName": _slug(entry.get("buildName") or name),
+           "engine": str(entry.get("engine") or cfg.get("engine") or "")}
+    if entry.get("gitSshKey"):
+        own["gitSshKey"] = str(entry["gitSshKey"])
+    if entry.get("buildsDir"):
+        if not Path(str(entry["buildsDir"])).is_absolute():
+            raise ValueError(f"{name}: `buildsDir` is a full path")
+        own["buildsDir"] = str(entry["buildsDir"])
+    if cfg.get("repoUrl") and checkout_name(own).lower() == checkout_name(cfg).lower():
+        raise ValueError(f"{name}: `checkoutName` {folder} is this worker's own checkout; choose another folder")
+    kinds = {}
+    for k in entry.get("kinds") or []:
+        if not isinstance(k, dict) or not BUILD_NAME.match(str(k.get("name") or "")):
+            raise ValueError(f"{name}: each kind needs a name")
+        what = f"{name} {k['name']}"
+        if k["name"] in kinds:
+            raise ValueError(f"{what}: listed twice")
+        env = k.get("env") or {}
+        if not isinstance(env, dict) or any(not re.match(r"^[A-Za-z_][A-Za-z0-9_]{0,80}$", str(e)) or not isinstance(v, str)
+                                            or set(SLOT.findall(v)) - SLOTS for e, v in env.items()):
+            raise ValueError(f"{what}: `env` is an object of texts")
+        output = k.get("output") or []
+        if not isinstance(output, list) or any(not isinstance(o, str) or not _inside(o) for o in output):
+            raise ValueError(f"{what}: `output` lists files or folders inside the checkout")
+        commands = _commands(k.get("commands"), f"{what}: `commands`")
+        if not commands:
+            raise ValueError(f"{what}: `commands` is empty")
+        if not output and not any("{out}" in a for c in commands for a in c) and not any("{out}" in v for v in env.values()):
+            raise ValueError(f"{what}: say where the files go: use {{out}} in a command, or list them in `output`")
+        if not own["engine"] and any("{engine}" in a for c in [*commands, *(k.get("testCommands") or [])] for a in c):
+            raise ValueError(f"{what}: it uses {{engine}}, but no `engine` folder is set")
+        heavy = k.get("heavy") is not False
+        free, limit = k.get("minFreeGB", MIN_FREE_GB[heavy]), k.get("timeoutMinutes", 1440)
+        if any(isinstance(n, bool) or not isinstance(n, (int, float)) or n < 0 for n in (free, limit)):
+            raise ValueError(f"{what}: `minFreeGB` and `timeoutMinutes` are numbers")
+        kinds[k["name"]] = {"name": k["name"], "commands": commands, "tests": _commands(k.get("testCommands") or [], f"{what}: `testCommands`"),
+                            "env": env, "output": output, "heavy": heavy, "free": float(free), "timeout": float(limit) or 1440.0}
+    if not kinds:
+        raise ValueError(f"{name}: it has no kinds")
+    return {"name": name, "repo": repo_name(url), "cfg": own, "keep": keep, "submodules": entry.get("submodules") is True,
+            "lfs": entry.get("lfs") is not False, "kinds": kinds}
+
+
+def read_projects(cfg: dict) -> tuple[dict, list[str]]:
+    """({name: project}, [what is wrong]). An entry with a mistake is left out and named; the others still work."""
+    out, wrong, folders = {}, [], {}
+    listed = cfg.get("projects") or []
+    if not isinstance(listed, list):
+        return {}, ["`projects` is a list"]
+    for entry in listed:
+        try:
+            p = read_project(cfg, entry)
+            folder = checkout_name(p["cfg"]).lower()
+            if p["name"] in out or folder in folders:
+                raise ValueError(f"{p['name']}: {'listed twice' if p['name'] in out else 'shares a checkout folder with ' + folders[folder]}")
+            folders[folder], out[p["name"]] = p["name"], p
+        except ValueError as e:
+            wrong.append(str(e))
+    return out, wrong
+
+
+def can_build(cfg: dict) -> list[dict]:
+    """What this machine tells the coordinator it can build: names, never commands."""
+    return [{"project": p["name"], "kind": k["name"], "heavy": k["heavy"], "tests": bool(k["tests"])}
+            for p in read_projects(cfg)[0].values() for k in p["kinds"].values()]
+
+
+def plan_build(cfg: dict, job: dict) -> dict:
+    """What this machine does for a `build` job: its own entry for the game and kind the job names. ValueError refuses
+    the job: anything it does not list, another repository, or a parameter that is not a plain name or number."""
+    params = job.get("params")
+    if not isinstance(params, dict) or set(params) - {"project", "kind", "version", "tests"} or any(not isinstance(v, str) for v in params.values()):
+        raise ValueError("Refused: this job asks for something a build does not take")
+    projects, _ = read_projects(cfg)
+    p = projects.get(params.get("project", ""))
+    kind = p["kinds"].get(params.get("kind", "")) if p else None
+    if kind is None:
+        raise ValueError(f"Refused: this machine's own settings do not list {str(params.get('project'))[:60]} {str(params.get('kind'))[:60]}")
+    if str(job.get("repo") or "").lower() != p["repo"]:
+        raise ValueError(f"Refused: this machine builds {p['name']} from another repository")
+    version = params.get("version", "")
+    if version and not ANY_VERSION.match(version):
+        raise ValueError("Refused: the version is not one to four numbers")
+    if not version and any("{version}" in a for c in kind["commands"] + kind["tests"] for a in c):
+        raise ValueError(f"Refused: {p['name']} {kind['name']} needs a version")
+    if params.get("tests") not in (None, "", "full") or params.get("tests") and not kind["tests"]:
+        raise ValueError(f"Refused: {p['name']} {kind['name']} has no extra tests here")
+    return {"project": p, "kind": kind, "version": version, "tests": bool(params.get("tests"))}
+
+
+def build_out(plan: dict, builds_dir, sha: str) -> Path:
+    """A new folder for this build: <builds>\\<Game>-<Kind>-<version or commit>. Never one that is there already."""
+    root, stem = Path(builds_dir), f"{plan['project']['cfg']['buildName']}-{_slug(plan['kind']['name'])}"[:80]
+    if plan["version"]:
+        stem += f"-{plan['version']}"
+        if not (root / stem).exists():
+            return root / stem
+    stem, n = f"{stem}-{sha[:10]}", 1
+    while (root / (stem if n == 1 else f"{stem}-{n}")).exists():
+        n += 1
+    return root / (stem if n == 1 else f"{stem}-{n}")
+
+
+def build_steps(plan: dict, ws: Path, out: Path, sha: str) -> list[tuple[str, list[str]]]:
+    """The machine's own commands with the placeholders filled in, each still a list of arguments."""
+    values = {"version": plan["version"], "out": str(out), "sha": sha, "engine": plan["project"]["cfg"]["engine"]}
+
+    def fill(text: str) -> str:
+        return SLOT.sub(lambda m: values[m.group(1)], text)
+    steps = []
+    tests, commands = plan["kind"]["tests"] if plan["tests"] else [], plan["kind"]["commands"]
+    for what, listed in (("Tests", tests), ("Build", commands)):
+        for i, c in enumerate(listed, 1):
+            argv = [fill(a) for a in c]
+            steps.append((what + (f" {i} of {len(listed)}" if len(listed) > 1 else ""), [_program(argv[0], ws), *argv[1:]]))
+    return steps
+
+
+def _program(name: str, ws: Path) -> str:
+    """The program a command names. One with a folder in it that is not a full path is in the checkout ("./gradlew.bat");
+    any other is looked up on PATH, which also finds npm.cmd."""
+    if ("/" in name or "\\" in name) and not os.path.isabs(name):
+        return str(ws / name)
+    return shutil.which(name) or name
+
+
+def is_link(path) -> bool:
+    """A symbolic link, or a Windows junction (which is_symlink does not count)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return os.path.islink(path) or bool(getattr(st, "st_file_attributes", 0) & 0x400)     # FILE_ATTRIBUTE_REPARSE_POINT
+
+
+def drop_links(ws: Path, keep: list[str]) -> int:
+    """Remove the links and junctions an earlier build left in this checkout: the links only, never what they lead to. Done
+    before `git clean`, which must have nothing to follow out of the checkout."""
+    gone, folders = 0, [ws]
+    kept = {os.path.normcase(os.path.normpath(ws / k)) for k in (*keep, ".git")}
+    while folders:
+        with os.scandir(folders.pop()) as found:
+            for e in found:
+                if os.path.normcase(os.path.normpath(e.path)) in kept:
+                    continue
+                if is_link(e.path):
+                    try:
+                        os.rmdir(e.path) if WINDOWS and os.path.isdir(e.path) else os.unlink(e.path)
+                    except OSError:
+                        os.unlink(e.path)
+                    gone += 1
+                elif e.is_dir(follow_symlinks=False):
+                    folders.append(e.path)
+    return gone
+
+
+def collect_output(ws: Path, patterns: list[str], out: Path) -> int:
+    """Copy what the build made in the checkout to its output folder. Links are never followed. Returns the file count."""
+    n = 0
+    for pattern in patterns:
+        for hit in sorted(ws.glob(pattern)):
+            steps = [hit, *hit.parents][:len(hit.relative_to(ws).parts)]
+            if any(is_link(x) for x in steps):
+                raise ValueError(f"{hit.relative_to(ws)} is a link; it was not copied")
+            target = out / hit.name
+            if target.exists():
+                raise ValueError(f"two files of this build are called {hit.name}")
+            out.mkdir(parents=True, exist_ok=True)
+            if hit.is_dir():
+                shutil.copytree(hit, target, ignore=lambda folder, names: [x for x in names if is_link(Path(folder) / x)])
+                n += sum(1 for f in target.rglob("*") if f.is_file())
+            else:
+                shutil.copy2(hit, target)
+                n += 1
+    return n
+
+
+def too_full(need_gb: float, *folders) -> str:
+    """Which drive has less than this free, "" when there is room."""
+    for folder in folders:
+        at = Path(folder)
+        while not at.exists() and at != at.parent:
+            at = at.parent
+        try:
+            free = shutil.disk_usage(at).free / 2**30
+        except OSError:
+            continue
+        if free < need_gb:
+            return f"{at.anchor or at} has {free:.0f} GB free and this build needs {need_gb:g} GB"
+    return ""
 
 
 # ---- the Fletchery queue: this machine's one heavy job at a time (machine_queue.py, docs/QUEUE.md) ----
@@ -903,6 +1155,7 @@ class Job:
         self.cancelled = False
         self.done = threading.Event()
         self.pc_copy = ""
+        self.plan: dict | None = None      # a `build` job: this machine's own entry for it (plan_build)
 
     def out(self, text: str) -> None:
         with self.lock:
@@ -976,12 +1229,14 @@ class Job:
         minutes = min(float(self.cfg.get("queueWaitMinutes", QUEUE_WAIT_MINUTES)), float(self.job.get("timeout_minutes") or 120) / 2)
         said = [""]
 
+        what = f"{self.plan['project']['name']} {self.plan['kind']['name']}" if self.plan else self.job.get("recipe")
+
         def waiting(who: str) -> None:
             if who != said[0]:
                 said[0] = who
                 self.out(f"Queued in the Fletchery queue for up to {minutes:.0f} min: the machine is in use by {who}.")
         hold = machine_queue.take(
-            paths, f"Fletchery node job {self.job.get('id')}: {self.job.get('recipe')} at {str(self.job.get('sha', ''))[:10]}",
+            paths, f"Fletchery node job {self.job.get('id')}: {what} at {str(self.job.get('sha', ''))[:10]}",
             project=str(self.cfg.get("project") or checkout_name(self.cfg)), workspaces=[_workspace(self.cfg)],
             rank=machine_queue.RANK_BUILD if self.job.get("round") else machine_queue.RANK_NORMAL,
             wait=minutes * 60, waiting=waiting, stop=lambda: self.cancelled)
@@ -1011,6 +1266,16 @@ class Job:
         steps = [("Fetch the commit", ["git", "fetch", "--no-tags", "origin", sha]),
                  ("Check out the commit", ["git", "checkout", "--force", "--detach", sha]),
                  ("Fetch LFS files", ["git", "lfs", "pull"])]
+        if self.plan:     # a game's build starts from a clean checkout, except for the folders its entry keeps
+            keep = self.plan["project"]["keep"]
+            gone = drop_links(ws, keep)
+            if gone:
+                self.out(f"Removed {gone} link(s) an earlier build left")
+            if not self.plan["project"]["lfs"]:
+                steps.pop()
+            if self.plan["project"]["submodules"]:
+                steps.append(("Fetch submodules", ["git", "submodule", "update", "--init", "--recursive", "--force"]))
+            steps.append(("Clean the checkout", ["git", "clean", "-ffdx", "--quiet", *[a for k in keep for a in ("-e", "/" + k.replace("\\", "/").strip("/"))]]))
         for name, argv in steps:
             if argv[1] == "lfs" and not shutil.which("git-lfs"):
                 self.out("git-lfs is not installed; skipping LFS files")
@@ -1026,16 +1291,26 @@ class Job:
 
     def run(self) -> tuple[int, str, object]:
         job, cfg = self.job, self.cfg
-        if job.get("recipe") not in set(cfg.get("recipes") or []):
+        if job.get("recipe") == "build":     # listing the game in "projects" is this machine's consent
+            try:
+                self.plan = plan_build(cfg, job)
+            except ValueError as e:
+                return 2, str(e)[:400], None
+            cfg = self.cfg = dict(self.plan["project"]["cfg"])
+            job["timeout_minutes"] = min(float(job.get("timeout_minutes") or 120), self.plan["kind"]["timeout"])
+        elif job.get("recipe") not in set(cfg.get("recipes") or []):
             return 2, f"This node does not run {job.get('recipe')!r}", None
         if not SHA.match(str(job.get("sha") or "")):
             return 2, "The job has no valid commit SHA", None
+        light = bool(self.plan) and not self.plan["kind"]["heavy"]
+        if light:
+            job["round"] = False
         if job.get("round"):
             mark_round(cfg, True, f"merge round job {job.get('id')} is running here")
         beat = threading.Thread(target=self._beat, daemon=True)
         beat.start()
         deadline = time.monotonic() + float(job.get("timeout_minutes") or 120) * 60   # the wait for a turn counts too
-        hold = self.take_turn()
+        hold = None if light else self.take_turn()
         if hold is not None and not hold:
             said = "Cancelled from Fletchery" if self.cancelled else f"No result: the machine stayed in use by {hold.why}; nothing was started"
             self.out(f"##[error] {said}")
@@ -1047,10 +1322,17 @@ class Job:
         result_json = tmp / "node-result.json"
         env = _git_env(cfg)
         code, summary, out_dir = 0, "", ""
+        builds_dir = cfg.get("buildsDir") or Path(cfg["workRoot"]) / "builds"
         try:
-            code = self.checkout(env)
-            if code:
+            full = too_full(self.plan["kind"]["free"], cfg["workRoot"], builds_dir) if self.plan else ""
+            code = 1 if full else self.checkout(env)
+            if full:
+                summary = f"Not started: {full}"
+                self.out(f"##[error] {summary}")
+            elif code:
                 summary = "Checkout failed"
+            elif self.plan:
+                code, summary, out_dir = self.build_game(env, build_out(self.plan, builds_dir, job["sha"]), deadline)
             else:
                 ws = _workspace(cfg)
                 job_env = dict(env)
@@ -1059,7 +1341,7 @@ class Job:
                 if params.get("imports") and cfg.get("gitPushKey"):  # only an import job's steps get the write key
                     job_env["GIT_SSH_COMMAND"] = (f'ssh -i "{cfg["gitPushKey"]}" -o IdentitiesOnly=yes -o BatchMode=yes')
                 if job["recipe"] == "package":  # the node picks the folder; the coordinator never names a path
-                    params["out_dir"] = str(package_out(cfg.get("buildsDir") or Path(cfg["workRoot"]) / "builds",
+                    params["out_dir"] = str(package_out(builds_dir,
                                                         str(cfg.get("buildName") or checkout_name(cfg)),
                                                         str(params.get("version") or ""), job["sha"]))
                     out_dir = params["out_dir"]
@@ -1115,6 +1397,42 @@ class Job:
         return code, summary, result
 
 
+    def build_game(self, env: dict, out: Path, deadline: float) -> tuple[int, str, str]:
+        """Run this machine's own commands for the build, then gather its files: (exit code, summary, output folder). What a
+        failed build left in its new output folder is deleted, so the drive does not fill with halves."""
+        ws, kind = _workspace(self.cfg), self.plan["kind"]
+        values = {"version": self.plan["version"], "out": str(out), "sha": self.job["sha"], "engine": self.cfg["engine"]}
+        own = {k: SLOT.sub(lambda m: values[m.group(1)], v) for k, v in kind["env"].items()}
+        env = {**env, "FLETCHERY_JOB": str(self.job["id"]), **own}
+        out.parent.mkdir(parents=True, exist_ok=True)
+        code, summary = 0, ""
+        for name, argv in build_steps(self.plan, ws, out, self.job["sha"]):
+            code = self.run_step(name, argv, ws, env, deadline)
+            if self.cancelled or code:
+                code, summary = code or 130, "Cancelled from Fletchery" if self.cancelled else \
+                    "Timed out" if time.monotonic() > deadline else f"{name} failed (exit {code})"
+                break
+        if not code:
+            self.out("\n##[step] Gather the files")
+            try:
+                collect_output(ws, kind["output"], out)
+                files = sum(1 for f in out.rglob("*") if f.is_file()) if out.is_dir() else 0
+                if not files:
+                    raise ValueError("the commands finished but made no files")
+                self.out(f"{files} file(s) in {out}")
+            except (OSError, ValueError) as e:
+                code, summary = 1, f"No build: {e}"
+                self.out(f"##[error] {summary}")
+            self.out(f"##[step] Gather the files: exit {code}")
+        if code and out.is_dir() and not is_link(out):
+            shutil.rmtree(out, ignore_errors=True)       # it does not follow links or junctions
+        if not code and self.cfg.get("uploadBuilds", True):
+            self.out("==> Copy the build to the PC")
+            self.pc_copy = upload_build(self.coord, int(self.job["id"]), out, self.out)
+            self.out(f"Copied to the PC: {self.pc_copy}" if self.pc_copy else "Not copied; the build stays here")
+        return code, summary, "" if code else str(out)
+
+
 def _summary(result) -> str:
     rows = (result or {}).get("results") if isinstance(result, dict) else None
     if not isinstance(rows, list) or not rows:
@@ -1159,7 +1477,7 @@ def hello(coord: Coordinator, cfg: dict) -> dict:
     if ASSET_SYNC_LABEL not in labels:
         labels.append(ASSET_SYNC_LABEL)
     return coord.call("/v1/hello", {"labels": labels, "ram_gb": round(total / 2**30, 1),
-                                    "version": VERSION, "stats": stats(cfg)})
+                                    "version": VERSION, "builds": can_build(cfg), "stats": stats(cfg)})
 
 
 def run(cfg: dict, once: bool = False) -> int:
@@ -1168,6 +1486,8 @@ def run(cfg: dict, once: bool = False) -> int:
         import ctypes
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), BELOW_NORMAL)
     coord = Coordinator(cfg)
+    for why in read_projects(cfg)[1]:
+        log(f"projects: {why}; it is not offered")
     poll, said = 15, ""
     bad_checkouts, rest_until = 0, 0.0   # failed checkouts in a row; take no job until rest_until (monotonic)
     next_sync = 0.0   # mirror the asset folders as soon as the worker starts: a new node fills itself
@@ -1240,10 +1560,11 @@ def run(cfg: dict, once: bool = False) -> int:
                     continue
                 if not st.get("pause_file") and time.monotonic() >= next_compact:
                     next_compact = time.monotonic() + COMPACT_IDLE_SECONDS
-                    try:
-                        compact_checkout(cfg, log)
-                    except Exception as e:
-                        log(f"checkout: {e}")
+                    for own in (cfg, *(p["cfg"] for p in read_projects(cfg)[0].values())):
+                        try:
+                            compact_checkout(own, log)
+                        except Exception as e:
+                            log(f"checkout: {e}")
                     continue
                 time.sleep(poll)
         except Exception as e:
@@ -1357,6 +1678,8 @@ def main(argv=None) -> int:
         print(json.dumps(found, indent=2) if found else "no scratchRoots in the config; nothing done")
         return 1 if found.get("error") else 0
     if a.command == "check":
+        for why in read_projects(cfg)[1]:
+            print(f"projects: {why}; it is not offered")
         print(json.dumps({"hello": hello(Coordinator(cfg), cfg), "stats": stats(cfg)}, indent=2))
         return 0
     return run(cfg, once=a.command == "once")
