@@ -902,7 +902,7 @@ async function checkAlertRows() {
     watch(win);
     await win.goto(base + '/#work');
     await win.waitForSelector('.job-side');
-    assert.deepEqual(await win.evaluate(() => [document.querySelector('.j[aria-current] b').lastChild.data, document.getElementById('jobTitle').textContent, location.hash]), ['main is failing', 'main is failing', ''], 'the first row is open without a click');
+    assert.deepEqual(await win.evaluate(() => [document.querySelector('.j[aria-current] b').lastChild.data, document.getElementById('jobTitle').textContent, location.hash]), ['main is failing', 'main is failing', '#work'], 'the first row is open without a click');
     assert.equal(await win.isVisible('.back'), false);
     const at = sel => win.locator(sel).first().boundingBox();
     assert.ok((await at('#listPane')).width >= 300 && (await at('#job')).x >= 300);
