@@ -24,7 +24,9 @@ Fletchery's own builds ─┘     store.py (SQLite history, 90 days)      └─
 - Each poll revalidates checks for every distinct open PR head in a repository, including completed checks.
   GitHub's ETag lets the poll reuse unchanged results. The newest attempt for each check determines the PR's state.
 - On a CPU with two kinds of cores, the backend, reporter, node worker, queue `run` and clean-up pass keep themselves
-  and what they start on the fast cores. Windows otherwise runs hidden work on the slow ones alone.
+  and what they start on the fast cores. Windows otherwise runs hidden work on the slow ones alone. The desktop app
+  and the scheduled task start the backend at normal priority on the fast cores; it returns to below normal once it
+  has answered its first page, or after two minutes at the latest.
 
 ## Records
 

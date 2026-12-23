@@ -209,9 +209,10 @@ class State:
 
 
 class App:
-    def __init__(self, cfg, log_print=print):
+    def __init__(self, cfg, log_print=print, answered=None):
         from github import GitHub
         self.cfg = cfg
+        self.answered = answered
         self.state_dir = Path(cfg.state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.started = now_iso()
@@ -331,7 +332,8 @@ class App:
         port = self.cfg.dashboard_port if dashboard_port is None else dashboard_port
         self.portal = portal.Portal(self.status, conf, self.state_dir, self.log, self.cfg.repo, desktop_port=port,
                                     actions=self.actions(), job_log=self.job_log, accounts=self.accounts,
-                                    layout=layout.Layout(layout.path_for(getattr(self.cfg, "_path", None), self.state_dir)))
+                                    layout=layout.Layout(layout.path_for(getattr(self.cfg, "_path", None), self.state_dir)),
+                                    answered=self.answered)
         if self.portal.live is not None:
             self.portal.live.extra = self.machine_blockers
             self.portal.live.own_builds = self.machine_jobs

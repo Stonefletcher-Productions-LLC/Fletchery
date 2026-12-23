@@ -8,6 +8,16 @@ $Web = $Assembly.GetType('Links').GetMethod('Web', [Reflection.BindingFlags]'Non
 function Get-Opened([string]$Address) { $Web.Invoke($null, @($Address)) }
 
 $Failed = 0
+$SettingsType = $Assembly.GetType('Settings')
+$BackendType = $Assembly.GetType('Backend')
+$Managed = [Activator]::CreateInstance($SettingsType, $true)
+$Managed.Managed = $true
+$Managed.Port = 1   # no backend answers here
+$Ctor = $BackendType.GetConstructor([Reflection.BindingFlags]'Instance,Public,NonPublic', $null, @($SettingsType), $null)
+$Backend = $Ctor.Invoke(@($Managed))
+$Backend.EnsureRunning()
+if ($Backend.LastError -ne '') { Write-Host "FAIL managed startup shows an error: $($Backend.LastError)"; $Failed++ }
+
 foreach ($Good in 'https://github.com/example/harbor/pull/1', 'HTTPS://example.com/a?b=c#d') {
     if (-not (Get-Opened $Good)) { Write-Host "FAIL should open: $Good"; $Failed++ }
 }

@@ -10,6 +10,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -140,6 +141,52 @@ internal sealed class Settings
     }
 }
 
+// The same fast-core rule as machine_queue.py: on a CPU with two kinds of cores Windows otherwise keeps hidden work on
+// the slow ones alone. A CPU whose cores are all alike, more than 63 logical processors, or several processor groups
+// changes nothing.
+internal static class Cores
+{
+    [DllImport("kernel32.dll")] private static extern bool GetLogicalProcessorInformationEx(int kind, byte[] data, ref int size);
+    [DllImport("kernel32.dll")] private static extern bool GetProcessAffinityMask(IntPtr process, out UIntPtr mask, out UIntPtr system);
+    [DllImport("kernel32.dll")] private static extern bool SetProcessAffinityMask(IntPtr process, UIntPtr mask);
+
+    internal static ulong FastMask()
+    {
+        if (Environment.ProcessorCount > 63) return 0;
+        int size = 0;
+        GetLogicalProcessorInformationEx(0, null, ref size);
+        if (size <= 0) return 0;
+        byte[] data = new byte[size];
+        if (!GetLogicalProcessorInformationEx(0, data, ref size)) return 0;
+        int best = -1, least = 256;
+        ulong fast = 0;
+        for (int at = 0; at + 48 <= size; )
+        {
+            int length = BitConverter.ToInt32(data, at + 4);
+            if (length <= 0) return 0;
+            if (BitConverter.ToUInt16(data, at + 40) != 0) return 0;   // more than one processor group
+            int kind = data[at + 9];
+            ulong mask = BitConverter.ToUInt64(data, at + 32);
+            if (kind < least) least = kind;
+            if (kind > best) { best = kind; fast = 0; }
+            if (kind == best) fast |= mask;
+            at += length;
+        }
+        if (best < 0 || least == best) return 0;
+        return fast;
+    }
+
+    internal static bool UseFastCores(Process process)
+    {
+        ulong mask = FastMask();
+        if (mask == 0) return false;
+        UIntPtr now, system;
+        if (!GetProcessAffinityMask(process.Handle, out now, out system) || now.ToUInt64() == mask || (now.ToUInt64() & mask) != mask)
+            return false;
+        return SetProcessAffinityMask(process.Handle, new UIntPtr(mask));
+    }
+}
+
 // Starts and watches `python -m fletchery run --profile <p>`. Never touches a process it did not start.
 internal sealed class Backend
 {
@@ -186,7 +233,7 @@ internal sealed class Backend
         if (Answers() || Owned) return;   // already up (perhaps started by Start-Fletchery.ps1): attach, never start a second
         if (settings.Managed)
         {
-            LastError = "Waiting for the Fletchery backend. Its scheduled task (\"Fletchery\") starts it at sign-in and checks it every 10 minutes.";
+            LastError = "";   // while the scheduled task starts it, the window says Starting rather than an error
             return;
         }
         if (string.IsNullOrEmpty(settings.Profile) || !File.Exists(settings.Profile))
@@ -216,7 +263,8 @@ internal sealed class Backend
             process.ErrorDataReceived += write;
             process.Exited += OnExited;
             process.Start();
-            try { process.PriorityClass = ProcessPriorityClass.BelowNormal; } catch (Exception) { }
+            try { process.PriorityClass = ProcessPriorityClass.Normal; } catch (Exception) { }
+            try { Cores.UseFastCores(process); } catch (Exception) { }
             process.BeginOutputReadLine(); process.BeginErrorReadLine();
             LastError = "";
         }
