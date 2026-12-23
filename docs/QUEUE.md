@@ -51,7 +51,8 @@ fletchery-queue.ps1 release -Token <token>
   cleared. `run` uses the working directory when it is left out.
 - `-Rank build` puts a build before ordinary runs; the line is first come, first served within a rank.
 - `-StallMinutes 30 -Watch <log file or folder>` stops the command when nothing there changes for that long.
-- `run` opens no window. When it ends, or is killed, everything the command started ends with it.
+- `run` opens no window. When it ends, or is killed, everything the command started ends with it. On a CPU with two
+  kinds of cores it keeps the command on the fast ones ([DESIGN.md](DESIGN.md#shape)).
 
 A PowerShell script imports the module instead:
 

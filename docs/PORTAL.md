@@ -124,11 +124,13 @@ runs and the agent working on it are one row. An alert is on the row of the work
 | **Needs attention** | Failed, stuck, not reporting, almost no processor time, blocked, or never started (**Not run**). A failing branch is a row here too |
 | **Running** | With the current step, how far it is when the job reports that ("36 of 96 pictures"), and the time so far |
 | **Waiting** | What each one waits for. Waiting for a game to close or behind another job is normal, however long |
-| **Coding** | Agents working on something that has no pull request yet |
+| **Coding** | Agents working now on something that has no pull request yet: a live session or heartbeat that is working or waiting, or a push within the last 30 minutes |
+| **Pushed, no pull request yet** | Branches with no pull request yet whose last push is older than 30 minutes and that have no live session: each says when it was last pushed. Starts folded away |
 | **Finished today** | Merged, done, cancelled or marked as handled |
 
 Click a section's heading to fold it away, and again to open it. Its count stays, and this device remembers the choice.
-Folding changes only this list: the badge and notifications still count everything.
+**Pushed, no pull request yet** starts folded away until you open it. Folding changes only this list: the badge and
+notifications still count everything.
 
 When two or more pull requests fail only because the branch they merge into fails, they are under that branch's row:
 **2 pull requests fail with it** opens them. They count as one in the heading and on the tab. A pull request that also
@@ -200,7 +202,8 @@ now** counts queued compile jobs of current runs.
 - **GitHub account**: any account signed into GitHub CLI on the PC. A switch restarts Fletchery under that account for
   every screen, including releases. Other programs keep their own sign-in. Each account has its own history; the build
   schedule and the machines belong to the project profile.
-- **Merge helper**: turning it on asks first and lists the repositories it will act on.
+- **Merge helper**: turning it on asks first and lists the repositories it will act on. Its AI provider is the Claude
+  subscription on the PC or the Anthropic API; OpenCode is not offered.
 - **Automatic repairs**: what each one did today, and a switch for each. Turning one on asks first and says what it
   does. The switch is saved in the project's settings file and counts at once. Where that file cannot be written, or this
   screen may only look, the switch is not there and the row says where the setting is.
@@ -276,8 +279,8 @@ If the runner is installed outside the usual folders beside the machine's reserv
 `runnerRoots` in the reporter configuration to a list of local runner installation paths containing `_diag/pages`.
 
 **Disk space.** When a disk guard writes `<queue folder>\disk.json` (for example every 10
-minutes: `drive`, `freeGB`, `totalGB`, `state` ok/low/full, `warnGB`, `runnerStopped`, `holders`), the reporter (version
-2) sends it too. The Machines tab then shows that drive's free/total space and its biggest folders (by folder name, never
+minutes: `drive`, `freeGB`, `totalGB`, `state` ok/low/full, `warnGB`, `runnerStopped`, `holders`), the reporter sends it
+too. The Machines tab then shows that drive's free/total space and its biggest folders (by folder name, never
 the full path). `warnGB` is only where the guard starts tidying. The drive is listed in **Needs attention** when the
 guard reports `state` low (it could not free enough), when less than `live.diskFreeGb` is left, or when it will be full
 within 6 hours at its recent rate; with `state` full or a runner service stopped it is stuck as "PR runner offline: disk full". A disk.json not
