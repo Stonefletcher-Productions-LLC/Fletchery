@@ -583,6 +583,13 @@ class Local(Base):
         r = self.one()
         self.assertEqual((r["state"], r["waitingFor"], r["health"]), ("waiting", "a game to close", "waiting"))
 
+    def test_a_remote_job_says_how_long_it_may_be_silent(self):
+        for lane, age, state in (("remote", 18, "running"), ("remote", 23, "offline"), ("light", 18, "offline")):
+            with self.subTest(lane=lane, age=age):
+                self.put(lane=lane, machine="Elsewhere", quietLimitSeconds=1200, updatedAt=at(age))
+                self.now += 10     # past the reader's own pause between looks
+                self.assertEqual(self.one()["state"], state)
+
     def test_a_reason_never_says_waiting_for_twice(self):
         self.put(waitingFor={"reason": 'Waiting for "Film the harbor" to finish.', "since": at(300)})
         self.assertEqual(self.one()["waitingFor"], '"Film the harbor" to finish')   # the screens add their own "for"
