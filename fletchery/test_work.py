@@ -506,7 +506,7 @@ class Rules(unittest.TestCase):
                                ({"quiet_limit": 3000}, "running"), ({"progress_age": 30}, "running"), ({"machine_cpu": 98}, "starved"),
                                ({"machine_cpu": 98, "alive": None}, "stuck"), ({"cpu_peak": 1.0}, "running"), ({"alive": False}, "stuck"),
                                ({"reporting": False}, "offline"), ({"runner_online": False}, "offline"), ({"elapsed": 9e5, "log_age": 5, "usual": 60}, "slow"),
-                               ({"elapsed": 9e5, "log_age": 5}, "running")):
+                               ({"elapsed": 9e5, "log_age": 5}, "running"), ({"log_age": 5, "left": 50000}, "slow"), ({"log_age": 5, "left": 3000}, "running")):
             with self.subTest(change):
                 self.assertEqual(self.says(**{**base, **change})[0], expect)
 
@@ -584,7 +584,7 @@ class Local(Base):
         self.assertEqual((r["state"], r["waitingFor"], r["health"]), ("waiting", "a game to close", "waiting"))
 
     def test_a_remote_job_says_how_long_it_may_be_silent(self):
-        for lane, age, state in (("remote", 18, "running"), ("remote", 23, "offline"), ("light", 18, "offline")):
+        for lane, age, state in (("remote", 18, "running"), ("remote", 200, "running"), ("remote", 800, "offline"), ("light", 18, "offline")):
             with self.subTest(lane=lane, age=age):
                 self.put(lane=lane, machine="Elsewhere", quietLimitSeconds=1200, updatedAt=at(age))
                 self.now += 10     # past the reader's own pause between looks

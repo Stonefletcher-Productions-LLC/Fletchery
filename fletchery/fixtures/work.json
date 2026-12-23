@@ -1191,7 +1191,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [
@@ -1414,7 +1414,7 @@
      "total": 168,
      "unit": "hours"
     },
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [
@@ -1524,7 +1524,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [
@@ -1761,7 +1761,7 @@
      "total": 340,
      "unit": "tests"
     },
-    "etaSeconds": 866,
+    "etaSeconds": 866, "elapsedSeconds": 1320, "usualSeconds": 2280,
     "unknown": []
    },
    "steps": [
@@ -2014,7 +2014,7 @@
      "total": 96,
      "unit": "pictures"
     },
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [
@@ -2165,7 +2165,7 @@
     "processAlive": false,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": [
      "processor use"
     ]
@@ -2312,7 +2312,7 @@
      "total": 640,
      "unit": "paths"
     },
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [
@@ -2404,7 +2404,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": [
      "process"
     ]
@@ -2482,7 +2482,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [
@@ -2639,7 +2639,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [],
@@ -2726,7 +2726,7 @@
     "processAlive": true,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": 540,
+    "etaSeconds": 540, "elapsedSeconds": 1320, "usualSeconds": 2280,
     "unknown": []
    },
    "steps": [
@@ -2994,7 +2994,7 @@
      "total": 7,
      "unit": "days"
     },
-    "etaSeconds": 1320,
+    "etaSeconds": 1320, "elapsedSeconds": 1320, "usualSeconds": 2280,
     "unknown": []
    },
    "steps": [
@@ -3150,7 +3150,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [
@@ -3266,7 +3266,7 @@
      "total": 96,
      "unit": "pictures"
     },
-    "etaSeconds": 1860,
+    "etaSeconds": 1860, "elapsedSeconds": 1320, "usualSeconds": 2280,
     "unknown": [
      "age of the last log line"
     ]
@@ -3337,7 +3337,7 @@
     "processAlive": null,
     "waitingFor": "its turn on Build box",
     "progress": null,
-    "etaSeconds": 1500,
+    "etaSeconds": 1500, "elapsedSeconds": 1320, "usualSeconds": 2280,
     "unknown": []
    },
    "steps": [],
@@ -3438,7 +3438,7 @@
     "processAlive": null,
     "waitingFor": "a game to close",
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [],
@@ -3507,7 +3507,7 @@
     "processAlive": null,
     "waitingFor": "Build 0.4.6 to finish",
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [],
@@ -3586,7 +3586,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [],
@@ -3655,7 +3655,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [],
@@ -3735,7 +3735,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [
@@ -3848,7 +3848,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": [
      "start time",
      "age of the last log line",
@@ -3921,7 +3921,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [],
@@ -4017,7 +4017,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [],
@@ -4103,7 +4103,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [],
@@ -4189,7 +4189,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [],
@@ -4275,7 +4275,7 @@
     "processAlive": null,
     "waitingFor": null,
     "progress": null,
-    "etaSeconds": null,
+    "etaSeconds": null, "elapsedSeconds": null, "usualSeconds": null,
     "unknown": []
    },
    "steps": [],

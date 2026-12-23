@@ -221,5 +221,20 @@ class WithPowerShell(QueueCase):
         self.assertFalse(self.paths.lease.exists())
 
 
+class FastCores(unittest.TestCase):
+    def test_only_a_cpu_with_two_kinds_is_limited(self):
+        mixed = [(1, 0b11 << (2 * i)) for i in range(8)] + [(0, 1 << i) for i in range(16, 20)]
+        self.assertEqual(mq.fast_cores(mixed, 20), 0xFFFF)
+        self.assertEqual(mq.fast_cores([(0, 1 << i) for i in range(8)], 8), 0)
+        self.assertEqual(mq.fast_cores([], 8), 0)
+
+    def test_this_machine(self):
+        seen = 0
+        for _, mask in mq.core_layout():
+            self.assertEqual(seen & mask, 0)
+            seen |= mask
+        self.assertIn(seen, (0, 2 ** (os.cpu_count() or 1) - 1))
+
+
 if __name__ == "__main__":
     unittest.main()

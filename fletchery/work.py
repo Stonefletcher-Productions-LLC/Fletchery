@@ -38,6 +38,7 @@ FAILED_DAYS = 7              # a failed run nobody repeated is listed this long
 FEED_LATE = 180
 DETAIL_PER_MINUTE = 20
 GROUPS = ("attention", "running", "waiting", "coding", "done")
+REMOTE_SILENCE = 12 * 3600      # a job on another machine: how long without news before it counts as not reporting
 SEVERITY = {"stuck": 0, "failed": 1, "offline": 2, "running": 3, "needs": 3, "cancelled": 4}     # inside "attention"
 STATE_GROUP = {"stuck": "attention", "failed": "attention", "offline": "attention", "needs": "attention", "running": "running", "waiting": "waiting",
                "coding": "coding", "done": "done", "cancelled": "done"}
@@ -248,14 +249,16 @@ class Builder:
         fits = [x for x in self.runners_for(repo)[0] if str(x.get("name") or "").lower() == str(job.get("runner_name") or "").lower()]
         if fits and not self.feed_late:
             facts["runner_online"] = fits[0].get("status") == "online"
+        now = self.stage_now(repo, run)
+        if now and not facts.get("progress") and now["done"] is not None:      # a late report: the last count it gave still stands
+            facts["progress"] = {"done": now["done"], "total": now["total"], "unit": now["unit"]}
+        stage = clean(now["name"], 100) if now else None
         v = stuck.judge(facts)
-        stage = self.stage_now(repo, run)
         c.truth(v["state"] if v["state"] in ("stuck", "offline") else "running", stage or clean(label, 120) or name, started or None, v,
                 run=run, job=job, facts=facts, kind=kind)
 
     def stage_now(self, repo, run):
-        s = next((s for s in reversed(self.w.get("stages", {}).get(run_key(repo, run)) or []) if s["state"] == "running"), None)
-        return clean(s["name"], 100) if s else None
+        return next((s for s in reversed(self.w.get("stages", {}).get(run_key(repo, run)) or []) if s["state"] == "running"), None)
 
     def life(self, run: dict, job: dict) -> dict:
         """What the machine itself says about a run's job: signs of life, processor use, counts. Nothing without a fresh
@@ -292,7 +295,10 @@ class Builder:
             stage = {}
         if type(stage.get("quiet_limit")) is int:
             out["quiet_limit"] = stage["quiet_limit"]
-        out["progress"] = self.counts(stage, pipe)
+        out["progress"] = n = self.counts(stage, pipe)
+        begun = ts(stage.get("started")) if isinstance(stage.get("started"), str) else 0
+        if n and n["total"] and n["done"] >= 5 and 0 < begun < self.at:
+            out["left"] = (self.at - begun) / n["done"] * (n["total"] - n["done"])
         memory = work.get("memory_gb")
         out["memory"] = memory if type(memory) in (int, float) and memory >= 0 else None
         return out
@@ -701,7 +707,10 @@ class Builder:
         life = self.w["life"].get((j["source"], j["id"])) or {}
         age = self.at - j["updated"]
         # Work on another machine is reported by whoever directs it, at each change: it says itself how long it may be silent.
-        silence = max(localjobs.QUIET_FILE, j["quiet_limit"] or 0) if j["lane"] == "remote" else localjobs.QUIET_FILE
+        # Past that it is only "no news", not a problem: nobody here can look. After half a day it is "not reporting".
+        remote = j["lane"] == "remote"
+        limit = max(localjobs.QUIET_FILE, j["quiet_limit"] or 0)
+        silence = max(limit, REMOTE_SILENCE) if remote else localjobs.QUIET_FILE
         facts = {"alive": life.get("alive"), "reporting": age <= silence, "report_age": age, "memory": None}
         host = next((m for m in self.hosts.values() if j["machine"] and j["machine"].lower() in (m["host"].lower(), m["name"].lower())), None)
         if j["state"] == "waiting" or j["waiting"]:
@@ -725,6 +734,9 @@ class Builder:
                      progress_age=max(0.0, self.at - life["progress_at"]) if life.get("progress_at") else None, progress=j["progress"],
                      busy=life.get("busy") or [], machine_cpu=self.watch.used(("machine", host["host"].lower()))[0] if host and host["fresh"] else None)
         v = stuck.judge(facts)
+        if remote and limit < age <= silence:
+            v = {"state": "running", "rule": "no-news", "head": f"No news for {stuck.span(age)}", "why": "It runs on another machine, which reports only when something changes.",
+                 "evidence": {"report_age": age}, "unknown": ["process"]}
         return c.truth(v["state"] if v["state"] in ("stuck", "offline") else "running", label, j["started"], v, local=j, facts=facts)
 
     def holder(self, name, names: dict, j: dict) -> bool | None:
@@ -1446,7 +1458,7 @@ class Work:
         t, row = c.truths[0], c.row
         if c.hidden:
             return {**row, "verdict": {"state": row["state"], "head": row["state"].capitalize(), "why": None},
-                    "evidence": {**dict.fromkeys(("lastLogAt", "logSource", "cpuCores", "processAlive", "waitingFor", "progress", "etaSeconds")), "busyWith": [], "unknown": []},
+                    "evidence": {**dict.fromkeys(("lastLogAt", "logSource", "cpuCores", "processAlive", "waitingFor", "progress", "etaSeconds", "elapsedSeconds", "usualSeconds")), "busyWith": [], "unknown": []},
                     "steps": [], "runs": [], "typicalSeconds": None, "facts": {"machine": row["machine"], "version": row["version"], "kind": row["workKind"]},
                     "failures": [], "actions": [], "partial": []}
         partial = list(dict.fromkeys(c.partial))
@@ -1470,7 +1482,8 @@ class Work:
                             "logSource": None if log_age is None else "local" if t.get("local") else "machine",
                             "cpuCores": round(facts["cpu"], 2) if facts.get("cpu") is not None else None, "machineCpu": round(facts["machine_cpu"]) if facts.get("machine_cpu") is not None else None,
                             "busyWith": facts.get("busy") or [], "processAlive": facts.get("alive"), "waitingFor": row["waitingFor"],
-                            "progress": facts.get("progress"), "etaSeconds": eta, "unknown": v.get("unknown") or []},
+                            "progress": facts.get("progress"), "etaSeconds": round(facts["left"]) if facts.get("left") is not None else eta,
+                            "elapsedSeconds": round(facts["elapsed"]) if facts.get("elapsed") is not None else None, "usualSeconds": round(facts["usual"]) if facts.get("usual") else None, "unknown": v.get("unknown") or []},
                "steps": steps, "runs": runs, "typicalSeconds": typical, "facts": self._facts(c, b, t),
                "failures": self._failures(c, partial), "actions": self._actions(c, t, may_act), "stale": stale, "partial": partial}
         return {**self.privacy.prune({k: x for k, x in out.items() if k not in ("title", "repo")}), "title": out["title"], "repo": out["repo"]} if self.privacy else out

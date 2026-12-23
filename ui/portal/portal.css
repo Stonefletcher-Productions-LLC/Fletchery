@@ -169,6 +169,8 @@ progress { flex: 0 1 18rem; min-width: 6rem; height: 8px; accent-color: var(--ac
 .back::before { content: "‹"; font-size: 1.3em; line-height: 1; margin-right: 6px; }
 .verdict { border-radius: 9px; padding: 11px 14px; display: grid; grid-template-columns: 15px minmax(0, 1fr); gap: 2px 10px; align-items: center; background: var(--soft); overflow-wrap: anywhere; }
 .verdict b { font-size: 1rem; }
+.verdict .side { grid-column: 2; }
+@media (min-width: 600px) { .verdict:has(.side) { grid-template-columns: 15px minmax(0, 1fr) auto; } .verdict .side { grid-column: 3; } .verdict:has(.side) :is(p, .progress) { grid-column: 2 / -1; } }
 .verdict p { grid-column: 2; max-width: 75ch; }
 .v-stuck, .v-offline, .v-needs { background: var(--blocked-bg); } .v-failed { background: var(--failed-bg); } .v-running, .v-done, .v-coding { background: var(--running-bg); }
 .v-waiting { background: var(--queued-bg); } .v-starved, .v-slow, .v-look { background: var(--hold-bg); }

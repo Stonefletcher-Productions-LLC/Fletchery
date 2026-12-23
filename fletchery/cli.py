@@ -19,6 +19,7 @@ import nowindow  # noqa: E402
 
 nowindow.install()  # before anything spawns: no child of Fletchery opens a console window (nowindow.py)
 
+import machine_queue  # noqa: E402
 from app import App, BUSY_EXIT, Busy, take_lock  # noqa: E402
 from config import Config  # noqa: E402
 
@@ -30,6 +31,7 @@ def dashboard_priority() -> None:
             import ctypes
             # Explicit HANDLE width matters on 64-bit Windows; an untyped -1 is truncated.
             ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x00000020)
+            machine_queue.use_fast_cores()
         except Exception:
             pass
     else:

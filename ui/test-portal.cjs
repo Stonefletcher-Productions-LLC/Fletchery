@@ -771,10 +771,10 @@ async function checkAlertRows() {
 
     // The job view, for every state of the contract.
     const jobText = async key => { await go(v2, '#job/' + (typeof key === 'string' ? demo.id('local', key) : demo.id(...key))); await v2.waitForTimeout(250); return text(v2, '#job'); };
-    assert.match(await jobText('film/harbor-day-4'), /Stuck: silent and idle\s*No new log line for 31 min[\s\S]*12 of 96 pictures[\s\S]*Steps[\s\S]*Took\s*Usual[\s\S]*Take the pictures[\s\S]*47m[\s\S]*16m[\s\S]*Last 6 runs of this check\s*22 min typical[\s\S]*CPU\s*0\.01 cores/);
+    assert.match(await jobText('film/harbor-day-4'), /Stuck: silent and idle\s*No new log line for 31 min[\s\S]*12 of 96 pictures[\s\S]*Steps[\s\S]*Time\s*Usual[\s\S]*Take the pictures[\s\S]*47m[\s\S]*16m[\s\S]*Last 6 runs of this check\s*22 min typical[\s\S]*CPU\s*0\.01 cores/);
     assert.match(await v2.locator('.steps .over').first().innerText(), /47m/, 'far over its usual time stands out');
     assert.match(await jobText('editor/harbor-12'), /Stuck: its process is gone[\s\S]*Not known\s*processor use/);
-    assert.match(await jobText('probe/orchard-3'), /Getting almost no processor time\s*It gets 0\.1 of a core while the machine is 99% busy\. Using the most: Harbor simulation \(9\.6 cores\), PR check #12/);
+    assert.match(await jobText('probe/orchard-3'), /Getting almost no processor time\s*Now: Walk\s*It gets 0\.1 of a core while the machine is 99% busy\. Using the most: Harbor simulation \(9\.6 cores\), PR check #12/);
     assert.equal(await v2.locator('.verdict').getAttribute('class'), 'verdict v-starved');
     assert.doesNotMatch(await text(v2, '.verdict'), /Stuck/);
     assert.match(await jobText('probe/lantern-1'), /Not reporting\s*Last word 18 min ago\. Whether it still runs is unknown/);

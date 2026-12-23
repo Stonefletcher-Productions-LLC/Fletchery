@@ -73,7 +73,7 @@ One job: all fields of its row, and
 | Field | |
 |---|---|
 | `verdict` | `state`, `head` and `why` in plain words, and the `rule` that decided |
-| `evidence` | `lastLogAt`, `logSource`, `cpuCores`, `machineCpu`, `busyWith`, `processAlive`, `waitingFor`, `progress`, `etaSeconds`, and `unknown`: what is not known |
+| `evidence` | `lastLogAt`, `logSource`, `cpuCores`, `machineCpu`, `busyWith`, `processAlive`, `waitingFor`, `progress`, `etaSeconds`, `elapsedSeconds`, `usualSeconds`, and `unknown`: what is not known |
 | `steps` | `id`, `name`, `state`, `parent`, `started`, `seconds`, `usualSeconds`, `samples`, `hasLog`. The stages a machine reports inside a step are its children |
 | `runs`, `typicalSeconds` | The last 12 results of the same job, and the usual time from at least three successes |
 | `facts` | `runner`, `machine`, `why`, `labels`, `queuedSeconds`, `commit`, `attempt`, `queue`, `memoryGb`, `blockers` and more. `why` says why it runs on that machine |

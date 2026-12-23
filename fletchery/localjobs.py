@@ -35,6 +35,7 @@ QUIET_FILE = 120          # a waiting or running job whose file is older than th
 KEEP_DONE = 24 * 3600     # finished jobs shown this long
 KEEP_LOST = 7 * 86400     # a job that stopped reporting is listed this long
 READ_EVERY = 3.0
+SETTLED = 5.0             # seconds since a file's last change before its date and size are enough to know it
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
 SHA = re.compile(r"^[0-9a-fA-F]{7,40}$")
 REPO = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
@@ -204,7 +205,9 @@ class LocalJobs:
                 problems.append((src.name, f"{src.name}: only the newest {MAX_FILES} of {len(found)} jobs are read"))
             for mtime, size, name, path in found[:MAX_FILES]:
                 old = self._files.get(path)
-                got = old[2] if old and old[:2] == (mtime, size) and old[2] != FUTURE else self._one(path, src.name, name[:-5], now, old)
+                # Two writes within one tick of the file clock look the same, so a file that just changed is read again.
+                settled = time.time() - mtime > SETTLED
+                got = old[2] if old and settled and old[:2] == (mtime, size) and old[2] != FUTURE else self._one(path, src.name, name[:-5], now, old)
                 if got is None:                   # gone again, or being replaced for the first time
                     continue
                 files[path] = (mtime, size, got)
