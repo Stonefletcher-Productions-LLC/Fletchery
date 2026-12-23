@@ -67,14 +67,60 @@ hold in its environment and runs as part of it. Python uses `machine_queue.py` t
 then `release()`. A project may carry its own copy of `FletcheryQueue.psm1`; `Find-FletcheryQueueModule` finds a newer
 installed one, and all copies share the same files.
 
+## When a run is killed
+
+`run` puts its program in a Windows job object before the program's first instruction, and names that object in its hold
+(`bound`). Windows ends everything in it as soon as `run` is gone, however it went. So a dead hold with `bound` is cleared
+when the process that took it is gone and Windows says, twice and two seconds apart, that the job object does not exist.
+Any other answer, "access denied" too, keeps the hold. Other programs that only name the job's folder do not matter.
+
+Every other hold (`take`, a script that imports the module, Python, a run from before version 1.2.0) has no such proof.
+It is cleared only when its process is gone and nothing still runs from, or locks files in, the job's folders. An Unreal
+process that this account may not inspect also keeps it, because it could belong to the crashed job. A project with an
+older copy of the module uses this strict rule for every hold: it may wait longer, and never clears more.
+
+What a program starts through a service, Task Scheduler, WMI or "Run as administrator" is outside the job object. It does
+not end with `run`, and the queue does not wait for it, after a normal end or a kill. Do not start heavy work that way
+from inside a run.
+
+## A job that must outlive the shell that asks for it
+
+A tool or agent that closes its shell after a time limit ends the run too, whether it stops the shell's children one by
+one or with a job object. `Start-Process` does not help. Let Windows' own WMI service start the run: it is then nobody's
+child. Put the command in a script, here `D:\jobs\nightly.ps1`:
+
+```powershell
+& "<install>\fletchery\fletchery-queue.ps1" run -Purpose "nightly build" -Project Harbor -WorkingDirectory D:\src\harbor `
+    -Executable powershell.exe -Arguments "-NoProfile -File Build.ps1"
+"RESULT: exit code $LASTEXITCODE"
+```
+
+Start it and write down the process ID:
+
+```powershell
+$Hidden = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+$Made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+    CommandLine = 'cmd.exe /d /c powershell.exe -NoProfile -ExecutionPolicy Bypass -File D:\jobs\nightly.ps1 > D:\jobs\nightly.log 2>&1'
+    CurrentDirectory = 'D:\jobs'; ProcessStartupInformation = $Hidden }
+"started: $($Made.ReturnValue -eq 0), process $($Made.ProcessId)"
+```
+
+Follow it from any shell with `Get-Content D:\jobs\nightly.log -Wait` and `fletchery-queue.ps1 status`. It is done when the
+last line is `RESULT: exit code <n>` (the codes above). When the process is gone and that line is missing, it was killed:
+there is no result.
+
+- It runs as you, without a window, and ends when you sign out.
+- It does not get your shell's variables. Set what the job needs in the script, `FLETCHERY_QUEUE_*` too.
+- Started from inside a run, it is not part of that run. It waits its own turn.
+- To stop it, end the `run` process that `status` names. Everything it started ends with it.
+
 ## What it promises
 
 - **One at a time.** The hold is a file made with an atomic "create new". Only its own token releases it.
 - **In turn.** First come, first served within a rank. Six runs that start together all get their turn, one by one.
-- **A crash does not block the PC.** A hold belongs to a process (its ID and start time). When that process is gone and
-  nothing still runs from, or locks files in, the job's folders, the next run clears the hold. A hold never expires by
-  time alone. A CI run's hold names no process, so only that run releases it. An Unreal process that this account may
-  not inspect also keeps a dead hold, because it could belong to the crashed job.
+- **A crash does not block the PC.** A hold belongs to a process (its ID and start time). When that process and its work
+  are gone, the next run clears the hold ([how it knows](#when-a-run-is-killed)). A hold never expires by time alone. A
+  CI run's hold names no process, so only that run releases it.
 - **Priority work goes first.** A program that needs the PC next keeps the priority marker fresh; new ordinary runs wait.
   A marker or ticket nobody refreshed for three minutes stops counting.
 - **When in doubt, nothing starts.** A file that cannot be read, a folder that cannot be written, or two settings that
@@ -108,7 +154,7 @@ Format 1. Fields are only ever added, so old and new code can share a folder.
 
 | File | What it is |
 |---|---|
-| `heavy.json` | the hold: `schemaVersion`, `owner`, `token`, `pid`, `processStartUtc`, `host`, `user`, `purpose`, `project`, `workspaces`, `acquiredUtc`; a CI run's has `runId` and `attempt` instead of a process |
+| `heavy.json` | the hold: `schemaVersion`, `owner`, `token`, `pid`, `processStartUtc`, `host`, `user`, `purpose`, `project`, `workspaces`, `acquiredUtc`; a `run`'s also has `bound`, its job object; a CI run's has `runId` and `attempt` instead of a process |
 | `heavy.queue\<rank>-<UTC time>-<id>.json` | one waiting run; its name is its place |
 | `heavy.round-waiting.json` | the priority marker (`why`, `pid`, `machine`, `utc`) |
 | `machine.json` | optional settings of the machine; the queue never writes it |

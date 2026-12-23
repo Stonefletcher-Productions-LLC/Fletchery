@@ -10,7 +10,7 @@
 #
 # Exit codes: 0 done, 2 the PC was in use or the queue could not be used (nothing ran), 1 anything else. `run` answers
 # with the program's own code. `run` holds the PC for exactly as long as the program runs, and everything the program
-# started ends with it, even when this script is killed.
+# started ends with it, even when this script is killed. The next run then clears the hold by itself.
 param(
     [Parameter(Position = 0)][ValidateSet('status', 'run', 'take', 'release', 'setup', 'reclaim')][string]$Command = 'status',
     [string]$Purpose = '', [string]$Project = '', [string]$Executable = '', [string]$Arguments = '', [string]$WorkingDirectory = '',
@@ -115,7 +115,7 @@ public static class FletcheryQueueJob {
     struct Io { public ulong readOps, writeOps, otherOps, readBytes, writeBytes, otherBytes; }
     [StructLayout(LayoutKind.Sequential)]
     struct Limits { public BasicLimit basic; public Io io; public UIntPtr processMemory, jobMemory, peakProcess, peakJob; }
-    [DllImport("kernel32.dll", SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr attributes, string name);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job, int kind, ref Limits limits, uint size);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool CreateProcess(string app, StringBuilder command, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string cwd, ref Startup startup, out ProcessInfo process);
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
@@ -147,11 +147,19 @@ public static class FletcheryQueueJob {
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     static IntPtr job = IntPtr.Zero, running = IntPtr.Zero;
     static void Check(bool ok) { if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error()); }
-    public static int Start(string executable, string arguments, string directory) {
-        job = CreateJobObject(IntPtr.Zero, null);
-        Check(job != IntPtr.Zero);
+    // Makes the job object, under a name the hold can give to whoever finds this run gone. Its only handle is this
+    // process's: no attributes means that no child inherits it, or the job would outlive this process.
+    public static string Create() {
+        string name = "Global\\FletcheryQueue-" + Guid.NewGuid().ToString("N");
+        job = CreateJobObject(IntPtr.Zero, name);
+        int error = Marshal.GetLastWin32Error();
+        if (job == IntPtr.Zero || error == 183) throw new Win32Exception(error); // 183: someone else's has this name
         Limits limits = new Limits(); limits.basic.flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
         Check(SetInformationJobObject(job, 9, ref limits, (uint)Marshal.SizeOf(typeof(Limits))));
+        return name;
+    }
+    public static int Start(string executable, string arguments, string directory) {
+        if (job == IntPtr.Zero) throw new InvalidOperationException("There is no job object to start the program in.");
         Startup startup = new Startup(); startup.size = Marshal.SizeOf(typeof(Startup));
         ProcessInfo p;
         Check(CreateProcess(executable, new StringBuilder("\"" + executable + "\" " + arguments), IntPtr.Zero, IntPtr.Zero, true, 0x4, IntPtr.Zero, directory, ref startup, out p));
@@ -169,7 +177,11 @@ public static class FletcheryQueueJob {
 }
 '@
     }
-    $Hold = Enter-FletcheryQueue -Paths $Paths -Purpose $Purpose -Project $Project -Workspace $Folders -WaitMinutes $WaitMinutes -PollSeconds $PollSeconds -Rank $RankNumber
+    # The job object is there before the hold that names it, and the program starts only after both. So wherever this
+    # process is killed, a hold without its job object means that nothing of this run goes on. (Killed in the instant
+    # between making the program and putting it in the job, it leaves a suspended process that never runs.)
+    $Bound = [FletcheryQueueJob]::Create()
+    $Hold = Enter-FletcheryQueue -Paths $Paths -Purpose $Purpose -Project $Project -Workspace $Folders -WaitMinutes $WaitMinutes -PollSeconds $PollSeconds -Rank $RankNumber -Bound $Bound
     $Code = 1
     try {
         $Id = [FletcheryQueueJob]::Start($Executable, $Arguments, $WorkingDirectory)

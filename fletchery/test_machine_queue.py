@@ -162,6 +162,7 @@ class Holding(QueueCase):
         gone = mq.new_ticket(self.paths, "map bake")
         time.sleep(0.05)            # two tickets of one clock tick have no order
         ahead = mq.new_ticket(self.paths, "nightly build")
+        time.sleep(0.05)            # and take() writes one more
         heard = []
 
         def waiting(who, line):
@@ -249,6 +250,38 @@ class WithPowerShell(QueueCase):
             self.skipTest(said)
         self.assertIn("Reclaimed", said)
         self.assertFalse(self.paths.lease.exists())
+
+    def test_a_killed_run_is_cleared_whoever_else_names_its_folder(self):
+        work = self.root / "work"
+        work.mkdir()
+        other = subprocess.Popen(["powershell", "-NoProfile", "-Command", f"Start-Sleep 300; '{work}\\x'"],
+                                 creationflags=NO_WINDOW)
+        self.addCleanup(other.wait, 60)
+        self.addCleanup(other.kill)
+        run = subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                                str(HERE / "fletchery-queue.ps1"), "run", *self.folder(), "-Purpose", "killed",
+                                "-WorkingDirectory", str(work), "-Executable", "powershell.exe",
+                                "-Arguments", "-NoProfile -Command Start-Sleep 300"],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=NO_WINDOW)
+        self.addCleanup(run.wait, 60)
+        self.addCleanup(run.kill)
+        end = time.time() + 60
+        while not self.paths.lease.exists() and time.time() < end:
+            time.sleep(0.05)
+        record = mq.read_hold(self.paths)
+        self.assertRegex(record["bound"], r"^Global\\FletcheryQueue-[0-9a-f]{32}$")
+        self.assertEqual(mq.reclaim(self.paths), "Nothing to clear.")
+        run.kill()
+        run.wait()
+        hold = mq.take(self.paths, "next", workspaces=[work], wait=60, poll=0.1)
+        self.assertTrue(hold, hold.why)
+        self.assertNotIn("bound", mq.read_hold(self.paths))      # Python's work is not in a job object
+        hold.release()
+        # The same dead hold without the field: the strict rule keeps it.
+        self.put(**{k: v for k, v in record.items() if k != "bound"})
+        self.assertRegex(mq.reclaim(self.paths), "hold retained")
+        self.assertTrue(self.paths.lease.exists())
 
 
 class FastCores(unittest.TestCase):
