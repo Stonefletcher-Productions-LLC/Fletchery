@@ -767,7 +767,10 @@ class Local(Base):
         (self.dir / source / f"{jid}.json").write_text(json.dumps(d), encoding="utf-8")
 
     def make(self, conf=None, **k):
-        reader = localjobs.LocalJobs({"dir": str(self.dir), "logFolders": [str(self.logs)]}, clock=lambda: self.now,
+        local_conf = {"dir": str(self.dir), "logFolders": [str(self.logs)]}
+        if isinstance(conf, dict) and isinstance(conf.get("localJobs"), dict) and "quietFailures" in conf["localJobs"]:
+            local_conf["quietFailures"] = conf["localJobs"]["quietFailures"]
+        reader = localjobs.LocalJobs(local_conf, clock=lambda: self.now,
                                      alive=lambda pid, start: self.alive(pid, start) if callable(self.alive) else self.alive, host="TIDE-01",
                                      display=self.live.display, meter=SimpleNamespace(sample=lambda: None, tree=lambda pid: None, busiest=lambda **k: []))
         return super().make(conf=conf, local=reader, **k)
@@ -913,10 +916,85 @@ class Local(Base):
             self.not_run(jid, source="lantern", project="Lantern", verdict="PRIVATE-VERDICT")
         self.make(conf={"detail": {"Lantern": "summary"}})
         r = self.one()
-        self.assertEqual((r["title"], r["state"], r["marks"]), ("2 jobs did not start", "notrun", None))
+        self.assertEqual((r["title"], r["state"], r["group"]), ("2 jobs did not start", "notrun", "attention"))
+        self.assertRegex(r["marks"], r"^[0-9a-f]{16}$")      # a digest, never the source, ids or verdict
+        marks = r["marks"]
+        for word in ("PRIVATE", "lantern", "film", "/"):
+            self.assertNotIn(word, marks)
         self.assertNotIn("PRIVATE", json.dumps([self.view, self.w.job(r["id"])]))
-        with self.assertRaises(ValueError):
-            self.w.handle(r["id"], work.digest(self.w._find(r["id"])[0].marks))
+        done = self.w.handle(r["id"], r["marks"])
+        self.assertNotIn("PRIVATE", json.dumps(done))
+        r = self.one()
+        self.assertEqual((r["group"], r["state"], bool(r["handled"]), r["marks"]), ("done", "notrun", True, marks))
+        j = self.w.job(r["id"])
+        self.assertEqual((j["actions"][0]["id"], j["actions"][0]["label"], j["steps"]), ("handled", "Show it under Needs attention again", []))
+        self.assertNotIn("PRIVATE", json.dumps([self.view, j]))
+        self.w.handle(r["id"], r["marks"], undo=True)
+        r = self.one()
+        self.assertEqual((r["group"], r["state"], bool(r["handled"])), ("attention", "notrun", False))
+
+    def test_quiet_failures_default_keeps_failed_attempts_in_attention(self):
+        self.put("f", title="Failed one", state="failed", startedAt=at(20), endedAt=at(1), updatedAt=at(0), exitCode=3)
+        self.not_run("n", ended=2, title="Not run one", exitCode=7)
+        self.make()
+        got = {r["title"]: (r["group"], r["state"]) for r in self.rows()}
+        self.assertEqual(got, {"Failed one": ("attention", "failed"), "Not run one": ("attention", "notrun")})
+
+    def test_a_quiet_source_puts_failed_and_not_run_under_done(self):
+        self.put("f", title="Failed one", state="failed", startedAt=at(20), endedAt=at(1), updatedAt=at(0), exitCode=3)
+        self.not_run("n", ended=2, title="Not run one", exitCode=7)
+        self.make(conf={"localJobs": {"quietFailures": ["studio"]}})
+        rows = self.rows()
+        got = {r["title"]: (r["group"], r["state"], r["marks"]) for r in rows}
+        self.assertEqual(got, {"Failed one": ("done", "failed", None), "Not run one": ("done", "notrun", None)})
+        facts = {r["title"]: self.w.job(r["id"])["facts"] for r in rows}
+        self.assertEqual((facts["Failed one"]["exitCode"], facts["Not run one"]["exitCode"]), (3, 7))
+        self.assertEqual([a["id"] for a in self.w.job(next(r for r in rows if r["title"] == "Failed one")["id"])["actions"]], [])
+
+    def test_a_quiet_source_stuck_and_not_reporting_still_need_attention(self):
+        self.put("s", title="Stuck one", state="running", startedAt=at(20), updatedAt=at(0), pid=11)
+        self.put("o", title="Silent one", state="running", startedAt=at(20), updatedAt=at(5), pid=12)
+        self.alive = lambda pid, start: pid != 11
+        self.make(conf={"localJobs": {"quietFailures": ["studio"]}})
+        got = {r["title"]: (r["group"], r["state"]) for r in self.rows()}
+        self.assertEqual(got, {"Stuck one": ("attention", "stuck"), "Silent one": ("attention", "offline")})
+
+    def test_a_quiet_source_starved_still_needs_attention(self):
+        self.live.report(host="TIDE-01", stats={"cpu": 98})
+        self.make(conf={"localJobs": {"quietFailures": ["studio"]}})
+        for _ in range(17):
+            self.w.watch.use(("local", "studio", "starved"), 0.05)
+            self.w.watch.use(("machine", "tide-01"), 98.0)
+            self.now += 15
+        stamp = datetime.fromtimestamp(self.now, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.put("starved", title="Starved one", state="running", startedAt=at(20), updatedAt=stamp)
+        self.live.reports["TIDE-01"]["at"] = stamp
+        r = self.one()
+        self.assertEqual((r["group"], r["state"], r["health"]), ("attention", "running", "starved"))
+
+    def test_quiet_not_run_jobs_are_grouped_and_stay_in_done(self):
+        for jid in "abc":
+            self.not_run(jid, ended=60 - "abc".index(jid))
+        self.make(conf={"localJobs": {"quietFailures": ["studio"]}})
+        r = self.one()
+        self.assertEqual((r["title"], r["group"], r["state"], r["marks"]), ("3 jobs did not start: The queue script failed", "done", "notrun", None))
+
+    def test_needs_person_keeps_a_quiet_failed_or_not_run_job_in_attention(self):
+        self.put("f", title="Failed one", state="failed", startedAt=at(20), endedAt=at(1), updatedAt=at(0), needsPerson=True)
+        self.not_run("n", ended=2, title="Not run one", needsPerson=True)
+        self.make(conf={"localJobs": {"quietFailures": ["studio"]}})
+        got = {r["title"]: (r["group"], r["state"]) for r in self.rows()}
+        self.assertEqual(got, {"Failed one": ("attention", "failed"), "Not run one": ("attention", "notrun")})
+
+    def test_needs_person_must_be_true_and_keeps_quiet_not_run_groups_apart(self):
+        for jid in "ab":
+            self.not_run(jid, ended=60, needsPerson="true")
+        for jid in "cd":
+            self.not_run(jid, ended=60, title=f"Person {jid}", needsPerson=True)
+        self.make(conf={"localJobs": {"quietFailures": ["studio"]}})
+        got = sorted((r["title"], r["group"], r["state"]) for r in self.rows())
+        self.assertEqual(got, [("2 jobs did not start: The queue script failed", "attention", "notrun"),
+                               ("2 jobs did not start: The queue script failed", "done", "notrun")])
 
     def test_times_are_remembered(self):
         for i in range(3):

@@ -41,7 +41,7 @@ machine's worker config can name the file with `heavyLeaseFile` ([QUEUE.md](QUEU
 | `fixLabels`, `redIssueLabels` | Labels of the pull requests that fix a failing branch, and of the issues that track it |
 | `flow.buildQueues` | Repositories whose build queue always shows |
 | `pipeline` | Which checks are the quick ones, and kinds of change with their own usual times |
-| `localJobs`, `detail` | Work that is not on GitHub, and projects that show only a summary: [LOCAL-JOBS.md](LOCAL-JOBS.md) |
+| `localJobs`, `detail` | Work that is not on GitHub (including `quietFailures`), and projects that show only a summary: [LOCAL-JOBS.md](LOCAL-JOBS.md) |
 | `agentIssues`, `agentActiveMinutes` | Status issues for cloud agents: [AGENT-PRESENCE.md](AGENT-PRESENCE.md) |
 | `issueAccounts` | More `gh` sign-ins that are used to read issues. Everyone who may open this page sees those issues too |
 | `autoRerun`, `autoRequeue`, `autoUnjam` | The automatic repairs, all `false` by default |

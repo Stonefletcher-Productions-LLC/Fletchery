@@ -481,6 +481,13 @@ class Portal:
                 return not allowed or self.privacy.mentions({k: v for k, v in data.items() if k not in ("_from", "project")})
         elif path.startswith(("/api/merge/", "/api/automation")) and self.main_hidden():
             return True
+        elif path == "/api/alerts/handled" and self.work is not None and data.get("why") is not None:
+            try:
+                card, _ = self.work._find(str(data.get("id") or ""))
+            except Exception:
+                card = None
+            if card is not None and getattr(card, "hidden", None):
+                return True
         return self.privacy.mentions({k: v for k, v in data.items() if k != "_from"})
 
     # ---- who may ask ----

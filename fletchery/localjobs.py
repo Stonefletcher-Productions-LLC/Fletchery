@@ -5,7 +5,7 @@ keeping one small JSON file per job (docs/LOCAL-JOBS.md):
 
 Profile, under `workers.portal.live` (off without it):
 
-    "localJobs": {"dir": "D:/Harbor/jobs", "logFolders": ["D:/Harbor/logs"]}
+    "localJobs": {"dir": "D:/Harbor/jobs", "logFolders": ["D:/Harbor/logs"], "quietFailures": ["studio"]}
 
 Fletchery only reads these files. It never runs, opens or follows anything they name, except the tail of a log that lies
 inside one of `logFolders`. Everything in a file is checked: a wrong file is reported and left out, the others still show.
@@ -92,6 +92,7 @@ def parse(data: bytes, source: str, job_id: str, now: float) -> dict:
     past = lambda k, x=d: t if (t := when(x.get(k))) and t <= now + 120 else None  # noqa: E731
     out = {"source": source, "id": job_id, "title": title, "project": clean(d.get("project"), 60), "kind": clean(d.get("kind"), 40),
            "lane": clean(d.get("lane"), 30), "machine": clean(d.get("machine"), 60), "state": d["state"], "updated": updated,
+           "needs_person": d.get("needsPerson") is True,
            "queued": past("queuedAt"), "started": past("startedAt"), "ended": past("endedAt"),
            "requested_by": clean(d.get("requestedBy"), 80), "branch": clean(d.get("branch"), 120),
            "commit": d["commit"].lower() if isinstance(d.get("commit"), str) and SHA.match(d["commit"]) else None,
@@ -139,6 +140,7 @@ class LocalJobs:
         self.display = display or (lambda name: name)
         self.dir: Path | None = None
         self.log_folders: list[str] = []
+        self.quiet_failures: set[str] = set()
         self._lock = threading.Lock()
         self._files: dict = {}         # path -> (mtime, size, job or "why not")
         self._life: dict = {}          # (source, id) -> what was last seen moving: log size, progress
@@ -154,6 +156,19 @@ class LocalJobs:
                 self.log_folders.append(folder)
             else:
                 self.log("live: a localJobs.logFolders entry is ignored: give full paths of folders on this PC, not a whole drive")
+        quiet = conf.get("quietFailures")
+        if quiet is not None:
+            if not isinstance(quiet, list):
+                self.log("live: localJobs.quietFailures is ignored: give a list of source folder names")
+            else:
+                for source in quiet[:MAX_SOURCES]:
+                    if isinstance(source, str) and NAME.match(source):
+                        self.quiet_failures.add(source.lower())
+                    else:
+                        self.log("live: a localJobs.quietFailures entry is ignored: give a source folder name")
+
+    def quiet(self, source: str) -> bool:
+        return source.lower() in self.quiet_failures
 
     @staticmethod
     def _plain(path: str) -> bool:

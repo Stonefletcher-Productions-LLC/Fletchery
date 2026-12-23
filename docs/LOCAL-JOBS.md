@@ -9,11 +9,17 @@ has no buttons for these jobs.
 It is off until the profile names a folder, under `workers.portal.live`:
 
 ```json
-"localJobs": {"dir": "D:/Harbor/jobs", "logFolders": ["D:/Harbor/logs"]}
+"localJobs": {"dir": "D:/Harbor/jobs", "logFolders": ["D:/Harbor/logs"], "quietFailures": ["studio", "film-line"]}
 ```
 
 `dir` holds one folder per source, and `logFolders` are the only places logs are read from. Both must be full paths on
 this PC. Network paths, links that lead out of a folder and whole drives are refused.
+
+`quietFailures` is a list of source folder names whose failed attempts do not need you: their failed and **Not run** jobs
+go under **Finished today**, still showing their failed or not-run state, icon and exit code, and do not count in
+**Needs attention**, the badge or notifications. Stuck, starved and not reporting jobs of those sources still need
+attention. **Not run** jobs that group into one row follow the same rule. It is empty by default, and an entry that is
+not a source folder name is ignored and logged.
 
 ## Write a job
 
@@ -52,6 +58,7 @@ The file is `<dir>/<source>/<jobId>.json`. Names use letters, digits, `.`, `_` a
 | `artifacts` | Paths; only the file names are shown |
 | `requestedBy`, `branch`, `commit`, `version` | Shown as given |
 | `githubRun` | `{"repo": "Owner/Repo", "id": 123}` when the same work is also a GitHub Actions run, so both are one row |
+| `needsPerson` | `true` keeps a failed or not-run job under **Needs attention**, also from a `quietFailures` source. Anything other than `true` counts as absent |
 
 Times are ISO 8601 with a zone; one without a zone counts as unknown. A wrong optional field counts as unknown too. A
 file that cannot be trusted is listed under `partial`, and the other jobs still show. Limits: 64 KB a file, 60 steps, the
@@ -69,5 +76,6 @@ close" and "waiting behind another job" are normal, however long.
 This goes under `workers.portal.live` too. A name is a project, an `Owner/Repo` or a local source; `match` adds other
 words that mean the same project. Everywhere, in every answer, such a project shows only the kind, machine, short title,
 state, start time, last activity and version of its work. Logs, paths, people, agents' text, branches and file names are
-never sent, not even to the window on this PC, and its controls are refused. Its phone
-notifications stop too, and an alert about it is at most a row without its text.
+never sent, not even to the window on this PC, and its controls are refused. Its rows can still be marked as handled:
+that changes only the Work list and sends only the marks digest, and the job view offers that one control; all other
+controls stay refused. Its phone notifications stop too, and an alert about it is at most a row without its text.

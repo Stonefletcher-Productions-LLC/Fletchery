@@ -229,6 +229,39 @@ class SummaryOnly(Base):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.ask("/api/builds/cancel", send, b'{"id": "b1"}', port=self.desk)[0], 200)
 
+    def test_a_summary_row_can_be_marked_handled_and_undone_only(self):
+        def handled(d):
+            out = self.p.work.handle(str(d.get("id") or "")[:60], str(d.get("marks") or "")[:60], d.get("undo") is True, d.get("why"))
+            with self.p._live_lock:
+                self.p._live_cache = (0.0, b"")
+            return {"ok": True, "count": out["count"]}
+        self.p.actions["/api/alerts/handled"] = handled
+        self.p.live.checks[(HIDDEN, "1" * 40)] = [{"id": 900, "name": "PRIVATE-CHECK", "status": "completed", "conclusion": "failure", "completed_at": at(1)}]
+        row = next(r for r in self.body("/api/v2/state", port=self.desk)["work"]["jobs"] if r["project"] == "Lantern" and r["state"] == "failed")
+        self.assertLessEqual({k for k, v in row.items() if v not in (None, [])},
+                             {"id", "group", "state", "title", "project", "kind", "since", "detail", "marks", "handled", "handledWhy",
+                              "last", "machine", "version", "workKind"})
+        self.assertRegex(row["marks"], r"^[0-9a-f]{16}$")
+        self.assertNotIn("PRIVATE-CHECK", json.dumps(row))
+        self.assertNotIn(HIDDEN, json.dumps(row))
+        send = {"Origin": f"http://127.0.0.1:{self.desk}", "Content-Type": "application/json"}
+        body = json.dumps({"id": row["id"], "marks": row["marks"]}).encode()
+        code, answer, _ = self.ask("/api/alerts/handled", send, body, port=self.desk)
+        self.assertEqual((code, json.loads(answer).get("ok")), (200, True), answer)
+        done = next(r for r in self.body("/api/v2/state", port=self.desk)["work"]["jobs"] if r["id"] == row["id"])
+        self.assertEqual((done["group"] != "attention", bool(done["handled"]), done["marks"]), (True, True, row["marks"]))
+        undo = json.dumps({"id": row["id"], "marks": row["marks"], "undo": True}).encode()
+        self.assertEqual(self.ask("/api/alerts/handled", send, undo, port=self.desk)[0], 200)
+        back = next(r for r in self.body("/api/v2/state", port=self.desk)["work"]["jobs"] if r["id"] == row["id"])
+        self.assertEqual((back["group"], bool(back["handled"])), ("attention", False))
+        for name in ("/api/alerts/snooze", "/api/actions/cancel"):
+            self.p.actions[name] = lambda d, name=name: self.calls.append((name, dict(d))) or {"ok": True}
+        for path, data in (("/api/alerts/snooze", {"key": f"check:{HIDDEN}:900", "hours": 1}),
+                           ("/api/actions/cancel", {"repo": HIDDEN, "id": 70}),
+                           ("/api/alerts/handled", {"id": row["id"], "marks": row["marks"], "why": "PRIVATE"})):
+            self.assertEqual(self.ask(path, send, json.dumps(data).encode(), port=self.desk)[0], 403, path)
+        self.assertEqual(self.calls, [])
+
 
 class MainProjectSummaryOnly(Base):
     extra = {"live": {"detail": {"Harbor": "summary"}}}

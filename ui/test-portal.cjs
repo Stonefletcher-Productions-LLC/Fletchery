@@ -184,11 +184,26 @@ async function checkAlertRows() {
   assert.deepEqual(Array.from(both, r => [r.kind, r.title, !!r.branchHealth].join()).sort(), ['base,main is failing,true', 'run,Docs,false']);
 }
 
+// A project that shows only a summary keeps the handled tick and no other control.
+async function checkSummaryHandled() {
+  const root = {};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'portal/live.js'), 'utf8'), {window: root, self: root, globalThis: root, Date, URL});
+  const row = {...demo.work().jobs.find(r => r.detail === 'summary'), group: 'attention', state: 'failed', marks: 'ab12', handled: null, handledWhy: null};
+  const handled = {id: 'handled', label: 'Mark as handled', primary: true, enabled: true, call: {path: '/api/alerts/handled', data: {id: row.id, marks: 'ab12'}}};
+  const other = {id: 'cancel', label: 'Cancel run', enabled: true, call: {path: '/api/actions/cancel', data: {repo: 'example/harbor', id: 7}}};
+  const d = root.fletcheryWork.detail(row, {...row, actions: [handled, other]});
+  assert.equal(d.private, true);
+  assert.deepEqual(d.actions.map(a => [a.id, a.path, a.body]), [['handled', '/api/alerts/handled', {id: row.id, marks: 'ab12'}]]);
+  const {rows} = root.fletcheryWork.build({...demo.live(true), work: {v: 1, jobs: [row], partial: []}}, demo.summary());
+  assert.deepEqual([rows[0].marks, rows[0].detail, rows[0].group], ['ab12', 'summary', 'attention']);
+}
+
 (async () => {
   checkDemoWords();
   await checkNotifications();
   await checkAlertRows();
-  console.log('demo data, alert row and notification checks passed');
+  await checkSummaryHandled();
+  console.log('demo data, alert row, summary handled and notification checks passed');
   await new Promise(done => server.listen(0, '127.0.0.1', done));
   const base = 'http://127.0.0.1:' + server.address().port;
   const shots = process.env.FLETCHERY_PORTAL_SHOTS;
@@ -814,6 +829,26 @@ async function checkAlertRows() {
     assert.equal(await v2.locator('.tick').count(), 0);
     work.jobs.pop();
 
+    // A project that shows only a summary has the same tick, and a quiet failed attempt is not in the badge count.
+    const badgeBefore = await v2.textContent('#b-work');
+    const hidden = {...work.jobs.find(j => j.detail === 'summary'), id: 'local-00000000000000aa', group: 'attention', state: 'failed',
+      title: 'Compass: failed attempt', marks: 'cd34', handled: null, handledWhy: null};
+    const quietRow = {...hidden, id: 'local-00000000000000bb', group: 'done', state: 'failed', title: 'Compass: quiet attempt', marks: null};
+    work.jobs.push(quietRow);
+    await redraw(v2);
+    await v2.waitForSelector('#l-done .j:has-text("Compass: quiet attempt")', {timeout: 8000});
+    assert.equal(await v2.textContent('#b-work'), badgeBefore, 'a failed attempt in Finished today is not in the badge');
+    work.jobs.push(hidden);
+    await redraw(v2);
+    const hiddenTick = v2.locator('#l-attention li', {has: v2.locator('.j', {hasText: 'Compass: failed attempt'})}).locator('.tick');
+    await hiddenTick.waitFor({timeout: 8000});
+    await hiddenTick.click();
+    await until(() => lastPost()[0] === '/api/alerts/handled' && lastPost()[1].id === hidden.id, 'the summary row sends handled with its digest');
+    assert.deepEqual(lastPost()[1], {id: hidden.id, marks: 'cd34'});
+    work.jobs.splice(work.jobs.length - 2, 2);
+    await redraw(v2);
+
+
     // The job view, for every state of the contract.
     const jobText = async key => { await go(v2, '#job/' + (typeof key === 'string' ? demo.id('local', key) : demo.id(...key))); await v2.waitForTimeout(250); return text(v2, '#job'); };
     assert.match(await jobText('film/harbor-day-4'), /Stuck: silent and idle\s*No new log line for 31 min[\s\S]*12 of 96 pictures[\s\S]*Steps[\s\S]*Time\s*Usual[\s\S]*Take the pictures[\s\S]*47m[\s\S]*16m[\s\S]*Last 6 runs of this check\s*22 min typical[\s\S]*CPU\s*0\.01 cores/);
@@ -835,6 +870,18 @@ async function checkAlertRows() {
     assert.match(island, /Compass · Studio test · Desk PC[\s\S]*Running[\s\S]*Details are kept private for this project\.[\s\S]*Kind\s*Studio test[\s\S]*Last activity[\s\S]*Version\s*118/);
     assert.doesNotMatch(island, /Steps|Log|GitHub|runs/);
     assert.equal(await v2.locator('#job button').count(), 0);
+    const summaryId = demo.id('local', 'studio/compass-2');
+    jobOver = {actions: [
+      {id: 'handled', label: 'Mark as handled', primary: true, enabled: true, call: {path: '/api/alerts/handled', data: {id: summaryId, marks: 'ab12'}}},
+      {id: 'cancel', label: 'Cancel run', enabled: true, call: {path: '/api/actions/cancel', data: {repo: 'example/harbor', id: 7}}}]};
+    await go(v2, '#work');
+    await go(v2, '#job/' + summaryId);
+    await v2.waitForSelector('#job button:has-text("Mark as handled")', {timeout: 8000});
+    assert.equal(await v2.locator('#job button').count(), 1, 'a summary project offers only the handled control');
+    await v2.click('#job button:has-text("Mark as handled")');
+    await until(() => lastPost()[0] === '/api/alerts/handled' && lastPost()[1].id === summaryId, 'handled is sent');
+    assert.deepEqual(lastPost()[1], {id: summaryId, marks: 'ab12'});
+    jobOver = {};
     // A running check: finished steps, the stages inside the current one, what it uses, and what to do about it.
     assert.doesNotMatch(await jobText(['pr', 'example/harbor#12']), /Last sign of|no usual time/);   // the backend's own words, never the page's older guess
     assert.match(await jobText(['pr', 'example/harbor#12']), /Running normally[\s\S]*Set up[\s\S]*44s[\s\S]*38s[\s\S]*Build app[\s\S]*Compile[\s\S]*Import pictures[\s\S]*Pack the app[\s\S]*Run tests[\s\S]*Publish[\s\S]*skipped[\s\S]*Last 12 runs of this check\s*38 min typical[\s\S]*Why there\s*GitHub chose a free runner[\s\S]*Memory\s*9\.4 GB/);

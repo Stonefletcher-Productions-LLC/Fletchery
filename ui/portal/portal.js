@@ -421,7 +421,10 @@
           String(v.why).includes(n) ? null : el('span', {text: n + (d.evidence.etaSeconds != null ? ', about ' + words(d.evidence.etaSeconds) + ' left' : '')})) : null)];
     const facts = d.facts.length ? el('section', {key: 'facts'}, el('h2', {text: 'Details'}),
       el('dl', {class: 'facts'}, d.facts.flatMap(([label, v1, mono]) => [el('dt', {key: 'k' + label, text: label}), el('dd', {key: 'v' + label, class: mono || null}, value(v1))]))) : null;
-    if (d.private) return [el('div', {class: 'job-top', key: 'top'}, ...head, el('p', {class: 'private', text: 'Details are kept private for this project.'})), el('div', {class: 'job-side', key: 'side'}, facts)];
+    const privateButtons = d.private ? d.actions.filter(a => a.id === 'handled').map(a => actionButton(a, id)).filter(Boolean) : [];
+    if (d.private) return [el('div', {class: 'job-top', key: 'top'}, ...head,
+      privateButtons.length ? el('div', {class: 'actions', key: 'actions'}, ...privateButtons) : null,
+      el('p', {class: 'private', text: 'Details are kept private for this project.'})), el('div', {class: 'job-side', key: 'side'}, facts)];
 
     const notes = [r.handled ? 'Marked as handled ' + clock(r.handled) + (r.handledWhy ? ': ' + r.handledWhy : '') + '.' : '', got.error && got.error !== 'gone' && !live.failed ? got.error : '', d.stale > 60 ? 'Last confirmed ' + words(d.stale) + ' ago.' : '', ...d.partial.map(x => String(x).replace(/[.]?$/, '.'))].filter(Boolean);
     const buttons = d.actions.map(a => actionButton(a, id)).filter(Boolean), steps = stepRows(d, id);
