@@ -177,6 +177,10 @@ def summary(status: dict) -> dict:
                          "last_seen": _text(x.get("last_seen"), 40), "labels": [_text(v, 40) for v in (x.get("labels") or [])[:12]],
                          "builds": "builds" not in (x.get("paused_work") or []) and "role:cook" in (x.get("labels") or []),
                          "paused": [_text(k, 20) for k in (x.get("paused_work") or [])[:8]],
+                         "off": x.get("off") is True, "roams": x.get("roams") is True,
+                         # Why it takes no work just now, when nobody pressed a switch: "battery" or "in use".
+                         "rest": "battery" if x.get("rest") == "battery" else "in use" if (x.get("stats") or {}).get("hold_file") is True else "",
+                         "github": {"state": _text(x["github"].get("state"), 10), "text": _text(_scrub(x["github"].get("text")), 400)} if isinstance(x.get("github"), dict) else None,
                          "job": _job(x["job"]) if x.get("job") else None})
     jobs = [_job(j) for j in (m.get("jobs") or [])[:40]]
     return {"github_login": _text(s.get("github_login"), 39), "project": _text(s.get("project"), 80), "repo": _text(s.get("repo"), 140),

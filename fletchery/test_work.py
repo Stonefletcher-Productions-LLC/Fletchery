@@ -235,6 +235,12 @@ class OneRow(Base):
         got = self.w.job_log_tail(r["id"])
         self.assertEqual((got["source"], got["lines"]), ("machine", ["line of job 4", "password=[hidden]"]))
 
+    def test_a_machine_that_is_off_or_away_is_no_job(self):
+        silent = {"name": "Slipway", "host": "TIDE-01", "online": False, "last_report": at(30), "activities": []}
+        self.assertEqual([r["title"] for r in self.rows({"machines": [silent]})], ["Slipway stopped reporting"])
+        for flag in ("off", "away"):
+            self.assertEqual(self.rows({"machines": [{**silent, flag: True}]}), [], flag)
+
     def test_order_and_today_only(self):
         self.live.prs = {REPO: [pull(1, "a", "1" * 40, title="Fails"), pull(2, "b", "2" * 40, title="Passed"), pull(3, "c", "3" * 40, title="Runs")]}
         done = {"status": "completed", "completed_at": at(5)}

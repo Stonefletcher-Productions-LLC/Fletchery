@@ -13,6 +13,7 @@ Profile (workers.machines):
     {"listen": "100.64.0.10:8771",            # the worker API: the coordinator's Tailscale address, never 0.0.0.0
      "assetRoots": ["D:\\shared\\models"],     # PC folders nodes mirror; each node lists the ones it accepts
      "maxUploadGb": 50,                        # the largest build zip a node may send back
+     "comesAndGoes": ["Build-box"],            # machines that are often away (a laptop): shown as "Away", no alert
      "allowPrivateNetwork": false}             # true: also accept another private address, such as 192.168.1.10. The
                                                # API is plain HTTP; Tailscale encrypts it, an ordinary network does not
 
@@ -21,13 +22,16 @@ shows it.
 
 The worker API (all POST, JSON, `Authorization: Bearer <key>` and `X-Fletchery-Machine: <name>`):
     /v1/hello      {labels, ram_gb, version, builds, stats}         -> {poll_seconds}: `builds` lists the games and
-                   kinds the machine's own settings can build ([{project, kind, heavy, tests}]; workers from version 12)
-    /v1/claim      {stats}                                          -> {job} or {job: null}
-    /v1/heartbeat  {job_id, stats, waiting}                         -> {cancel}
-    /v1/log        {job_id, text}                                   -> {ok}
-    /v1/result     {job_id, exit_code, summary, result}             -> {ok}
-    /v1/upload     {job_id, name, offset, data (base64), done, sha256} -> {ok, path}: a node copies a packaged
+                   kinds the machine's own settings can build ([{project, kind, heavy, tests, repeat}]; workers from version 12)
+    /v1/claim      {stats}                                          -> {job} or {job: null, rest}: `rest` says why the
+                   machine gets no work at all now ("off", "battery"), so it leaves its own idle chores too
+    /v1/heartbeat  {job_id, run, stats, waiting}                    -> {cancel}
+    /v1/log        {job_id, run, text}                              -> {ok}
+    /v1/result     {job_id, run, exit_code, summary, result}        -> {ok}
+    /v1/upload     {job_id, run, name, offset, data (base64), done, sha256} -> {ok, path}: a node copies a packaged
                    build back to this PC (<state>/builds), in chunks; the last call checks the hash and unpacks it
+                   `run` is the token of this one run of the job, given with the job (workers from version 13). A job that
+                   was taken back from a machine gets a new one, and 409 is the answer to everything with the old one.
     /v1/assets/list {}                                              -> {host, roots: [{root, files: [[path, size,
                    sha256]]}], missing}: the PC folders nodes mirror before imports (workers.machines.assetRoots)
     /v1/assets/read {root, path, offset}                            -> {data (base64), size}: one chunk of one file
@@ -41,6 +45,7 @@ Command line (on the PC, against the same state folder as the backend):
     python machines.py --state-dir <dir> revoke <name>
     python machines.py --state-dir <dir> list
     python machines.py --state-dir <dir> cancel <job id>
+    python machines.py --state-dir <dir> off <name>        no new work for this machine until `on <name>`
 """
 from __future__ import annotations
 
@@ -215,13 +220,15 @@ class Machines:
         self._lock = threading.RLock()
         self._upload_lock = threading.Lock()
         self.max_upload_gb = MAX_UPLOAD_GB
+        self.roaming: set[str] = set()       # machines the profile says come and go (workers.machines.comesAndGoes), lower case
         self._partial: dict[int, str] = {}   # a job's last log line while it is still arriving
         self._steps_cache: dict[int, tuple] = {}
         with self._db() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
             have = {r[1] for r in db.execute("PRAGMA table_info(jobs)")}
-            for col, decl in (("pr", "INTEGER NOT NULL DEFAULT 0"), ("handled", "INTEGER NOT NULL DEFAULT 0")):  # columns added after the first release
+            for col, decl in (("pr", "INTEGER NOT NULL DEFAULT 0"), ("handled", "INTEGER NOT NULL DEFAULT 0"),  # columns added after the first release
+                              ("run", "TEXT NOT NULL DEFAULT ''"), ("tried", "TEXT NOT NULL DEFAULT '[]'")):    # this run's token; machines that lost the job
                 if col not in have:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
             if "builds" not in {r[1] for r in db.execute("PRAGMA table_info(machines)")}:   # what it can build (worker 12)
@@ -248,8 +255,8 @@ class Machines:
         with self._lock, self._db() as db:
             cur = db.execute("UPDATE machines SET revoked=? WHERE name=? AND revoked IS NULL", (now(), name))
             if cur.rowcount:  # its running job can't report any more: queue it again for another node
-                for row in db.execute("SELECT id, attempts FROM jobs WHERE machine=? AND state='running'", (name,)).fetchall():
-                    self._lose(db, row["id"], row["attempts"], f"{name} was revoked")
+                for row in db.execute("SELECT * FROM jobs WHERE machine=? AND state='running'", (name,)).fetchall():
+                    self._lose(db, row, f"{name} was revoked")
             return bool(cur.rowcount)
 
     def authenticate(self, name: str, key: str) -> bool:
@@ -317,16 +324,23 @@ class Machines:
         if shutil.disk_usage(root).free - need < DISK_RESERVE:
             raise ValueError(f"not enough free disk space on the PC for this build ({need / 2**30:.1f} GiB more)")
 
+    @staticmethod
+    def _sends(db, machine: str, job_id: int, run: str):
+        """The job whose build this machine may send. Not one that was taken back from it: that build is made elsewhere."""
+        row = db.execute("SELECT * FROM jobs WHERE id=?", (int(job_id),)).fetchone()
+        if not row or row["machine"] != machine or row["recipe"] not in ("package", "build") or (run and row["run"] != run):
+            raise PermissionError("only the node that packaged a build can send it")
+        return row
+
     def upload(self, machine: str, job_id: int, name: str, offset: int, chunk: bytes, done: bool,
-               sha256: str = "") -> dict:
+               sha256: str = "", run: str = "") -> dict:
         """Write one chunk of the packaged build that `machine` makes in job `job_id`. On the last chunk check the size
         and SHA-256, keep the zip and unpack it beside it. A job sends one build, and never touches another one's: when
         <name> or its folder is taken, the job id is added to both."""
         if not UPLOAD_NAME.match(name or ""):
             raise ValueError("bad build name")
-        job = self.job(job_id)
-        if not job or job["machine"] != machine or job["recipe"] not in ("package", "build"):
-            raise PermissionError("only the node that packaged a build can send it")
+        with self._db() as db:
+            job = self._sends(db, machine, job_id, run)
         have = self.received(job_id)
         if have:   # its last answer got lost on the way: the build is here
             return {"ok": True, **have}
@@ -335,7 +349,8 @@ class Machines:
         limit = int(float(self.max_upload_gb) * 2**30)
         root = self.upload_dir()
         root.mkdir(parents=True, exist_ok=True)
-        part = root / f"job-{int(job_id)}.part"
+        again = f"-{job['attempts']}" if job["attempts"] > 1 else ""   # each run its own: two halves never become one file
+        part = root / f"job-{int(job_id)}{again}.part"
         if offset == 0:
             for old in root.glob("job-*.part"):    # what a node never finished sending
                 if old != part and time.time() - old.stat().st_mtime > 3 * 86400:
@@ -362,11 +377,12 @@ class Machines:
             if h.hexdigest() != sha256.lower():
                 part.unlink(missing_ok=True)
                 raise ValueError("the copy does not match the node's file; send it again")
-            stem = name[:-4]
-            if (root / name).exists() or ((root / stem).exists() and any((root / stem).iterdir())):
-                stem = f"{stem}-job{int(job_id)}"
-            folder, final = root / stem, root / f"{stem}.zip"
-            if final.exists() or (folder.exists() and any(folder.iterdir())):
+            first, own = name[:-4], f"{name[:-4]}-job{int(job_id)}"
+            for stem in (first, own, *((own + again,) if again else ())):   # a run that was lost may have left its copy
+                folder, final = root / stem, root / f"{stem}.zip"
+                if not final.exists() and not (folder.exists() and any(folder.iterdir())):
+                    break
+            else:
                 raise ValueError(f"{stem} is already on the PC")
             try:
                 with zipfile.ZipFile(part) as z:
@@ -383,6 +399,12 @@ class Machines:
             part.replace(final)
             have = {"path": str(folder), "zip": str(final)}
             with self._lock, self._db() as db:
+                try:       # unpacking takes minutes: the job may have been taken back meanwhile, and its next run sends its own
+                    self._sends(db, machine, job_id, run)
+                except PermissionError:
+                    shutil.rmtree(folder, ignore_errors=True)
+                    final.unlink(missing_ok=True)
+                    raise
                 db.execute("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                            (f"upload:{int(job_id)}", json.dumps(have)))
             return {"ok": True, **have}
@@ -510,14 +532,15 @@ class Machines:
     def claim(self, machine: str, rounds_only: bool = False) -> dict | None:
         """The first queued job this node can run: every label it needs is one of the node's, and the node has the
         RAM. Merge-round jobs go first (a round waits on them), then builds, then PR checks and the rest, oldest first
-        within each. A node runs one job at a time."""
+        within each. A node runs one job at a time. A machine that is off or on battery gets none, and a job goes back to
+        a machine that lost it only when no other one can take it."""
         with self._lock, self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                m = db.execute("SELECT labels, ram_gb, builds FROM machines WHERE name=? AND revoked IS NULL", (machine,)).fetchone()
+                m = db.execute("SELECT * FROM machines WHERE name=? AND revoked IS NULL", (machine,)).fetchone()
                 busy = db.execute("SELECT id FROM jobs WHERE machine=? AND state='running'", (machine,)).fetchone()
                 hold = db.execute("SELECT value FROM meta WHERE key='hold'").fetchone()
-                if not m or busy or (hold and hold["value"] == "1"):
+                if not m or busy or (hold and hold["value"] == "1") or self._rest(db, m):
                     db.execute("COMMIT")
                     return None
                 off = set(self._paused(db, machine))
@@ -532,12 +555,13 @@ class Machines:
                         # round_waiting keeps the priority marker up instead, so the build is claimed the moment the
                         # machine is free.
                         continue
-                    if fits(m, row):
-                        t = now()
-                        db.execute("UPDATE jobs SET state='running', machine=?, started=?, heartbeat=?, attempts=attempts+1 "
-                                   "WHERE id=?", (machine, t, t, row["id"]))
+                    tried = json.loads(row["tried"] or "[]")
+                    if fits(m, row) and not (machine in tried and self._other_fits(db, row, tried)):
+                        t, run = now(), secrets.token_hex(8)
+                        db.execute("UPDATE jobs SET state='running', machine=?, started=?, heartbeat=?, attempts=attempts+1, run=? "
+                                   "WHERE id=?", (machine, t, t, run, row["id"]))
                         db.execute("COMMIT")
-                        return {"id": row["id"], "recipe": row["recipe"], "repo": row["repo"], "sha": row["sha"],
+                        return {"id": row["id"], "run": run, "recipe": row["recipe"], "repo": row["repo"], "sha": row["sha"],
                                 "ref": row["ref"], "params": json.loads(row["params"]),
                                 "timeout_minutes": row["timeout_minutes"],
                                 "round": goes_first(row["requested_by"]) and not light}
@@ -553,8 +577,8 @@ class Machines:
         Fletchery queue's priority marker, so the next ordinary run waits its turn: back-to-back local runs would
         otherwise starve it."""
         with self._db() as db:
-            m = db.execute("SELECT labels, ram_gb, builds FROM machines WHERE name=? AND revoked IS NULL", (machine,)).fetchone()
-            if not m:
+            m = db.execute("SELECT * FROM machines WHERE name=? AND revoked IS NULL", (machine,)).fetchone()
+            if not m or self._rest(db, m):
                 return False
             off = set(self._paused(db, machine))
             for row in db.execute("SELECT * FROM jobs WHERE state='queued'").fetchall():
@@ -564,24 +588,28 @@ class Machines:
                     return True
             return False
 
-    def _own(self, db, job_id, machine):
+    def _own(self, db, job_id, machine, run=""):
+        """The job, if this is the run of it that counts. Everything a machine says about a job passes here, so a run the
+        job was taken back from (its machine was away too long) can write nothing, not even its result: only one run of a
+        job is ever the current one. A worker before version 13 sends no `run`; it does one job at a time, so for it the
+        machine's name says enough."""
         row = db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
-        if not row or row["machine"] != machine or row["state"] != "running":
+        if not row or row["machine"] != machine or row["state"] != "running" or (run and row["run"] != run):
             raise PermissionError("That job is not running on this machine")
         return row
 
-    def heartbeat(self, machine: str, job_id: int, waiting: bool = False) -> dict:
+    def heartbeat(self, machine: str, job_id: int, waiting: bool = False, run: str = "") -> dict:
         """`waiting`: the node has the job but not yet its turn on that machine, so the job's time limit has not begun."""
         with self._lock, self._db() as db:
-            row = self._own(db, job_id, machine)
+            row = self._own(db, job_id, machine, run)
             db.execute("UPDATE jobs SET heartbeat=? WHERE id=?", (now(), job_id))
             if waiting:
                 db.execute("UPDATE jobs SET started=? WHERE id=?", (now(), job_id))
             return {"cancel": bool(row["cancel"])}
 
-    def append_log(self, machine: str, job_id: int, text: str) -> None:
+    def append_log(self, machine: str, job_id: int, text: str, run: str = "") -> None:
         with self._lock, self._db() as db:
-            row = self._own(db, job_id, machine)
+            row = self._own(db, job_id, machine, run)
             data = (text or "").encode("utf-8", "replace")
             if row["log_bytes"] >= LOG_MAX_BYTES:
                 return
@@ -592,9 +620,9 @@ class Machines:
             self._mark(int(job_id), data.decode("utf-8", "replace"))
             db.execute("UPDATE jobs SET log_bytes=log_bytes+?, heartbeat=? WHERE id=?", (len(data), now(), job_id))
 
-    def finish(self, machine: str, job_id: int, exit_code: int, summary: str = "", result=None) -> None:
+    def finish(self, machine: str, job_id: int, exit_code: int, summary: str = "", result=None, run: str = "") -> None:
         with self._lock, self._db() as db:
-            row = self._own(db, job_id, machine)
+            row = self._own(db, job_id, machine, run)
             state = "cancelled" if row["cancel"] else ("passed" if int(exit_code) == 0 else "failed")
             tail = self._partial.pop(int(job_id), "")
             if tail:
@@ -603,12 +631,49 @@ class Machines:
             db.execute("UPDATE jobs SET state=?, finished=?, exit_code=?, summary=?, result=? WHERE id=?",
                        (state, now(), int(exit_code), (summary or "")[:500], text, job_id))
 
-    def _lose(self, db, job_id: int, attempts: int, why: str) -> None:
-        if attempts < MAX_ATTEMPTS:
-            db.execute("UPDATE jobs SET state='queued', machine='', started=NULL, heartbeat=NULL, summary=? WHERE id=?",
-                       (f"Queued again: {why}", job_id))
+    @staticmethod
+    def _repeats(db, row) -> bool:
+        """May a lost job start again by itself? Fletchery's own recipes only make files. A game's build runs the machine's
+        own commands, so that machine's settings can say no ("repeat": false on the kind)."""
+        if row["recipe"] != "build":
+            return True
+        m = db.execute("SELECT builds FROM machines WHERE name=?", (row["machine"],)).fetchone()
+        return ((pair(m, json.loads(row["params"] or "{}")) if m else None) or {}).get("repeat") is not False
+
+    def _lose(self, db, row, why: str) -> None:
+        """A running job whose machine is gone: back in the line once, and to another machine if one can take it. Its run
+        token goes first, in the same write, so nothing the old run still sends counts (_own). A job that may not start
+        twice, or was lost twice, ends as "lost" and needs a person; one that was being stopped has stopped."""
+        job_id = int(row["id"])
+        if row["cancel"]:
+            db.execute("UPDATE jobs SET state='cancelled', run='', finished=?, summary=? WHERE id=?", (now(), f"Cancelled; {why}"[:500], job_id))
+        elif not self._repeats(db, row):
+            db.execute("UPDATE jobs SET state='lost', run='', finished=?, summary=? WHERE id=?",
+                       (now(), f"Needs a person: {why}, and this kind is not safe to start twice. Check what it did there, then start it again."[:500], job_id))
+        elif row["attempts"] >= MAX_ATTEMPTS:
+            db.execute("UPDATE jobs SET state='lost', run='', finished=?, summary=? WHERE id=?", (now(), why[:500], job_id))
         else:
-            db.execute("UPDATE jobs SET state='lost', finished=?, summary=? WHERE id=?", (now(), why[:500], job_id))
+            line = f"\n[Fletchery] {why}. The job is back in the line; what follows is its next run.\n".encode("utf-8")
+            tried = sorted({*json.loads(row["tried"] or "[]"), row["machine"]})
+            db.execute("UPDATE jobs SET state='queued', machine='', run='', started=NULL, heartbeat=NULL, summary=?, tried=?, log_bytes=log_bytes+? WHERE id=?",
+                       (f"Queued again: {why}", json.dumps(tried), len(line), job_id))
+            db.execute("DELETE FROM meta WHERE key=?", (f"upload:{job_id}",))     # a copy the lost run sent is not the next run's
+            self._partial.pop(job_id, None)
+            try:
+                with open(self.logs / f"{job_id}.log", "ab") as f:
+                    f.write(line)
+                (self.logs / f"{job_id}.marks").write_text("", encoding="utf-8")  # the steps shown are the next run's
+            except OSError:
+                pass
+
+    def _other_fits(self, db, row, tried: list) -> bool:
+        """Another machine, not one that lost this job, that is here, takes work and can do it."""
+        at = datetime.now(timezone.utc)
+        for m in db.execute("SELECT * FROM machines WHERE revoked IS NULL").fetchall():
+            if (m["name"] not in tried and _age(m["last_seen"], at) <= ONLINE_SECONDS and fits(m, row) and not self._rest(db, m)
+                    and KIND.get(row["recipe"]) not in self._paused(db, m["name"]) and not self._held_off(db, m, json.loads(m["stats"] or "{}"))):
+                return True
+        return False
 
     def reap(self, at: datetime | None = None, since: str = "") -> list[int]:
         """Running jobs whose node stopped answering: queued again once, then lost. `since` (the coordinator's start)
@@ -616,16 +681,15 @@ class Machines:
         queued twice just because the coordinator was away (audit 2026-11-18). Jobs past their timeout are stopped."""
         out = []
         with self._lock, self._db() as db:
-            for row in db.execute("SELECT id, machine, heartbeat, attempts, started, timeout_minutes, cancel "
-                                  "FROM jobs WHERE state='running'").fetchall():
+            for row in db.execute("SELECT * FROM jobs WHERE state='running'").fetchall():
                 beat = max(str(row["heartbeat"] or ""), since or "")
                 limit = float(row["timeout_minutes"] or 120)
                 ran = _age(row["started"], at) / 60 if row["started"] else 0
                 if _age(beat, at) > LOST_SECONDS:
-                    self._lose(db, row["id"], row["attempts"], f"{row['machine']} stopped answering")
+                    self._lose(db, row, f"{row['machine']} stopped answering")
                     out.append(row["id"])
                 elif ran > 2 * limit:
-                    db.execute("UPDATE jobs SET state='lost', finished=?, summary=? WHERE id=?",
+                    db.execute("UPDATE jobs SET state='lost', run='', finished=?, summary=? WHERE id=?",
                                (now(), f"Ran {ran:.0f} min, twice its {limit:.0f}-minute limit; given up", row["id"]))
                     out.append(row["id"])
                 elif ran > limit + TIMEOUT_GRACE_MINUTES and not row["cancel"]:
@@ -649,6 +713,61 @@ class Machines:
     def mark_handled(self, job_id: int) -> None:
         with self._lock, self._db() as db:
             db.execute("UPDATE jobs SET handled=1 WHERE id=?", (int(job_id),))
+
+    # ---- one machine's Off switch, and machines that come and go ----
+    @staticmethod
+    def _off(db, name: str) -> bool:
+        row = db.execute("SELECT value FROM meta WHERE key=?", ("off:" + name,)).fetchone()
+        return bool(row and row["value"] == "1")
+
+    def set_off(self, name: str, on: bool) -> bool:
+        """The machine's Off switch: no new work of any kind until a person turns it on again. A running job finishes. Kept
+        here on the PC, so it holds through every restart, and while the machine itself is away."""
+        with self._lock, self._db() as db:
+            if not db.execute("SELECT 1 FROM machines WHERE name=?", (name,)).fetchone():
+                raise ValueError(f"No machine {name!r}")
+            db.execute("INSERT INTO meta(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       ("off:" + name, "1" if on else "0"))
+        return bool(on)
+
+    def _roams(self, m) -> bool:
+        """Marked "comes and goes", in the profile or in the machine's own settings."""
+        return m["name"].lower() in self.roaming or json.loads(m["stats"] or "{}").get("roams") is True
+
+    def _rest(self, db, m) -> str:
+        """Why this machine is given nothing at all: "off", "battery", or "". On battery counts for a machine that comes and
+        goes unless its own settings say "workOnBattery": true, and for any other one that says false."""
+        if self._off(db, m["name"]):
+            return "off"
+        st = json.loads(m["stats"] or "{}")
+        ok = st.get("battery_ok")
+        return "battery" if st.get("on_battery") is True and (ok is False or ok is None and self._roams(m)) else ""
+
+    def rest(self, name: str) -> str:
+        with self._db() as db:
+            m = db.execute("SELECT * FROM machines WHERE name=?", (name,)).fetchone()
+            return self._rest(db, m) if m else ""
+
+    def resting(self) -> dict[str, dict]:
+        """{machine: {"off", "roams", "online"}} for the Live tab: a machine that is off or comes and goes raises no alert
+        when it stops reporting."""
+        at = datetime.now(timezone.utc)
+        with self._db() as db:
+            return {m["name"]: {"off": self._off(db, m["name"]), "roams": self._roams(m), "online": _age(m["last_seen"], at) <= ONLINE_SECONDS}
+                    for m in db.execute("SELECT * FROM machines").fetchall()}
+
+    # Small notes kept with the machines (parking.py: the labels it took from a runner, until they are given back).
+    def notes(self, prefix: str) -> dict[str, dict]:
+        with self._db() as db:
+            rows = db.execute("SELECT key, value FROM meta WHERE substr(key, 1, ?)=?", (len(prefix), prefix)).fetchall()
+        return {r["key"][len(prefix):]: json.loads(r["value"]) for r in rows}
+
+    def note(self, key: str, value: dict | None) -> None:
+        with self._lock, self._db() as db:
+            if value is None:
+                db.execute("DELETE FROM meta WHERE key=?", (key,))
+            else:
+                db.execute("INSERT INTO meta(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
 
     # ---- pausing one machine from one kind of work ----
     @staticmethod
@@ -699,7 +818,7 @@ class Machines:
         with self._db() as db:
             for m in db.execute("SELECT * FROM machines WHERE revoked IS NULL ORDER BY name").fetchall():
                 stats = json.loads(m["stats"] or "{}")
-                if recipe and KIND.get(recipe) in self._paused(db, m["name"]):
+                if self._rest(db, m) or recipe and KIND.get(recipe) in self._paused(db, m["name"]):
                     continue
                 if (_age(m["last_seen"], at) <= ONLINE_SECONDS and not self._held_off(db, m, stats, for_round)
                         and set(labels) <= set(json.loads(m["labels"] or "[]")) and float(m["ram_gb"] or 0) >= min_ram_gb):
@@ -715,10 +834,11 @@ class Machines:
             queued = [r for r in db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY id").fetchall()]
             busy = {r[0] for r in db.execute("SELECT machine FROM jobs WHERE state='running'").fetchall()}
             for m in db.execute("SELECT * FROM machines WHERE revoked IS NULL ORDER BY name").fetchall():
-                stats = json.loads(m["stats"] or "{}")
-                out.append({"name": m["name"], "labels": set(json.loads(m["labels"] or "[]")), "ram_gb": float(m["ram_gb"] or 0),
-                            "builds": json.loads(m["builds"] or "[]"), "online": _age(m["last_seen"], at) <= ONLINE_SECONDS,
-                            "paused": "builds" in self._paused(db, m["name"]) or bool(stats.get("pause_file")) or bool(stats.get("checkout_failing")),
+                stats, rest, online = json.loads(m["stats"] or "{}"), self._rest(db, m), _age(m["last_seen"], at) <= ONLINE_SECONDS
+                why = "off" if rest == "off" else ("away" if self._roams(m) else "") if not online else rest or ("in use" if stats.get("hold_file") else "")
+                out.append({"name": m["name"], "why": why, "labels": set(json.loads(m["labels"] or "[]")), "ram_gb": float(m["ram_gb"] or 0),
+                            "builds": json.loads(m["builds"] or "[]"), "online": online,
+                            "paused": bool(rest) or "builds" in self._paused(db, m["name"]) or bool(stats.get("pause_file")) or bool(stats.get("checkout_failing")),
                             "in_use": bool(stats.get("lease")) and m["name"] not in busy,
                             "ahead": (m["name"] in busy) + sum(1 for r in queued if claim_rank(r["requested_by"]) <= 1 and fits(m, r))})
         return out
@@ -799,6 +919,7 @@ class Machines:
                 last.setdefault(r["machine"], r)
             queued = db.execute("SELECT COUNT(*) FROM jobs WHERE state='queued'").fetchone()[0]
             paused = {m["name"]: self._paused(db, m["name"]) for m in machines}
+            rest = {m["name"]: {"off": self._off(db, m["name"]), "roams": self._roams(m), "rest": self._rest(db, m)} for m in machines}
         out = []
         for m in machines:
             job = running.get(m["name"])
@@ -807,7 +928,7 @@ class Machines:
                         "last_seen": m["last_seen"] or "", "labels": json.loads(m["labels"] or "[]"), "ram_gb": m["ram_gb"],
                         "version": m["version"], "builds": json.loads(m["builds"] or "[]"), "stats": json.loads(m["stats"] or "{}"),
                         "job": dict(_job(job), **self.job_steps(job["id"])) if job else None, "last": _job(prev) if prev else None,
-                        "paused_work": paused.get(m["name"], [])})
+                        "paused_work": paused.get(m["name"], []), **rest[m["name"]]})
         return {"machines": out, "jobs": [_job(r) for r in recent], "queued": queued, "shadow": self.shadow, "held": self.held(),
                 "recipes": {k: {"context": v["context"], "kind": KIND.get(k, "")} for k, v in RECIPES.items()},
                 "kinds": list(NODE_KINDS)}
@@ -835,7 +956,8 @@ def clean_builds(builds) -> list[dict]:
         if not all(isinstance(x, str) and BUILD_NAME.match(x) for x in (project, kind)) or (project, kind) in seen:
             continue
         seen.add((project, kind))
-        out.append({"project": project, "kind": kind, "heavy": b.get("heavy") is not False, "tests": b.get("tests") is True})
+        out.append({"project": project, "kind": kind, "heavy": b.get("heavy") is not False, "tests": b.get("tests") is True,
+                    **({"repeat": False} if b.get("repeat") is False else {})})
     return out[:MAX_BUILDS]
 
 
@@ -931,7 +1053,7 @@ def _clean_stats(stats) -> dict:
     out = {}
     if isinstance(stats, dict):
         for k in ("ram_free_gb", "ram_total_gb", "cpu_percent", "disk_free_gb", "paused", "pause_file", "lease_only",
-                  "checkout_failing"):
+                  "checkout_failing", "hold_file", "roams", "on_battery", "battery_ok"):
             v = stats.get(k)
             if isinstance(v, bool):
                 out[k] = v
@@ -1016,6 +1138,9 @@ class WorkerApi:
                 return 200, {"poll_seconds": 15}
             if path == "/v1/claim":
                 m.seen(machine, ip, stats=stats)
+                rest = m.rest(machine)
+                if rest:      # off, or on battery: no job, and the worker leaves its idle chores (from version 13)
+                    return 200, {"job": None, "round_waiting": False, "rest": rest}
                 if not data.get("paused"):
                     job = m.claim(machine)
                 else:   # paused; a node held only by a local run still takes a merge round's job (worker 10, #208)
@@ -1025,21 +1150,21 @@ class WorkerApi:
                     return 200, {"job": job}
                 # No job for it now: say whether a round waits for it, so the node keeps local runs off its lease.
                 return 200, {"job": None, "round_waiting": m.round_waiting(machine)}
-            job_id = int(data.get("job_id") or 0)
+            job_id, run = int(data.get("job_id") or 0), str(data.get("run") or "")
             if path == "/v1/heartbeat":
                 m.seen(machine, ip, stats=stats)
-                return 200, m.heartbeat(machine, job_id, data.get("waiting") is True)
+                return 200, m.heartbeat(machine, job_id, data.get("waiting") is True, run)
             if path == "/v1/log":
                 text = data.get("text")
                 if not isinstance(text, str):
                     return 400, {"error": "text"}
-                m.append_log(machine, job_id, text)
+                m.append_log(machine, job_id, text, run)
                 return 200, {"ok": True}
             if path == "/v1/upload":
                 import base64
                 return 200, m.upload(machine, job_id, str(data.get("name") or ""), int(data.get("offset") or 0),
                                      base64.b64decode(str(data.get("data") or "")), bool(data.get("done")),
-                                     str(data.get("sha256") or ""))
+                                     str(data.get("sha256") or ""), run)
             if path == "/v1/assets/list":
                 return 200, m.asset_list()
             if path == "/v1/assets/read":
@@ -1047,7 +1172,7 @@ class WorkerApi:
                                          int(data.get("offset") or 0))
             if path == "/v1/result":
                 m.seen(machine, ip, stats=stats)
-                m.finish(machine, job_id, int(data.get("exit_code", 1)), str(data.get("summary") or ""), data.get("result"))
+                m.finish(machine, job_id, int(data.get("exit_code", 1)), str(data.get("summary") or ""), data.get("result"), run)
                 self.log(f"machines: {machine} finished job {job_id} (exit {data.get('exit_code')})")
                 return 200, {"ok": True}
         except PermissionError as e:
@@ -1124,6 +1249,11 @@ class Coordinator:
             self.machines.max_upload_gb = max(0.1, float(conf.get("maxUploadGb") or MAX_UPLOAD_GB))
         except (TypeError, ValueError):
             log("machines: workers.machines.maxUploadGb is not a number; using the default")
+        listed = conf.get("comesAndGoes") or []
+        if isinstance(listed, list):
+            self.machines.roaming = {str(n).strip().lower() for n in listed if str(n).strip()}
+        else:
+            log("machines: workers.machines.comesAndGoes is a list of machine names; ignored")
         self.started = now()
         roots = self.machines.set_asset_roots(conf.get("assetRoots") or [])
         for r in self.machines.missing_asset_roots():
@@ -1195,6 +1325,8 @@ def main(argv=None) -> int:
     sub.add_parser("add").add_argument("name")
     sub.add_parser("revoke").add_argument("name")
     sub.add_parser("list")
+    sub.add_parser("off").add_argument("name")
+    sub.add_parser("on").add_argument("name")
     c = sub.add_parser("cancel")
     c.add_argument("id", type=int)
     a = ap.parse_args(argv)
@@ -1204,6 +1336,9 @@ def main(argv=None) -> int:
         print(f"Keep this key on {a.name} only (it is not shown again). Revoke with: revoke {a.name}")
     elif a.cmd == "revoke":
         print("revoked" if m.revoke(a.name) else "no such machine, or already revoked")
+    elif a.cmd in ("off", "on"):
+        m.set_off(a.name, a.cmd == "off")
+        print(f"{a.name} takes no new work until it is turned on" if a.cmd == "off" else f"{a.name} takes work again")
     elif a.cmd == "list":
         print(json.dumps(m.view(), indent=2))
     elif a.cmd == "cancel":

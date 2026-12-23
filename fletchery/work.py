@@ -975,7 +975,7 @@ class Builder:
                 c.truth(v["state"] if v["state"] in ("stuck", "offline") else "waiting" if queued else "running", step, since, v,
                         turn=a.get("position"), facts=facts)
         for m in self.snap.get("machines") or []:
-            if m.get("online") or not m.get("last_report"):
+            if m.get("online") or not m.get("last_report") or m.get("off") or m.get("away"):      # off, or a laptop that is away: no news
                 continue
             name = clean(m.get("name"), 60)
             if any(c.machine == name and any(t["state"] == "offline" for t in c.truths) for c in self.cards.values()):

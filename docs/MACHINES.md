@@ -37,7 +37,7 @@ every build on every machine.
 A `package` job needs the labels `os:windows` and `role:cook`, any in `workers.builds.nodeLabels` (for example
 `["unreal:5.8.4"]`, so a machine with another engine never builds), and 16 GB of RAM; `checkout-only` needs nothing.
 A machine runs one job at a time, oldest first. A job whose machine stops answering for 3 minutes is queued again once,
-then marked lost. **Stop** on a running job ends its whole process tree at the machine's next heartbeat (within a
+then marked lost ([below](#when-a-machine-disappears-during-a-job)). **Stop** on a running job ends its whole process tree at the machine's next heartbeat (within a
 minute). Logs are kept in `<state>\job-logs` (50 MB per job); the **Log** link on a build opens it.
 
 PR checks, test runs and merges are GitHub Actions jobs on your self-hosted runners now; Fletchery shows them on Live
@@ -70,6 +70,67 @@ the machine, it shows "busy with a local run: <what>" and takes no build. A job 
 whole length. While it waits, its log shows its place in the line, and its time limit has not begun. If its turn does
 not come within `queueWaitMinutes` (480, 8 hours), or the queue cannot be used, the job ends with
 "No result" and nothing ran. `"yieldTo": ["SomeGame.exe"]` makes the machine take nothing while one of those programs runs.
+
+### Turning a machine off
+
+**Turn off** on a machine's card (the window, and the phone when controls are on) is one switch for everything Fletchery
+can send there. The machine takes no new work of any kind until someone presses **Turn on**: not after a restart of the
+machine, of Fletchery or of the PC. A job it already has finishes, also one that still waits for its turn in the queue.
+A machine that is off raises no alert when it stops reporting. The machine needs a registered worker
+([Setting it up](#setting-it-up)); a card without one has no switch. Off does not stop what a person or a script starts
+on the machine itself, nor a runner started with [`runner/`](../runner/README.md).
+
+**Its GitHub Actions runners** take jobs from GitHub, not from Fletchery, and GitHub has no pause for a runner. What
+decides who gets a job is the labels. So Fletchery takes away the labels people gave the machine's runners
+(`fletchery/parking.py`), with the `gh` sign-in it already has, and gives them back on **Turn on**. It needs no
+administrator rights on the machine, and a job that runs goes on. Fletchery writes the labels down before it removes them
+(in `machines.db`, and in the log), so a restart in between loses nothing. The card always says how far this goes:
+
+| The card says | It means |
+|---|---|
+| stopped too | No job that asks for one of the machine's own labels lands there. A workflow that asks only for `self-hosted`, `Windows` or `X64` still can: GitHub does not let anyone remove those three |
+| GitHub can still send jobs to ... | The runner has no label of its own, or GitHub refused; the reason is beside it. Fletchery tries again every 10 minutes |
+| not covered | Fletchery sees no runner for this machine. It finds them through the Live feed, by name: `<computer name>-<anything>`. Listing and changing runners needs a sign-in that administers the repository (for runners of an organization, one with the `admin:org` scope) |
+
+To give labels back by hand, use the runner's page on GitHub (Settings, Actions, Runners).
+
+### A machine that comes and goes
+
+A laptop sleeps, travels and runs on battery. Name it in the profile, `"machines": {"comesAndGoes": ["LAPTOP"]}`, or
+say `"comesAndGoes": true` in its own worker config. Then:
+
+- When it does not answer, its card says **Away**. There is no alert for the machine, its worker or its runners.
+- No job waits only for it when another machine fits: a job goes to whichever fitting machine asks first, and one that
+  is off or away does not ask. When no other machine fits, the job waits, and says so.
+- It takes no new work **while on battery**. `"workOnBattery": true` in its worker config changes that; `false` gives
+  the same rule to a machine that does not come and go. A desktop with no battery is never "on battery".
+
+### Leaving a machine alone for a while
+
+`"holdFile": "D:\\locks\\in-use"` in a machine's worker config names a file. While that file exists, the machine takes no
+new work and its card says **In use**. Any program can make the file, for example before a recording, and remove it
+after. The worker also does no upkeep then: no mirroring, no clean-up. A running job finishes.
+
+The hold file and the battery rule are about Fletchery's own jobs. The machine's GitHub runners do not know them: use
+**Turn off** to stop those too.
+
+### When a machine disappears during a job
+
+1. The machine sends a sign of life every 30 seconds. After 3 minutes without one, Fletchery takes the job back.
+2. Each time a job is handed out it gets a new secret run number. Taking it back ends that number at once. From then on
+   Fletchery refuses everything the old run sends (log, result, build upload) with HTTP 409, and the machine stops
+   the job when it hears that. So the old run can never finish the job, and its build is never kept or published.
+3. The job goes back in the line, once, with its place by age. Another fitting machine that is online is preferred over
+   the one that lost it. It starts again from the beginning, in a new log section. If that run disappears too, the job is
+   marked **lost**.
+4. A kind of build that is not safe to run twice says `"repeat": false` in the machine's `projects`
+   ([BUILDS.md](BUILDS.md)), for example because its commands upload something themselves. Such a job is not started
+   again: it ends as lost with "Needs a person", and what to check. The recipes `package` and `checkout-only` only write
+   inside the machine's own work folders and are always safe.
+
+The same happens when a machine's key is revoked. A machine that was cut off keeps running its copy until it reaches
+Fletchery again; nothing it made counts. This is for Fletchery's own jobs. A GitHub Actions job on a machine that
+disappears is failed by GitHub; [`autoRerun`](SETTINGS.md) can run it again.
 
 ## Asset folders every node mirrors
 
@@ -197,6 +258,10 @@ On the PC, in the profile: `workers.portal.live.people` (names in "needs-..." la
 `Windows\<profile name>.exe`, and `workers.machines.allowPrivateNetwork` when `listen` is not a Tailscale address.
 `workers.heavyLeaseFile` is no longer read: the queue is named per machine.
 
+Worker version 13 adds `holdFile`, `comesAndGoes`, `workOnBattery` and `"repeat": false`, and stops a job that was given to
+another machine. An older worker still gets no work while its machine is off, and its late results are refused the same
+way.
+
 While `pauseFile` exists the node still checks in (it shows "paused on the node") but takes no new job.
 
 ## Command line
@@ -206,6 +271,7 @@ python machines.py --state-dir <state> add <name>       # prints the key once
 python machines.py --state-dir <state> revoke <name>
 python machines.py --state-dir <state> list
 python machines.py --state-dir <state> cancel <id>
+python machines.py --state-dir <state> off <name>       # and: on <name>
 ```
 
 ## The worker API
@@ -218,13 +284,15 @@ per request. Build upload requests allow 8 MiB for the encoded chunk. Limits app
 | Path | Body | Answer |
 |---|---|---|
 | `/v1/hello` | `labels, ram_gb, version, stats, builds` (the games and kinds it can build) | `poll_seconds` |
-| `/v1/claim` | `stats, paused` | `job` (`id, recipe, repo, sha, ref, params, timeout_minutes`) or `null` |
-| `/v1/heartbeat` | `job_id, stats, waiting` (every 30 s; `waiting`: not its turn yet) | `cancel` |
-| `/v1/log` | `job_id, text` (every 5 s) | `ok` |
-| `/v1/result` | `job_id, exit_code, summary, result` (the result JSON) | `ok` |
+| `/v1/claim` | `stats, paused` | `job` (`id, run, recipe, repo, sha, ref, params, timeout_minutes`) or `null`; `rest`: why nothing is given out (`off`, `battery`) |
+| `/v1/heartbeat` | `job_id, run, stats, waiting` (every 30 s; `waiting`: not its turn yet) | `cancel` |
+| `/v1/log` | `job_id, run, text` (every 5 s) | `ok` |
+| `/v1/result` | `job_id, run, exit_code, summary, result` (the result JSON) | `ok` |
 | `/v1/upload` | a finished build, in 4 MiB chunks (only for the machine's own `package` or `build` job) | `ok` |
 | `/v1/assets/list`, `/v1/assets/read` | the shared asset folders (above) | files, or one chunk |
 | `/v1/report` | what the machine is doing, from `reporter.py` | `ok` |
+
+`run` is the run number that came with the job. A call for a job the machine no longer has is answered with HTTP 409.
 
 ## What a running check is doing
 

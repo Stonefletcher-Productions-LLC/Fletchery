@@ -726,6 +726,10 @@ class DevWatch:
         # Builds the backend runs on its machines (app.py): [{"machine", "title", "since", "detail", "kind"}], shown on
         # each machine and under "Building now" like everything else a machine does.
         self.own_builds = None
+        # Machines that may be silent without an alert (machines.py): {name: {"off", "roams", "online"}}, and the labels a
+        # machine that is off had on its GitHub runners (parking.py): {runner id: [label]}.
+        self.resting = None
+        self.parked = None
         try:
             self.disk_low = float(conf.get("diskFreeGb", DISK_LOW_GB)) if isinstance(conf, dict) else DISK_LOW_GB
         except (TypeError, ValueError):
@@ -1438,8 +1442,36 @@ class DevWatch:
     def display(self, machine: str) -> str:
         return self.names.get(str(machine).lower(), str(machine))
 
+    def _rested(self, at: float) -> dict:
+        """{a name of the machine, lower case: {"off", "away", "roams"}} for the machines nobody needs to hear about when
+        they stop reporting. A machine has up to three names: registered, its computer's, and the one shown. `away`: it
+        comes and goes, and neither its reporter nor its worker called in lately."""
+        try:
+            flags = self.resting() if self.resting else {}
+        except Exception as e:              # a helper must never take the page down
+            self.log(f"live: machines that rest: {type(e).__name__}: {e}"[:300])
+            return {}
+        with self._lock:
+            reports = {str(k).lower(): r for k, r in self.reports.items()}
+        out = {}
+        for name, f in flags.items():
+            if not f.get("off") and not f.get("roams"):
+                continue
+            rep = reports.get(str(name).lower())
+            here = f.get("online") or rep is not None and _age(rep["at"], at) <= REPORT_STALE
+            host = _text(((rep or {}).get("data") or {}).get("host") or name, 60)
+            row = {"off": bool(f.get("off")), "roams": bool(f.get("roams")), "away": bool(f.get("roams")) and not here}
+            for n in (name, host, self.display(host)):
+                out[str(n).lower()] = row
+        return out
+
     def snapshot(self) -> dict:
         at = time.time()
+        rested = self._rested(at)
+        try:
+            parked = self.parked() if self.parked else {}
+        except Exception:
+            parked = {}
         blockers: list[dict] = []
         with self._lock:
             runs_by, jobs_by, prs_by, checks_by, issues_by, runners_by = (self.runs, self.jobs, self.prs, self.checks,
@@ -1545,11 +1577,15 @@ class DevWatch:
                           str(lab.get("name")) not in ("self-hosted", "Windows", "Linux", "macOS", "X64", "ARM64")]
                 job = running_by_runner.get(str(x.get("name") or "").lower())
                 row = {"name": _text(x.get("name"), 80), "owner": _text(owner, 80), "labels": labels[:8],
-                       "machine": self.display(self.machine_of(x.get("name"), labels)),
+                       "machine": self.display(self.machine_of(x.get("name"), labels + parked.get(x.get("id"), []))),
                        "online": x.get("status") == "online", "busy": bool(x.get("busy")),
                        "job": _runner_job(job) if job else None}
+                if x.get("id") in parked:
+                    row["stopped"] = True        # its machine is off: it has no labels until it is on again
                 runners_out.append(row)
-                if not row["online"]:
+                rest = rested.get(row["machine"].lower()) or next(
+                    (v for k, v in sorted(rested.items(), key=lambda kv: -len(kv[0])) if row["name"].lower().startswith(k + "-")), {})
+                if not row["online"] and not rest.get("off") and not rest.get("away"):
                     block("runner", f"Runner {row['name']} is offline", f"{row['machine']} · {', '.join(labels)}", key=f"runner:{row['name']}")
         known = {r["name"].lower() for r in runners_out}
         seen_labels = {lab for r in runners_out for lab in r["labels"]}
@@ -1577,7 +1613,7 @@ class DevWatch:
                       row["url"], queued, f"queued:{repo}:{row['id']}", repo)
             # else every runner that could take it is busy: a queue, shown with the runs, not stuck
 
-        machines_out = self._machines(at, runners_out, block)
+        machines_out = self._machines(at, runners_out, block, rested)
         # Attach queued runs eligible for each machine so the Machines card shows what waits behind it.
         q_runs = [r for r in runs_out if r["status"] in ("queued", "waiting", "pending", "requested")]
         if q_runs:
@@ -1787,6 +1823,8 @@ class DevWatch:
         run_by_id = {r["id"]: r for r in runs_out}
         pools: dict = {}
         for r in runners_out:
+            if r.get("stopped") and not r.get("job"):
+                continue
             name = rules.pool_of(r["labels"], GENERIC_LABELS)
             p = pools.setdefault(name, {"name": name, "labels": sorted(set(r["labels"])), "runners": [], "running": [], "waiting": []})
             p["runners"].append(r)
@@ -2286,7 +2324,7 @@ class DevWatch:
                     duration, _ = self.history.remaining_exact(_reservation_key(m["host"], ticket["title"]), 0)
                     delay = delay + duration if duration is not None else None
 
-    def _machines(self, at: float, runners: list, block) -> list:
+    def _machines(self, at: float, runners: list, tell, rested: dict | None = None) -> list:
         with self._lock:
             reports = dict(self.reports)
         by = {}
@@ -2297,6 +2335,12 @@ class DevWatch:
             age = _age(rep["at"], at)
             if age > 7 * 86400:
                 continue
+            silent, rest = age > REPORT_STALE, (rested or {}).get(host.lower()) or {}
+            # Off or away: what it said last is old news, so neither its silence nor its last hold or queue is an alert.
+            quiet = silent and bool(rest.get("off") or rest.get("away"))
+            block = (lambda *a, **k: None) if quiet else tell
+            if quiet:
+                d = {k: v for k, v in d.items() if k not in ("lease", "queue", "activities", "procs")}
             stats = d.get("stats") if isinstance(d.get("stats"), dict) else {}
             acts = []
             lease = d.get("lease") if isinstance(d.get("lease"), dict) else None
@@ -2390,7 +2434,6 @@ class DevWatch:
                       "It may be stuck shutting down or waiting at the sign-in screen. It needs someone at the machine.",
                       since=restart["requested"], key=f"restart:{host}:{restart['id']}")
             ready = d.get("after_restart") if isinstance(d.get("after_restart"), dict) else {}
-            silent = age > REPORT_STALE
             if silent:   # stays listed (and flagged) until it reports again or a week has passed
                 block("machine", f"{self.display(host)} stopped reporting",
                       f"Last report {_ago_text(age)} ago. Its reporter task may have stopped, or the machine is off.",
@@ -2402,6 +2445,7 @@ class DevWatch:
                       "Builds and tests will thrash the pagefile until other memory-heavy work stops.",
                       since=rep["at"], key=f"commit:{host}")
             by[host.lower()] = {"name": self.display(host), "host": host, "online": not silent, "last_report": rep["at"],
+                                "off": bool(rest.get("off")), "away": bool(rest.get("away")) and silent,
                                 "busy": bool(acts and any(a["kind"] not in ("queued",) for a in acts)) or bool(procs.get("runner")),
                                 "stats": {k: stats.get(k) for k in ("cpu", "ram_used_gb", "ram_total_gb", "commit_used_gb", "commit_total_gb")
                                           if isinstance(stats.get(k), (int, float))},

@@ -62,8 +62,9 @@ function summary() {
       {...other, id: 'l2', project: 'Lantern', kind: 'Installer', repo: 'example/lantern', version: '1.2.1', state: 'running', ref: 'main', sha: '99aa77bb11', at: ago(6), started: ago(5), machine: 'GitHub', reason: 'Building on GitHub.', run_url: 'https://github.com/example/lantern/actions/runs/72'},
       {id: 'b1', version: '0.4.4', state: 'failed', ref: 'main', sha: '99887766aa', at: ago(2000), started: ago(1990), finished: ago(1950), machine: 'Build box', job: 3, reason: 'Compile failed in Tides', publish: '', publish_reason: '', tests: '', repeat: '', links: []},
     ],
-    machines: [{name: 'Build box', online: true, last_seen: ago(0), labels: ['windows'], builds: true, paused: [], job: job(7, 'running')},
-               {name: 'Desk PC', online: true, last_seen: ago(0), labels: ['windows'], builds: false, paused: ['builds'], job: null}],
+    machines: [{name: 'Build box', online: true, last_seen: ago(0), labels: ['windows'], builds: true, paused: [], job: job(7, 'running'), off: false, roams: false, rest: '', github: null},
+               {name: 'Desk PC', online: true, last_seen: ago(0), labels: ['windows'], builds: false, paused: ['builds'], job: null, off: false, roams: false, rest: '', github: null},
+               {name: 'Spare laptop', online: false, last_seen: ago(600), labels: ['windows'], builds: true, paused: [], job: null, off: false, roams: true, rest: '', github: null}],
     jobs: [job(7, 'running'), job(6, 'failed', {recipe: 'checkout-only', finished: ago(40), summary: 'git fetch failed', steps: []})],
     scratch: {checked_at: ago(20), mode: 'trim', freed_gb: 3.2},
     automation: {

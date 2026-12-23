@@ -8,7 +8,8 @@ agents and merge rounds are ignored, so an existing profile keeps working).
         "dashboardPort": 8770,                       # the desktop window: http://127.0.0.1:8770
         "stateDir": "",                              # "" = %LOCALAPPDATA%\\Fletchery\\<name>
         "portal": {"port": 8772, "users": ["you@example.com"], "push": {...}, "live": {...}},   # portal.py
-        "machines": {"listen": "100.64.0.10:8771", "assetRoots": [...]},                   # machines.py
+        "machines": {"listen": "100.64.0.10:8771", "assetRoots": [...],                    # machines.py
+                     "comesAndGoes": ["<machine>"]},
         "builds": {"outDir": "...", "nodeLabels": [...], "publish": {...}},                 # builds.py
         "scratchRoots": ["D:\\scratch"], "scratchMode": "trim", ...               # scratch.py
       }

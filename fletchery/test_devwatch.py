@@ -991,6 +991,25 @@ class Feed(unittest.TestCase):
                      "its process is gone"):
             self.assertIn(want, titles)
 
+    def test_a_machine_that_is_off_or_away_is_quiet(self):
+        w = self.watch()
+        w.report("NODE-01", {"host": "NODE", "lease": {"purpose": "Proof run #2263", "since": ago(10), "alive": False}})
+        w.reports["NODE-01"]["at"] = ago(5)
+        about = lambda s: [b["title"] for b in s["blockers"] if "NODE" in b["title"]]
+        self.assertTrue(any("stopped reporting" in t for t in about(w.snapshot())))
+        self.assertTrue(any(k["key"] == "runner:NODE-unreal-light" for k in w.snapshot()["blockers"]))
+        for flags, off, away in (({"off": True, "roams": False, "online": False}, True, False), ({"off": False, "roams": True, "online": False}, False, True)):
+            w.resting = lambda flags=flags: {"NODE-01": flags}
+            s = w.snapshot()
+            self.assertEqual(about(s), [], flags)
+            node = next(m for m in s["machines"] if m["host"] == "NODE")
+            self.assertEqual((node["off"], node["away"], node["online"]), (off, away, False))
+        w.resting = lambda: {"NODE-01": {"off": False, "roams": True, "online": True}}      # its worker calls in: not away, so silence is news
+        self.assertTrue(any("stopped reporting" in t for t in about(w.snapshot())))
+        w.resting = None
+        w.parked = lambda: {1: ["unreal-pr"]}
+        self.assertTrue(next(r for r in w.snapshot()["runners"] if r["name"] == "MAIN-PC-unreal-pr")["stopped"])
+
     def test_the_disk_guard_shows_on_the_machine_and_flags_low_and_full(self):
         guard = {"machine": "WORK-NODE-01", "drive": "E:", "freeGB": 31.5, "totalGB": 250, "state": "low", "wantGB": 40, "minGB": 20,
                  "warnGB": 50, "updatedUtc": ago(4), "runnerStopped": [],

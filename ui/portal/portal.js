@@ -505,7 +505,7 @@
   const jobRef = r => el('a', {href: jobLink(r.id), text: r.title});
   function runnerLine(r) {
     const j = r.job, long = j && j.step_started && secs(j.step_started) > 3600;
-    const word = !r.online ? 'offline' : j && j.pr_closed ? 'busy with a run nothing needs' : long ? 'busy, this step has run over 1 h' : r.busy || j ? 'busy' : 'idle';
+    const word = !r.online ? 'offline' : r.stopped && !j ? 'takes no jobs, its machine is off' : j && j.pr_closed ? 'busy with a run nothing needs' : long ? 'busy, this step has run over 1 h' : r.busy || j ? 'busy' : 'idle';
     return el('li', {key: r.owner + '/' + r.name}, el('span', {class: 'mono', text: r.name}), el('span', {class: 'sub' + (!r.online ? ' warn' : ''), text: ' ' + word}),
       list(r.labels).length ? el('span', {class: 'sub mono', text: ' ' + r.labels.join(', ')}) : null, j ? el('span', {class: 'sub'}, ' · ', link(j.url, '', j.title), j.step ? ', ' + j.step : '') : null);
   }
@@ -518,8 +518,12 @@
     const next = model.rows.filter(r => at(r) && r.state === 'waiting' && !r.idle || (r.wait && r.wait.machine === m.name && !doing.includes(r)))
       .sort((a, b) => (a.queue?.position || a.waitingFor?.position || 99) - (b.queue?.position || b.waitingFor?.position || 99));
     const bad = doing.some(r => r.state === 'stuck') || (mem != null && mem >= 92) || sk.locked > 0 || sk.zombies > 0;
-    const [mark, word] = !m.online ? ['offline', 'Not reporting'] : bad ? ['stuck', 'Needs attention'] : m.busy || doing.length ? ['running', 'Busy'] : ['idle', 'Free'];
+    // Off, away, in use and on battery are somebody's choice, not a fault: the card says which, and nothing warns.
+    const w = worker || {}, away = !m.online && !w.online && !!(m.away || w.roams), working = m.busy || w.job || doing.length;
+    const [mark, word] = w.off ? working && !away ? ['running', 'Off, finishing a job'] : ['offline', 'Off'] : away ? ['offline', 'Away'] : !m.online ? ['offline', 'Not reporting']
+      : w.rest && !working && !bad ? ['idle', w.rest === 'battery' ? 'On battery' : 'In use'] : bad ? ['stuck', 'Needs attention'] : m.busy || doing.length ? ['running', 'Busy'] : ['idle', 'Free'];
     const notes = join(
+      w.rest && !w.off && !away && (working || bad) ? chip(w.rest === 'battery' ? 'On battery: no new work' : 'In use: no new work', 'wait') : '',
       g && (g.state === 'full' || list(g.runner_stopped).length) ? chip('Disk full: takes no builds', 'bad') : g && g.low ? chip('Low disk: ' + Math.round(g.free_gb) + ' GB free', 'need') : '',
       mem >= 80 ? chip('Memory and page file ' + mem + '% full', mem >= 92 ? 'bad' : 'need') : '',
       list(pr.games).length ? chip('Slowed down for ' + pr.games.slice(0, 2).join(', '), 'wait') : '',
@@ -546,6 +550,9 @@
           on: {click: e => hold(e.currentTarget, () => act('/api/machines/pause', {name: worker.name, kind: 'builds', on: !off}, off ? m.name + ' takes builds again.' : m.name + ' takes no new builds. A running one finishes.'))}})) : worker && off ? chip('Builds paused', 'wait') : null),
       el('div', {class: 'm-body'},
         notes.length ? el('p', {class: 'chips', key: 'notes'}, ...notes) : null,
+        w.off ? el('p', {class: 'sub', key: 'off', text: 'Takes no new work until it is turned on.'}) : away ? el('p', {class: 'sub', key: 'away', text: 'It comes and goes, and gets work again when it is back.'})
+          : w.rest === 'battery' ? el('p', {class: 'sub', key: 'rest', text: 'Takes no new work until it is plugged in.'}) : w.rest ? el('p', {class: 'sub', key: 'rest', text: 'It asked to be left alone, and takes no new work until that is over.'}) : null,
+        w.github ? el('p', {class: 'sub' + (w.github.state === 'open' ? ' warn' : ''), key: 'github', text: w.github.text}) : null,
         !m.online && !m.onlyWorker ? el('p', {class: 'sub', key: 'last'}, m.last_report ? ['Last report ', ago(m.last_report)] : 'No reporter on this machine yet.') : null,
         ...doing.map(r => el('p', {class: 'doing', key: 'do:' + r.id}, jobRef(r), ' ', el('span', {class: 'sub'}, ...sep(join(r.project, list(r.acts).some(x => x.reservation_holder && x.machine === m.name) ? 'holds the Fletchery queue' : '', ...status(r), r.etaSeconds != null ? 'about ' + words(r.etaSeconds) + ' left' : ''))))),
         wjob && !doing.length ? el('p', {class: 'doing', key: 'wjob', text: wjob.recipe === 'package' ? 'Building ' + wjob.version : 'Running ' + work.kindName(wjob.recipe).toLowerCase()}) : null,
@@ -553,9 +560,11 @@
           next.length > 6 ? el('p', {class: 'sub', text: 'and ' + (next.length - 6) + ' more'}) : null) : null,
         usage.length ? el('p', {class: 'sub', key: 'usage', text: usage.join(', ')}) : null,
         labels.length ? el('p', {class: 'sub mono', key: 'labels', text: labels.join(', ')}) : null,
-        worker && !worker.online ? el('p', {class: 'sub', key: 'worker'}, 'Its build worker last called in ', ago(worker.last_seen) || 'at an unknown time') : null,
+        worker && !worker.online && !(away && !m.onlyWorker) ? el('p', {class: 'sub', key: 'worker'}, 'Its build worker last called in ', ago(worker.last_seen) || 'at an unknown time') : null,
         m.unjam ? el('p', {key: 'unjam', text: plain(m.unjam)}) : null,
         more1.length ? el('details', {key: 'more'}, el('summary', {text: 'Machine details'}), ...more1) : null,
+        worker && can ? el('div', {class: 'toolbar', key: 'power'}, w.off ? control('Turn on', '/api/machines/off', {name: w.name, on: true}, m.name + ' takes work again.')
+          : control('Turn off', '/api/machines/off', {name: w.name, on: false}, m.name + ' is off. A running job finishes; nothing new starts there.')) : null,
         restartRow(m)));
   }
   function table(key, title, note, heads, rows) {

@@ -181,6 +181,11 @@ and why the last one went where it did. Routing can only be read here.
 A machine that takes one heavy job at a time has a line for it: the **Fletchery queue**. It works for any project. The
 page shows which job holds the machine, whose turn is next, and why something waits.
 
+**Turn off** on a card stops all new work there, GitHub Actions runners included as far as GitHub allows; the card says
+what is not covered. A running job finishes, and the machine stays off until you press **Turn on**. **Away** is a machine
+marked as one that comes and goes, **On battery** and **In use** are machines that take nothing just now. None of these is an
+alert: [MACHINES.md](MACHINES.md#turning-a-machine-off).
+
 ## The Activity tab
 
 How fast work moves (merges, time to merge, waits for a machine), what was cancelled today and by whom, alerts that

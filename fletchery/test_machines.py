@@ -231,6 +231,123 @@ class QueueTests(Base):
         self.assertNotIn("more", self.m.log_text(job))
 
 
+class OffTests(Base):
+    """One machine's Off switch, a laptop that comes and goes, and a job whose machine disappears."""
+    LATER = timedelta(minutes=10)
+
+    def later(self):
+        return datetime.now(timezone.utc) + self.LATER
+
+    def test_off_takes_nothing_new_lets_the_job_finish_and_survives_a_restart(self):
+        self.node()
+        first, second = self.m.enqueue("package", SHA, BUILD), self.m.enqueue("checkout-only", SHA)
+        got = self.m.claim("NODE-01")
+        self.assertTrue(self.m.set_off("NODE-01", True))
+        self.assertFalse(self.m.heartbeat("NODE-01", first, run=got["run"])["cancel"])
+        self.m.finish("NODE-01", first, 0, "done", run=got["run"])
+        self.assertEqual(self.m.job(first)["state"], "passed")
+        self.m = Machines(self.tmp.name, "owner/repo")         # Fletchery restarted
+        self.assertIsNone(self.m.claim("NODE-01"))
+        self.assertFalse(self.m.round_waiting("NODE-01"))
+        self.assertEqual(self.m.rest("NODE-01"), "off")
+        self.assertTrue(self.m.view()["machines"][0]["off"])
+        self.m.set_off("NODE-01", False)
+        self.assertEqual(self.m.claim("NODE-01")["id"], second)
+        with self.assertRaises(ValueError):
+            self.m.set_off("NODE-09", True)
+
+    def test_a_job_goes_to_the_machine_that_is_not_off(self):
+        self.node()
+        self.node("NODE-02")
+        self.m.set_off("NODE-01", True)
+        job = self.m.enqueue("package", SHA, BUILD)
+        self.assertIsNone(self.m.claim("NODE-01"))
+        self.assertEqual(self.m.claim("NODE-02")["id"], job)
+
+    def test_battery_counts_for_a_laptop_unless_its_settings_say_otherwise(self):
+        self.node()
+        self.m.enqueue("checkout-only", SHA)
+        for roams, stats, rest in ((False, {"on_battery": True}, ""), (False, {"on_battery": True, "battery_ok": False}, "battery"),
+                                   (True, {"on_battery": True}, "battery"), (True, {"on_battery": True, "battery_ok": True}, ""), (True, {}, ""),
+                                   (False, {"on_battery": True, "roams": True}, "battery")):
+            with self.subTest(roams=roams, stats=stats):
+                self.m.roaming = {"node-01"} if roams else set()
+                self.m.seen("NODE-01", "100.64.0.20", stats=stats)
+                self.assertEqual(self.m.rest("NODE-01"), rest)
+                self.assertEqual(self.m.resting()["NODE-01"]["roams"], roams or bool(stats.get("roams")))
+        self.assertIsNone(self.m.claim("NODE-01"))
+
+    def test_only_the_run_that_counts_can_say_anything_about_a_job(self):
+        self.node()
+        self.node("NODE-02")
+        job = self.m.enqueue("package", SHA, BUILD)
+        old = self.m.claim("NODE-01")
+        self.m.append_log("NODE-01", job, "first try\n", run=old["run"])
+        self.assertEqual(self.m.reap(self.later()), [job])
+        new = None
+        for _ in range(2):          # while it waits, and again while the next run is on
+            for late in (lambda: self.m.finish("NODE-01", job, 0, "passed", run=old["run"]), lambda: self.m.heartbeat("NODE-01", job, run=old["run"]),
+                         lambda: self.m.append_log("NODE-01", job, "late", run=old["run"]), lambda: self.m.finish("NODE-01", job, 0, "passed")):
+                with self.assertRaises(PermissionError):
+                    late()
+            new = new or self.m.claim("NODE-02")
+        self.assertNotEqual(old["run"], new["run"])
+        self.assertEqual((self.m.job(job)["state"], self.m.job(job)["machine"]), ("running", "NODE-02"))
+        text = self.m.log_text(job)
+        self.assertIn("first try", text)
+        self.assertIn("NODE-01 stopped answering. The job is back in the line", text)
+        self.assertNotIn("late", text)
+
+    def test_the_same_machine_cannot_finish_with_its_old_run_either(self):
+        self.node()
+        job = self.m.enqueue("package", SHA, BUILD)
+        old = self.m.claim("NODE-01")
+        self.m.reap(self.later())
+        new = self.m.claim("NODE-01")           # no other machine fits, so it may have it again
+        self.assertEqual(new["id"], job)
+        with self.assertRaises(PermissionError):
+            self.m.finish("NODE-01", job, 0, "passed", run=old["run"])
+        self.m.finish("NODE-01", job, 1, "failed", run=new["run"])
+        self.assertEqual(self.m.job(job)["state"], "failed")
+
+    def test_another_machine_is_preferred_over_the_one_that_lost_it(self):
+        self.node()
+        self.node("NODE-02")
+        job = self.m.enqueue("package", SHA, BUILD)
+        self.m.claim("NODE-01")
+        self.m.reap(self.later())
+        self.assertIsNone(self.m.claim("NODE-01"))
+        self.m.set_off("NODE-02", True)         # nobody else is left
+        self.assertEqual(self.m.claim("NODE-01")["id"], job)
+
+    def test_a_job_that_is_not_safe_twice_needs_a_person(self):
+        kind = {"project": "Orchard", "kind": "Upload"}
+        self.m.add_machine("NODE-01")
+        self.m.seen("NODE-01", "100.64.0.20", NODE, 24, "13", {}, [{**kind, "repeat": False}])
+        job = self.m.enqueue("build", SHA, {**kind, "version": "0.4", "tests": ""}, repo="example/orchard")
+        self.assertEqual(self.m.claim("NODE-01")["id"], job)
+        self.m.reap(self.later())
+        row = self.m.job(job)
+        self.assertEqual((row["state"], row["attempts"]), ("lost", 1))
+        self.assertIn("Needs a person: NODE-01 stopped answering", row["summary"])
+        self.assertIsNone(self.m.claim("NODE-01"))
+
+    def test_a_job_that_was_being_stopped_is_not_started_again(self):
+        self.node()
+        job = self.m.enqueue("package", SHA, BUILD)
+        self.m.claim("NODE-01")
+        self.m.cancel(job)
+        self.m.reap(self.later())
+        self.assertEqual(self.m.job(job)["state"], "cancelled")
+
+    def test_the_command_line_turns_a_machine_off_and_on(self):
+        self.node()
+        for word, off in (("off", True), ("on", False)):
+            with patch("builtins.print"):
+                machines.main(["--state-dir", self.tmp.name, word, "NODE-01"])
+            self.assertIs(self.m.resting()["NODE-01"]["off"], off)
+
+
 class FakeGh:
     def __init__(self):
         self.posts = []
@@ -506,6 +623,19 @@ class UploadTests(Base):
         first = self.m.upload(machine, job, name, 0, data[:half], False)
         self.assertEqual(first, {"ok": True, "offset": half})
         return self.m.upload(machine, job, name, half, data[half:], True, hashlib.sha256(data).hexdigest())
+
+    def test_a_run_that_was_taken_back_leaves_no_build(self):
+        job, data = self.m.enqueue("package", SHA, {"version": "0.4.0"}), self.zip(BUILD="old")
+        old = self.m.claim("n")["run"]
+        self.assertEqual(self.m.upload("n", job, "Harbor-0.4.0.zip", 0, data[:20], False, run=old), {"ok": True, "offset": 20})
+        self.m.reap(datetime.now(timezone.utc) + timedelta(minutes=10))
+        new = self.m.claim("other")["run"]
+        with self.assertRaises(PermissionError):
+            self.m.upload("n", job, "Harbor-0.4.0.zip", 20, data[20:], True, hashlib.sha256(data).hexdigest(), run=old)
+        self.assertIsNone(self.m.received(job))
+        data = self.zip(BUILD="new")
+        got = self.m.upload("other", job, "Harbor-0.4.0.zip", 0, data, True, hashlib.sha256(data).hexdigest(), run=new)
+        self.assertEqual((Path(got["path"]) / "BUILD").read_text(), "new")
 
     def test_a_build_never_replaces_another_ones_zip_or_folder(self):
         one, two = self.start(), 0
