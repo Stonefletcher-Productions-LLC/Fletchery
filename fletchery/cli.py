@@ -63,6 +63,8 @@ def main(argv=None) -> int:
             return collector.run(profile, True)
         finally:
             lock.unlink(missing_ok=True)
+    if a.command == "run":
+        dashboard_priority()
     cfg = Config.load(Path(a.profile) if a.profile else None)
     if a.command == "config":
         print(cfg.dump())
@@ -74,7 +76,6 @@ def main(argv=None) -> int:
         w.poll()
         print(json.dumps(w.snapshot(), indent=1))
         return 0
-    dashboard_priority()
     try:
         lock = take_lock(Path(cfg.state_dir))
     except Busy as e:

@@ -2,6 +2,12 @@
 
 What changed in each [release](https://github.com/Stonefletcher-Productions-LLC/Fletchery/releases).
 
+## Unreleased
+
+### Changed
+
+- The desktop window and the scheduled task start the backend on the fast cores at normal priority, and the backend takes the fast cores before its other imports (#358).
+
 ## 0.3.0 - 23 December 2026
 
 ### Added

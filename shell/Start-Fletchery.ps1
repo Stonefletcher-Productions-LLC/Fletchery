@@ -38,7 +38,7 @@ while ($true) {
     $p = Start-Process -FilePath $Python -ArgumentList @('-m', 'fletchery', 'run', '--profile', "`"$ProjectProfile`"") `
         -WorkingDirectory $Backend -RedirectStandardOutput $out -RedirectStandardError $err -WindowStyle Hidden -PassThru
     $null = $p.Handle   # Windows PowerShell only fills ExitCode if the handle was opened while it ran
-    try { $p.PriorityClass = 'BelowNormal' } catch {}
+    try { $p.PriorityClass = 'Normal' } catch {}
     $p.WaitForExit()
     $code = $p.ExitCode
     Note "backend exited $code"
