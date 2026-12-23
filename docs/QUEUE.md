@@ -41,10 +41,12 @@ fletchery-queue.ps1 release -Token <token>
 |---|---|
 | the command's own | `run` ran it |
 | 0 | done |
-| 2 | **no result**: the turn did not come within `-WaitMinutes` (120), or the queue cannot be used. Nothing was started. It is not a failed build |
+| 2 | **no result**: the turn did not come within `-WaitMinutes` (480, 8 hours), or the queue cannot be used. Nothing was started. It is not a failed build |
 | 1 | anything else |
 
 - `-Purpose` is what other people see while they wait. Say what it is in plain words. `-Project` is optional.
+- Start it once and let it wait. While it waits it prints who has the PC, its place in the line and what is ahead: when
+  that changes, and at least every five minutes. A waiting run that is stopped or dies loses its place within three minutes.
 - `-Workspace` is the folder the job works in (several with `;`). It decides when the hold of a crashed run may be
   cleared. `run` uses the working directory when it is left out.
 - `-Rank build` puts a build before ordinary runs; the line is first come, first served within a rank.
@@ -95,7 +97,7 @@ no `queue.json`. If `queue.json` names another folder while the old one still ex
 | `FLETCHERY_QUEUE_HOLD` | `LS_LANE_HOLD` | set for the children of a run: its token |
 | `FLETCHERY_QUEUE_PURPOSE` | `LS_LANE_PURPOSE` | put in front of every purpose |
 | `FLETCHERY_QUEUE_PROJECT` | | the project when none is passed |
-| `FLETCHERY_QUEUE_WAIT_MINUTES` | `LS_LANE_WAIT_MINUTES` | how long to wait for a turn; 0 refuses at once |
+| `FLETCHERY_QUEUE_WAIT_MINUTES` | `LS_LANE_WAIT_MINUTES` | how long to wait for a turn (480); 0 refuses at once |
 | `FLETCHERY_QUEUE_TICKETS`, `_PRIORITY`, `_MACHINE` | `LS_LANE_QUEUE`, `LS_ROUND_MARKER`, `LS_LANE_MACHINE` | the other files, when they are somewhere else |
 | `FLETCHERY_QUEUE_MODULE` | | the copy of the module a project uses, or `own` |
 

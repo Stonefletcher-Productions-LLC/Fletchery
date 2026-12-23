@@ -1,4 +1,4 @@
-# FletcheryQueue-Version: 1.0.0
+# FletcheryQueue-Version: 1.1.0
 # The Fletchery queue: one heavy job at a time on this PC, across every project. docs/QUEUE.md explains it.
 #
 # This file is self-contained (Windows PowerShell 5.1 or newer, no other file needed), so a project may carry its own
@@ -20,7 +20,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:FreshMinutes = 3.0
-$script:DefaultWaitMinutes = 120.0
+$script:DefaultWaitMinutes = 480.0      # one job can keep the PC for hours; machine_queue.py has the same
+$script:ReportMinutes = 5.0            # a waiting run says where it stands at least this often
 $script:TicketName = '^[0-9]-\d{8}T\d{13}Z-[0-9a-f]+\.json$'
 # New variable -> the older name that still works.
 $script:Alias = @{
@@ -445,6 +446,15 @@ function Get-FletcheryQueueAhead {
     Get-FletcheryQueueTickets $Paths | Where-Object { -not $Mine -or [string]::CompareOrdinal($_.Name, $Mine) -lt 0 }
 }
 
+function Get-FletcheryQueuePlace {
+    # A run's place in the line, in words, from who is ahead of it (Get-FletcheryQueueAhead).
+    param([object[]]$Ahead = @())
+    $Names = @($Ahead | Where-Object { $_ } | ForEach-Object { [string]$_.Purpose })
+    if (-not $Names.Count) { return 'First in line.' }
+    $More = if ($Names.Count -gt 3) { "; and $($Names.Count - 3) more" } else { '' }
+    return "Place $($Names.Count + 1) in line, after: $(@($Names | Select-Object -First 3) -join '; ')$More."
+}
+
 function Get-FletcheryQueueWaitMinutes {
     # How long a run waits for its turn when nobody says. 0 refuses at once.
     $Value = 0.0; $Text = Get-FletcheryQueueSetting WAIT_MINUTES
@@ -488,6 +498,7 @@ function Enter-FletcheryQueue {
     }
 
     $Deadline = [datetime]::UtcNow.AddMinutes($WaitMinutes)
+    $Began = [datetime]::UtcNow; $SaidAt = $Began
     $Taken = $null; $Ticket = $null; $Said = ''; $Why = ''; $Busy = $false
     try {
         while ($true) {
@@ -507,8 +518,16 @@ function Enter-FletcheryQueue {
                 $Why = ([string]$_.Exception.Message) -replace '^HELD:\s*', ''
                 if ($Force -or [datetime]::UtcNow -ge $Deadline) { break }
             }
-            if (-not $Ticket -and -not $SkipLine) { $Ticket = New-FletcheryQueueTicket -Paths $Paths -Purpose $Purpose -Project $Project -Rank $Rank }
-            if ($Why -ne $Said) { Write-Host "Queued for this machine (waits up to $WaitMinutes min; do not start it again): it is in use by $Why."; $Said = $Why }
+            $Line = ''
+            if (-not $SkipLine) {
+                # A ticket that is gone (the PC slept, someone cleaned up) is taken anew: without one a run is always last.
+                if (-not $Ticket -or -not (Test-Path -LiteralPath $Ticket)) { $Ticket = New-FletcheryQueueTicket -Paths $Paths -Purpose $Purpose -Project $Project -Rank $Rank }
+                # This also keeps the ticket fresh while priority work is waited for.
+                try { $Line = ' ' + (Get-FletcheryQueuePlace @(& $AheadOf $Ticket)) } catch { $Line = '' }
+            }
+            $Now = [datetime]::UtcNow
+            if ("$Why$Line" -ne $Said) { Write-Host "Queued for this machine (waits up to $WaitMinutes min; do not start it again): it is in use by $Why.$Line"; $Said = "$Why$Line"; $SaidAt = $Now }
+            elseif (($Now - $SaidAt).TotalMinutes -ge $script:ReportMinutes) { Write-Host "Still queued after $([int][Math]::Floor(($Now - $Began).TotalMinutes)) of up to $WaitMinutes min: the machine is in use by $Why.$Line"; $SaidAt = $Now }
             & $Pause ([int][Math]::Max(1, $PollSeconds * 1000))
         }
     } finally { Remove-FletcheryQueueTicket $Ticket }

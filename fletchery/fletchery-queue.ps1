@@ -2,7 +2,7 @@
 #
 #   fletchery-queue.ps1 status [-Json]
 #   fletchery-queue.ps1 run -Purpose "nightly build" [-Project name] -Executable <program> [-Arguments "<its arguments>"]
-#                           [-WorkingDirectory <folder>] [-Workspace <folder>] [-WaitMinutes 120] [-StallMinutes 30 -Watch <file or folder>]
+#                           [-WorkingDirectory <folder>] [-Workspace <folder>] [-WaitMinutes 480] [-StallMinutes 30 -Watch <file or folder>]
 #   fletchery-queue.ps1 take -Purpose "..." -ProcessId <the process that does the work> [-Project name] [-Workspace <folder>]
 #   fletchery-queue.ps1 release -Token <token from take>
 #   fletchery-queue.ps1 setup -Folder <folder> | -New [-Replace]     once per machine: writes ProgramData\Fletchery\queue.json
