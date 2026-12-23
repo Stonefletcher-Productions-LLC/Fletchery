@@ -2,9 +2,10 @@
 
 Fletchery on the PC is the one queue and history for every build. Each build machine (a test node such as NODE-01,
 or this PC itself) runs a small worker, `fletchery/node_worker.py`, that connects **out** to Fletchery over Tailscale,
-asks for work, runs it and reports back. The **Builds** tab lists the machines (Offline, Building, Paused or Ready),
-the builds running and coming up, and the finished ones with their downloads and logs. The **Work** list shows
-every build on every machine.
+asks for work, runs it and reports back. The **Machines** tab lists the machines (Free, Busy, Off, Away, Not reporting
+or Paused), their runners and what they run. The **Builds** tab lists each game with its last build and a Build button,
+then the builds running, coming up and finished with their downloads and logs. The **Work** list shows every build on
+every machine.
 
 ## How it is kept safe
 
@@ -40,8 +41,8 @@ A machine runs one job at a time, oldest first. A job whose machine stops answer
 then marked lost ([below](#when-a-machine-disappears-during-a-job)). **Stop** on a running job ends its whole process tree at the machine's next heartbeat (within a
 minute). Logs are kept in `<state>\job-logs` (50 MB per job); the **Log** link on a build opens it.
 
-PR checks, test runs and merges are GitHub Actions jobs on your self-hosted runners now; Fletchery shows them on Live
-but does not run them.
+PR checks, test runs and merges are GitHub Actions jobs on your self-hosted runners now; Fletchery shows them on the Work
+list but does not run them.
 
 ## Builds
 
@@ -57,7 +58,7 @@ them.
 Profile (optional, `workers` block): `"builds": {"outDir": "D:\\Builds", "engine": "D:\\UE_5.8", "timeoutMinutes":
 300, "nodeLabels": ["unreal:5.8.4"], "publish": {"to": "github", "keep": 3, "driveRemote": "gdrive:Builds",
 "driveKeep": 2}}`. `publish` uploads each finished build to a pre-release on the project repository (keeping the newest
-`keep`) and, with `driveRemote`, to Google Drive with `rclone` (keeping `driveKeep`). The download instructions name `Windows\<profile name>.exe`; `"executable"` in `publish` names
+`keep`) and, with `driveRemote`, to Google Drive with `rclone` (keeping `driveKeep`). The download instructions name `Windows\<game name>.exe` (`<profile name>` for the profile's own project); `"executable"` in `publish` names
 another program. With `projects`, each game has its own `publish` and the one above is not used.
 
 ## Pausing machines
@@ -78,7 +79,9 @@ can send there. The machine takes no new work of any kind until someone presses 
 machine, of Fletchery or of the PC. A job it already has finishes, also one that still waits for its turn in the queue.
 A machine that is off raises no alert when it stops reporting. The machine needs a registered worker
 ([Setting it up](#setting-it-up)); a card without one has no switch. Off does not stop what a person or a script starts
-on the machine itself, nor a runner started with [`runner/`](../runner/README.md).
+on the machine itself, nor a runner started with [`runner/`](../runner/README.md). From a script on the PC:
+`POST /api/machines/off {"name": "<machine>", "on": false}` on the dashboard port, with its registered name; `"on": true`
+turns it on again.
 
 **Its GitHub Actions runners** take jobs from GitHub, not from Fletchery, and GitHub has no pause for a runner. What
 decides who gets a job is the labels. So Fletchery takes away the labels people gave the machine's runners
@@ -236,8 +239,8 @@ priority. Other `.keep` files, LFS storage and worktrees are never touched.
    `install` after copying a new `node_worker.py`: tasks from before 2026-11-29 were stopped by Windows after 72 hours
    and only came back at the next sign-in.
    The worker's own log is `<workRoot>\fletchery\worker.log`.
-5. **First job:** queue a `checkout-only` (or start a build on Builds) and watch the machine on the Builds tab and on
-   Live. Then install `reporter.py` on it too ([PORTAL.md](PORTAL.md#each-machine-reports)).
+5. **First job:** queue a `checkout-only` (or start a build on Builds) and watch the machine on the Machines tab and the
+   job in the Work list. Then install `reporter.py` on it too ([PORTAL.md](PORTAL.md#each-machine-reports)).
 
 ### Updating a machine
 
@@ -262,6 +265,10 @@ Worker version 13 adds `holdFile`, `comesAndGoes`, `workOnBattery` and `"repeat"
 another machine. An older worker still gets no work while its machine is off, and its late results are refused the same
 way.
 
+Reporter version 11 adds the checkout's GitHub repository and a little of the job's newest build log: a step and count,
+or the log's name and last line. An older reporter still reports the job's machine and processor use; its jobs show
+their project and why no step is known.
+
 While `pauseFile` exists the node still checks in (it shows "paused on the node") but takes no new job.
 
 ## Command line
@@ -277,9 +284,10 @@ python machines.py --state-dir <state> off <name>       # and: on <name>
 ## The worker API
 
 Send a JSON object by POST with `Authorization: Bearer <key>` and `X-Fletchery-Machine: <name>`.
-The worker checks the machine key before reading the body. Machine reports and control requests share the portal's
-8 KiB body limit and 30-second socket inactivity timeout. `/v1/hello` allows 64 KiB. Log batches and structured job results allow up to 1 MiB
-per request. Build upload requests allow 8 MiB for the encoded chunk. Limits apply to the request body in bytes.
+The worker checks the machine key before reading the body. Machine reports and `/v1/hello` allow 64 KiB each. Other
+control requests share the portal's 8 KiB body limit and all requests share the 30-second socket inactivity timeout.
+Log batches and structured job results allow up to 1 MiB per request. Build upload requests allow 8 MiB for the encoded
+chunk. Limits apply to the request body in bytes.
 
 | Path | Body | Answer |
 |---|---|---|
@@ -379,8 +387,10 @@ looks busy with a check that ended long ago, and every other check there fails a
 `unjam.py` looks every two minutes. When the reservation holder is "PR check #N (GitHub run R)", it asks GitHub for
 the **latest attempt** of run R and that attempt's jobs. A re-run keeps the run's id, so nothing GitHub said about a
 run is kept from one look to the next. If every job of the latest attempt ended more than ten minutes ago, and the
-machine has been held since before that, Live shows it under "Stuck or blocked" with what clears it. A job that waits
-or runs, or jobs that cannot be read, mean it is not flagged.
+machine has been held since before that, the Work list shows it under **Needs attention** with what clears it. If the
+machine has booted since the reservation's `since` time, only the reservation file is left: it is still flagged, and
+never restarted for, because another restart cannot clear it. The next check that takes the machine reclaims it, or a
+person releases it. A job that waits or runs, or jobs that cannot be read, mean it is not flagged.
 
 With `"autoUnjam": true` in the profile's `workers.portal.live` block, Fletchery restarts a machine that signs in by
 itself after a restart, at most once in two hours, and only when nothing is working on it on two looks in a row. Any of these counts as working and stops the restart:

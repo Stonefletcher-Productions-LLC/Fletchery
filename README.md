@@ -57,7 +57,7 @@ from then on. To update, pull and run the installer again without `-Profile`.
 | Screen | What it shows |
 |---|---|
 | **Activity** | Merges, waiting times, what was cancelled and by whom, Fletchery's own health and log |
-| **Work** | One row for each pull request, run, build, coding agent and local job, in five groups: Needs attention, Running, Waiting, Coding, Finished today. A row opens its steps, log, last runs, the reason for its state, and its buttons (cancel, re-run, snooze) |
+| **Work** | One row for each pull request, run, build, coding agent and local job, in six groups: Needs attention, Running, Waiting, Coding, Pushed, Finished today. A row opens its steps, log, last runs, the reason for its state, and its buttons (cancel, re-run, snooze); a tick beside a row in Needs attention marks it as handled |
 | **Machines** | What each machine does now and next, its processor, memory and disks, its runners, and which machines can take which kind of job |
 | **Issues** | GitHub issues of all your repositories, with search |
 | **Builds** | Every game with its last build and a Build button: on your own machines or with GitHub Actions, now, later or every day |
@@ -142,6 +142,7 @@ Read [MERGE-HELPER.md](docs/MERGE-HELPER.md) and [SCRATCH.md](docs/SCRATCH.md) b
 | Set up | [Settings](docs/SETTINGS.md) ([full example profile](examples/Full.profile.json)) · [Phone](docs/PORTAL.md) · [Builds](docs/BUILDS.md) · [Build machines](docs/MACHINES.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) |
 | Use | [Queue](docs/QUEUE.md) · [Reservations](docs/RESERVATIONS.md) · [Local jobs](docs/LOCAL-JOBS.md) · [Merge helper](docs/MERGE-HELPER.md) · [Scratch folders](docs/SCRATCH.md) · [Machine clean-up](docs/Collection.md) · [Cancelled builds](docs/CANCELLATION.md) |
 | Build on it | [Read API](docs/API.md) · [Design](docs/DESIGN.md) · [Agent presence](docs/AGENT-PRESENCE.md) · [Contributing](CONTRIBUTING.md) |
+| Changes | [Changelog](CHANGELOG.md) |
 
 ## Development
 

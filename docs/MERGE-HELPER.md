@@ -45,5 +45,8 @@ change workflows or agent settings. [DESIGN.md](DESIGN.md#security) says more ab
 - `"backend": "api"` uses the Anthropic API. Enter the key in Settings, in the window on the PC. It is kept in Windows
   Credential Manager. `perRunUsd` (6) and `dailyUsd` (40) limit the cost; `budgetUsd` sets a total.
 
+OpenCode is not offered: it cannot be confined to one pull request. A saved choice that names it pauses the repairs and
+says so.
+
 Settings shows each run with its cost. All options are listed at the top of `fletchery/mergehelp.py`;
 [MERGE_HELPER_CACHING.md](MERGE_HELPER_CACHING.md) explains how prompt caching keeps the cost down.

@@ -128,8 +128,8 @@ checkout: anyone who can write to the Fletchery folder, its Python or the files 
 administrator. Raise its privileges only when the Fletchery copy, a Python installed for all users, the profile and the
 collection settings are all in folders only administrators can change, and update that copy as an administrator.
 
-On a CPU with two kinds of cores the pass keeps itself on the fast ones. Windows otherwise runs a hidden task on the slow
-ones alone, where a busy PC can leave it almost no time.
+On a CPU with two kinds of cores the pass keeps itself and the Git it starts on the fast ones ([DESIGN.md](DESIGN.md#shape)).
+Windows otherwise runs a hidden task on the slow ones alone, where a busy PC can leave it almost no time.
 
 ## Existing maintenance
 

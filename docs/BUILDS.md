@@ -71,8 +71,8 @@ A kind in the profile:
 | `name` | Required, and the same as in the worker config |
 | `version` | `required` (one to four numbers), `optional` or `none` (the default) |
 | `labels`, `ramGb` | What the machine needs |
-| `timeoutMinutes` | When a build is given up (120) |
-| `tests` | `true` when the machine has `testCommands` for it: the form then offers to run them first |
+| `timeoutMinutes` | When a build is given up (120; 300 for `package`, 360 for `workflow`) |
+| `tests` | `true` to offer running extra tests first; the machine also needs `testCommands` for the kind |
 | `workflow`, `inputs` | The file in `.github/workflows` and its inputs, which may use `{version}` and `{branch}` |
 | `defaultBranchOnly` | Only builds the game's `branch` |
 | `note` | A line for the form, such as "For looking at only" |
@@ -80,7 +80,8 @@ A kind in the profile:
 
 A game in the worker config: `name` and `repoUrl` (required), `engine`, `gitSshKey`, `lfs` (`true`), `submodules`
 (`false`), `keep` (folders that are not cleaned between builds), `buildsDir` (another place for its builds than the
-worker's own) and `checkoutName`. Each game has its own checkout, `<workRoot>\fletchery\build-<name>`.
+worker's own), `buildName` (the build folder is `<buildName>-<version>`, default the game's name) and `checkoutName`.
+Each game has its own checkout, `<workRoot>\fletchery\build-<name>`.
 
 A kind in the worker config:
 
@@ -93,7 +94,7 @@ A kind in the worker config:
 | `heavy` | `true` waits for its turn in the [Fletchery queue](QUEUE.md). Use `false` only for small builds |
 | `minFreeGB` | Free disk it needs before it starts (30, or 5 when not heavy) |
 | `repeat` | `false` when running it twice could do harm, for example because its commands publish something. If the machine then disappears during such a build, it is not started again but waits for a person ([MACHINES.md](MACHINES.md#when-a-machine-disappears-during-a-job)) |
-| `timeoutMinutes` | The machine's own limit |
+| `timeoutMinutes` | The machine's own limit (1440) |
 
 Commands may use `{version}`, `{out}` (a new folder in `buildsDir`), `{sha}`, `{engine}` and `{checkout}` (this game's
 checkout). A script that wants its own tools folder can have one in there: pass `{checkout}/.tools`, and list only what

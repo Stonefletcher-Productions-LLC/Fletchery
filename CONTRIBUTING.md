@@ -23,9 +23,10 @@ runners or an existing control already does it.
   blocker with a stable key, so a notification goes once.
 - **Build machines** are `fletchery/machines.py` (the queue and the worker API) and `fletchery/node_worker.py` (each
   machine). A machine only runs recipes from its own list: add a recipe in both places.
-- **The page** is `ui/portal/index.html`, `kit.js` (folding cards and "Show N more"), `portal.js` (Builds, Activity,
-  theme, controls), `live.js` (Live) and `portal.css`. The service worker (`sw.js`) caches the shell: bump `CACHE`
-  when a shell file changes. No inline scripts or styles (strict CSP).
+- **The page** is `ui/portal/index.html`, `kit.js` (the page frame, redrawing without losing the reader's place,
+  and "Show N more"), `portal.js` (Work, Machines, Issues, Builds, Activity, Settings and controls), `live.js` (the
+  Work list and job view) and `portal.css`. The service worker (`sw.js`) caches the shell: bump `CACHE` when a shell
+  file changes. No inline scripts or styles (strict CSP).
 - **No windows.** Anything the backend starts goes through `fletchery/nowindow.py`, so nothing flashes on the PC.
 
 ## Keep the repository public-safe
