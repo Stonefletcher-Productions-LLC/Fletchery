@@ -690,7 +690,7 @@ class Builder:
             # The source's word counts, not the start time: a job that has started can be waiting inside.
             w = j["waiting"] or {}
             since = w.get("since") or (j["queued"] if j["state"] == "waiting" else None)
-            what = w.get("reason") or w.get("detail")
+            what = stuck.plain_reason(w.get("reason") or w.get("detail")) or None
             facts.update(state="waiting", waited=self.at - since if since else None, waiting_for=what, holder=w.get("holder"),
                          holder_alive=self.holder(w.get("holder"), names, j), usual_wait=self.stats.usual(local_key(j, workhist.WAIT))[0],
                          normal_wait=bool(stuck.NORMAL_WAIT.search(" ".join(filter(None, (what, w.get("detail")))))))
