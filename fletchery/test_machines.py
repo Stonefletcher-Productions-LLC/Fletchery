@@ -313,6 +313,20 @@ class WorkerRequestTests(Base):
         self.handler._json.assert_called_once_with(200, {"ok": True})
         self.api.reports.report.assert_called_once_with("NODE-01", {}, "127.0.0.1")
 
+    def test_a_busy_machines_report_is_accepted(self):
+        report = {"sessions": [{"id": f"{n:036d}", "name": "n" * 80, "folder": "f" * 80, "kind": "background"} for n in range(40)]}
+        body = json.dumps(report).encode()
+        self.assertGreater(len(body), machines.MAX_BODY)
+        self.handler.headers["Content-Length"] = str(len(body))
+        self.handler.rfile = io.BytesIO(body)
+        self.handler.do_POST()
+        self.handler._json.assert_called_once_with(200, {"ok": True})
+        self.handler.headers.replace_header("Content-Length", str(machines.MAX_REPORT_BODY + 1))
+        self.handler.rfile = Mock()
+        self.handler.do_POST()
+        self.assertEqual(self.handler._json.call_args.args[0], 413)
+        self.handler.rfile.read.assert_not_called()
+
     def test_existing_bulk_job_routes_keep_their_separate_limits(self):
         self.api._dispatch = Mock(return_value=(200, {"ok": True}))
         body = b"{}" + b" " * machines.MAX_BODY
@@ -333,7 +347,7 @@ class WorkerRequestTests(Base):
     def test_invalid_sizes_and_framing_are_rejected_before_a_read(self):
         for lengths, encoding, status in [(["-1"], None, 400), (["invalid"], None, 400),
                                           (["2", "2"], None, 400), (["2"], "chunked", 400),
-                                          ([str(machines.MAX_BODY + 1)], None, 413)]:
+                                          ([str(machines.MAX_REPORT_BODY + 1)], None, 413)]:
             with self.subTest(lengths=lengths, encoding=encoding):
                 del self.handler.headers["Content-Length"], self.handler.headers["Transfer-Encoding"]
                 for value in lengths:

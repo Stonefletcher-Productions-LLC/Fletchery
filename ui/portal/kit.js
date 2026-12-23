@@ -168,12 +168,12 @@
 
   // ---- tabs and links ----
   // Every place is a link, so Back, a bookmark and a notification all work. Old names lead to where their content went.
-  const TABS = ['work', 'machines', 'issues', 'builds', 'activity', 'settings'];
+  const TABS = ['activity', 'work', 'machines', 'issues', 'builds', 'settings'];
   const OLD = {live: 'work', queue: 'work', tasks: 'work'};
   const place = () => {
     const raw = location.hash.slice(1);
     if (raw.startsWith('job/')) { let job = raw.slice(4); try { job = decodeURIComponent(job); } catch (e) { /* as it is */ } return {tab: 'work', job}; }
-    return {tab: TABS.includes(raw) ? raw : OLD[raw] || 'work', job: ''};
+    return {tab: TABS.includes(raw) ? raw : OLD[raw] || (raw ? 'work' : 'activity'), job: ''};
   };
   const jobLink = id => '#job/' + encodeURIComponent(id);
   let here = null, seen = 0;
@@ -181,7 +181,7 @@
   addEventListener('scroll', () => { seen = scrollY; }, {passive: true});
   function go() {
     const was = here, y = seen;
-    here = {...place(), hash: location.hash || '#work', from: was && was.hash};
+    here = {...place(), hash: location.hash || '#activity', from: was && was.hash};
     if (was) scrolls.set(was.hash, y);
     for (const t of TABS) {
       $('view-' + t).hidden = t !== here.tab;

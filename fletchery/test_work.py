@@ -515,9 +515,15 @@ class Rules(unittest.TestCase):
                           ({"runners_online": 0}, "waiting"), ({"idle_for": 400, "waited": 400}, "runner-idle"), ({"idle_for": 400}, "waiting"),
                           ({"holder": "film", "holder_alive": False}, "holder-gone"), ({"holder": "film", "holder_alive": None}, "waiting"),
                           ({"waited": 7200, "usual_wait": 60}, "long-wait"), ({"waited": 1700, "usual_wait": 60}, "waiting"), ({"waited": 7200}, "waiting"),
-                          ({"waited": 90000, "usual_wait": 60, "normal_wait": True}, "normal-wait")):
+                          ({"waited": 90000, "usual_wait": 60, "normal_wait": True}, "normal-wait"),
+                          ({"waited": 90000, "usual_wait": 60, "holder": "film", "holder_alive": True}, "normal-wait")):
             with self.subTest(f):
                 self.assertEqual(self.says(state="waiting", **f)[1], expect)
+
+    def test_a_reason_that_already_says_waiting_for(self):
+        self.assertTrue(stuck.NORMAL_WAIT.search('Waiting for "harbor film" to finish'))
+        v = stuck.judge({"state": "waiting", "waited": 9000, "usual_wait": 60, "normal_wait": True, "waiting_for": 'Waiting for "harbor film" to finish.'})
+        self.assertEqual((v["state"], v["why"]), ("waiting", 'Waiting for "harbor film" to finish. 2 h 30 min so far.'))
 
     def test_the_evidence_holds_only_what_is_known(self):
         v = stuck.judge({"state": "running", "log_age": 1200})

@@ -224,7 +224,7 @@ async function checkAlertRows() {
   // How often the page shows that the PC does not answer (a screen reader also hears it, once).
   const offlineNotes = page => page.$$eval('body *', l => l.filter(n => n.checkVisibility() && !n.closest('.sr-only') && [...n.childNodes].some(k => k.nodeType === 3 && /Can’t reach the PC|Fletchery is not answering/.test(k.data))).length);
   const rowText = (page, title) => page.locator('.j', {has: page.locator('b', {hasText: title})}).first().innerText().then(t => t.replace(/\s+/g, ' '));
-  const groupsOf = page => page.$$eval('#groups > section', l => Object.fromEntries(l.map(s => [s.querySelector('h2').firstChild.data.trim(), s.querySelectorAll('.j').length])));
+  const groupsOf = page => page.$$eval('#groups > section', l => Object.fromEntries(l.map(s => [s.querySelector('h2 button').firstChild.data.trim(), s.querySelectorAll('.j').length])));
   try {
     // ---- an old cached document plus current scripts loads the current page once ----
     const recovery = await browser.newContext();
@@ -239,7 +239,7 @@ async function checkAlertRows() {
       if (!navigator.serviceWorker.controller) await new Promise(resolve =>
         navigator.serviceWorker.addEventListener('controllerchange', resolve, {once: true}));
     });
-    await recovering.goto(base + '/');
+    await recovering.goto(base + '/#work');
     await recovering.waitForURL('**/?shell-recovery=49');
     await recovering.waitForSelector('.j');
     // Activating the current worker reloads the page once more. Wait across that navigation.
@@ -270,7 +270,7 @@ async function checkAlertRows() {
       watch(page);
       const clean = async why => assert.doesNotMatch(await text(page, 'body'), /\bnull\b|undefined|NaN|\[object/, why);
       const alarms = () => page.$$eval('.badge, .chip.bad, .chip.need, .i.need, .i.bad, .notice, .dot.bad', l => l.filter(n => n.checkVisibility()).map(n => n.outerHTML.slice(0, 80)));
-      await page.goto(base + '/');
+      await page.goto(base + '/#work');
       await page.waitForSelector('#gate h2');
       assert.equal(await text(page, '#gate h2'), 'Reading your repositories…');
       await page.waitForSelector('#ghState:not([hidden])');
@@ -326,7 +326,7 @@ async function checkAlertRows() {
     watch(page);
     const fits = fitsOf(page), again = () => redraw(page);
     const job1 = async title => { if (await page.isVisible('.back')) { await page.click('.back'); await page.waitForTimeout(50); } await openJob(page, title); return text(page, '#job'); };
-    await page.goto(base + '/');
+    await page.goto(base + '/#work');
     await page.waitForSelector('.j');
     assert.equal(await page.isVisible('#gate'), false);
     assert.equal(await page.isVisible('#liveStale'), false);
@@ -336,6 +336,27 @@ async function checkAlertRows() {
     assert.match(await rowText(page, 'main is failing'), /Failed: main is failing Harbor · Branch · failed/);
     assert.match(await rowText(page, 'Tide tables'), /Slow: Tide tables Harbor #12 · slow · .*Claude · snoozed until/, 'a snoozed alert is back among the running work, and says so');
     assert.match(await rowText(page, 'Photo import'), /1st in line for Build box · 1[23]m · /);
+    // Fletchery opens on Activity, the first tab, and every page sits in the middle of a wide window.
+    const start = await context.newPage();
+    watch(start);
+    await start.goto(base + '/');
+    await start.waitForSelector('#view-activity:not([hidden])');
+    assert.deepEqual(await start.$$eval('.tabs a', l => [l[0].id, l.find(a => a.getAttribute('aria-current'))?.id]), ['tab-activity', 'tab-activity']);
+    await start.close();
+    // A section folds away by its heading, keeps its count, and stays folded on this device.
+    const heading = page.locator('#g-attention button');
+    assert.ok((await heading.boundingBox()).height >= 44, 'a heading is easy to tap');
+    await heading.click();
+    const foldedAway = {'Needs attention': 0, Running: 3, Waiting: 3, Coding: 2, 'Finished today': 3};
+    assert.deepEqual(await groupsOf(page), foldedAway);
+    assert.match(await heading.innerText(), /Needs attention\s*6/, 'the count stays');
+    assert.match(await page.textContent('#b-work'), /^6/, 'and so does the badge');
+    await page.reload();
+    await page.waitForSelector('.j');
+    assert.deepEqual([await groupsOf(page), await heading.getAttribute('aria-expanded')], [foldedAway, 'false'], 'still folded after a reload');
+    await heading.focus();
+    await page.keyboard.press('Enter');
+    assert.deepEqual([(await groupsOf(page))['Needs attention'], await page.evaluate(() => document.activeElement.closest('h2')?.id)], [6, 'g-attention'], 'the keyboard opens it and stays on it');
     // What fails only because main fails is under main's row, behind a count.
     const fold = page.locator('.fold');
     assert.deepEqual([await fold.innerText(), await fold.getAttribute('aria-expanded'), await page.locator('.j:has-text("Dock list")').count()], ['2 pull requests fail with it', 'false', 0]);
@@ -879,7 +900,7 @@ async function checkAlertRows() {
     const desk = await browser.newContext({viewport: {width: 1400, height: 900}, serviceWorkers: 'block'});
     const win = await desk.newPage();
     watch(win);
-    await win.goto(base + '/');
+    await win.goto(base + '/#work');
     await win.waitForSelector('.job-side');
     assert.deepEqual(await win.evaluate(() => [document.querySelector('.j[aria-current] b').lastChild.data, document.getElementById('jobTitle').textContent, location.hash]), ['main is failing', 'main is failing', ''], 'the first row is open without a click');
     assert.equal(await win.isVisible('.back'), false);
@@ -1014,7 +1035,7 @@ async function checkAlertRows() {
         const eye = await browser.newContext({viewport, colorScheme: theme, serviceWorkers: 'block'});
         const look = await eye.newPage();
         watch(look);
-        await look.goto(base + '/');
+        await look.goto(base + '/#work');
         await look.waitForSelector('.j');
         await eachView(look, async v => {
           const found = await look.evaluate(audit.contrast);
@@ -1033,7 +1054,7 @@ async function checkAlertRows() {
       const narrow = await browser.newContext({viewport: {width, height: 800}, isMobile: width < 760, hasTouch: true, serviceWorkers: 'block'});
       const thin = await narrow.newPage();
       watch(thin);
-      await thin.goto(base + '/');
+      await thin.goto(base + '/#work');
       await thin.waitForSelector('.j');
       await thin.evaluate(s => { document.documentElement.style.fontSize = s; }, size);
       await eachView(thin, async v => assert.deepEqual(await thin.evaluate(audit.overflow), [], what + ', ' + v + ': nothing sticks out sideways'));
