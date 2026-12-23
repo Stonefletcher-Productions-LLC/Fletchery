@@ -85,6 +85,20 @@ def run_key(repo: str, run: dict) -> str:
     return f"{repo}@{run.get('id')}/{run.get('run_attempt') or 1}".lower()
 
 
+def hold_key(host: str, lease: dict) -> str:
+    """Names a job that holds a machine and is no GitHub run, for what is remembered about it."""
+    return f"{host}|{lease.get('since') or ''}".lower()
+
+
+def counted_now(work: dict, hold: bool) -> dict:
+    """The stage a machine says is counted now. For a job that is no GitHub run, its build log counts too, when that is newer."""
+    rows = work.get("stages") if isinstance(work.get("stages"), list) else []
+    stage = next((s for s in reversed(rows) if isinstance(s, dict) and s.get("state") == "running"), {})
+    log = work.get("log") if hold and isinstance(work.get("log"), dict) else {}
+    when = lambda d: ts(d["at"]) if isinstance(d.get("at"), str) else 0  # noqa: E731
+    return log if type(log.get("done")) is int and when(log) >= when(stage) else stage
+
+
 def local_key(j: dict, step: str = "") -> tuple:
     return f"local:{j['source']}/{j['project'] or ''}", j["kind"] or "", "", step, j["machine"] or j["lane"] or ""
 
@@ -164,7 +178,7 @@ class Builder:
             stats = d.get("stats") if isinstance(d.get("stats"), dict) else {}
             lease = d.get("lease") if isinstance(d.get("lease"), dict) and d["lease"].get("purpose") else None
             age = self.at - ts(rep.get("at"))
-            m = {"host": host, "name": self.w["display"](host), "age": age, "fresh": age <= devwatch.REPORT_STALE, "lease": lease, "stats": stats}
+            m = {"host": host, "name": self.w["display"](host), "age": age, "fresh": age <= devwatch.REPORT_STALE, "lease": lease, "stats": stats, "version": str(d.get("version") or "")}
             self.hosts[host.lower()] = m
             if lease:
                 hit = RUN_IN_TEXT.search(str(lease["purpose"]))
@@ -194,6 +208,16 @@ class Builder:
 
     def project_of(self, repo) -> str | None:
         return self.projects.get(str(repo or "").lower()) or (str(repo).split("/")[-1] if repo else None)
+
+    def named_project(self, given, title) -> str | None:
+        """The project of a job on a machine: what its reservation says, else the one known project its title names."""
+        given, words = clean(given, 60), {}
+        for repo, name in self.projects.items():
+            words.update({repo: name, repo.split("/")[-1]: name, str(name).lower(): name})
+        if given:
+            return words.get(given.lower(), given)
+        found = {name for word, name in words.items() if len(word) > 2 and re.search(rf"(?<![\w./\\-]){re.escape(word)}(?![\w/\\-])", str(title or ""), re.I)}
+        return found.pop() if len(found) == 1 else None
 
     def runners_for(self, repo: str) -> tuple[list, bool]:
         """(the runners this repository can use, whether that list is complete)."""
@@ -258,13 +282,56 @@ class Builder:
     def life(self, run: dict, job: dict) -> dict:
         """What the machine itself says about a run's job: signs of life, processor use, counts. Nothing without a fresh
         report that names this run."""
-        out: dict = {}
-        host = self.host_of(job.get("runner_name"))
-        if host and host["fresh"]:
-            out["machine_cpu"] = self.watch.used(("machine", host["host"].lower()))[0]
+        out = self.load(self.host_of(job.get("runner_name")))
         m = self.leases.get(run.get("id"))
+        return {**out, **self.holding(m, run.get("id"))} if m and m["fresh"] else out
+
+    def load(self, m) -> dict:
+        """How full a machine is."""
         if not m or not m["fresh"]:
-            return out
+            return {}
+        used, total = m["stats"].get("commit_used_gb"), m["stats"].get("commit_total_gb")
+        known = all(type(x) in (int, float) for x in (used, total)) and total > 0
+        return {"machine_cpu": self.watch.used(("machine", m["host"].lower()))[0], "machine_memory": 100 * used / total if known else None}
+
+    def held_by(self, m) -> tuple[dict, str | None]:
+        """(facts, the step now) of a job that holds a machine and is no GitHub run."""
+        work = m["lease"].get("work") if isinstance(m["lease"].get("work"), dict) else {}
+        out = {**self.load(m), **self.holding(m, hold_key(m["host"], m["lease"]), True)}
+        log = work.get("log") if isinstance(work.get("log"), dict) else {}
+        written = ts(log["at"]) if isinstance(log.get("at"), str) else 0
+        if 0 < written <= self.at + 60:
+            # A log that does not count may be another program's: shown, but no proof that this job is silent.
+            out["log_guess"] = "log_age" not in out and type(log.get("done")) is not int
+            out["log_age"] = min(out.get("log_age", self.at), max(0.0, self.at - written))
+        if not out.get("left"):
+            out["left"] = None
+        if not out["cpu_peak"]:      # exactly nothing: what another account's program looks like, so it proves nothing
+            out["cpu"] = out["cpu_peak"] = None
+        now = counted_now(work, True)
+        file = clean(log.get("file"), 80)
+        return out, clean(now.get("step") or now.get("name"), 100) or (f"Writing {file}" if file and out.get("log_age", stuck.QUIET) < stuck.QUIET else None)
+
+    def told(self, m, a: dict, facts: dict, since) -> str:
+        """What is known of a job on a machine that gives no count, in plain words."""
+        name, lease = clean(m["name"], 60), m["lease"] or {}
+        holds, length = bool(a.get("reservation_holder")), f" for {stuck.span(self.at - since)}" if since else ""
+        so_far = f"has {'held' if holds else 'run on'} {{}}{length}" if since else f"{'holds' if holds else 'runs on'} {{}}"
+        work = lease.get("work") if holds and isinstance(lease.get("work"), dict) else {}
+        cpu = facts.get("cpu") if facts.get("cpu") is not None else work.get("cpu_cores")
+        cpu = cpu if type(cpu) in (int, float) and cpu > 0 else None
+        age, log = facts.get("log_age"), work.get("log") if isinstance(work.get("log"), dict) else {}
+        file, line = clean(log.get("file"), 80), clean(log.get("line"), 200)
+        if cpu is None and age is None:
+            local = holds and lease.get("owner") == "local"
+            return "This job gives no details: it " + (f"was started on {name} itself, not by GitHub, and {so_far.format('it')}." if local else f"{so_far.format(name)}.")
+        return " ".join((f"It {so_far.format(name)}.", f"It uses {stuck.cores(cpu)}." if cpu is not None else "How much processor time it uses is not known.",
+                         "It has no log that can be read." if age is None else f"Its newest log, {file}, last changed {stuck.span(age)} ago." if file else
+                         f"Last log line {stuck.span(age)} ago.", f"Last line: {line}" if line and age is not None else "")).strip()
+
+    def holding(self, m: dict, who, hold: bool = False) -> dict:
+        """What a machine's report says about the job that holds it. `who` is what the job is remembered by."""
+        out: dict = {}
         lease, work = m["lease"], m["lease"].get("work")
         work = work if isinstance(work, dict) else {}
         pipe = lease.get("pipeline") if isinstance(lease.get("pipeline"), dict) else {}
@@ -274,14 +341,13 @@ class Builder:
         seen = [t for t in seen if 0 < t <= self.at + 60]
         if seen:
             out["log_age"] = max(0.0, self.at - max(seen))
-        gone = self.watch.holds(("gone", run.get("id")), lease.get("alive") is False)
+        gone = self.watch.holds(("gone", who), lease.get("alive") is False)
         out["alive"] = True if lease.get("alive") else False if gone is not None and gone >= 120 else None
-        out["cpu"], out["cpu_peak"] = self.watch.used(("run", run.get("id")))
+        out["cpu"], out["cpu_peak"] = self.watch.used(("run", who))
         out["busy"] = [{"name": clean(b.get("name"), 60), "cores": b["cores"]} for b in (work.get("busy_with") or [])[:3]
                        if isinstance(b, dict) and clean(b.get("name"), 60) and type(b.get("cores")) in (int, float)] \
             if isinstance(work.get("busy_with"), list) else []
-        stage = next((s for s in reversed(work.get("stages") or []) if isinstance(s, dict) and s.get("state") == "running"), {}) \
-            if isinstance(work.get("stages"), list) else {}
+        stage = counted_now(work, hold)
         # A log that just stops leaves its stage "running": once the check has written about a later step, it has ended.
         later = [ts(x) for x in [part(pipe, "active").get("at"), part(pipe, "specs").get("last_progress_at"),
                                  *(p.get("at") for p in (pipe.get("phases") if isinstance(pipe.get("phases"), list) else []) if isinstance(p, dict))]
@@ -292,8 +358,9 @@ class Builder:
             out["quiet_limit"] = stage["quiet_limit"]
         out["progress"] = n = self.counts(stage, pipe)
         begun = ts(stage.get("started")) if isinstance(stage.get("started"), str) else 0
-        pace = self.watch.pace(("count", m["host"].lower(), run.get("id")), (stage.get("name"), stage.get("started"))) if stage else None
-        if pace is None and n and n["done"] >= 5 and 0 < begun < self.at:      # too little seen yet: the average since it began
+        pace = self.watch.pace(("count", m["host"].lower(), who), (stage.get("name"), stage.get("started"))) if stage else None
+        # Too little seen yet: the average since it began. A build log says nothing of how long its preparation took.
+        if pace is None and n and n["done"] >= 5 and 0 < begun < self.at and stage is not work.get("log"):
             pace = (self.at - begun) / n["done"]
         if pace is not None and n and n["total"]:
             out["left"] = pace * (n["total"] - n["done"])
@@ -719,7 +786,7 @@ class Builder:
         facts.update(state="running", elapsed=self.at - since if since else None, usual=usual, samples=samples, quiet_limit=j["quiet_limit"], cpu=cpu, cpu_peak=peak,
                      log_age=max(0.0, self.at - life["log_at"]) if life.get("log_at") else None,
                      progress_age=max(0.0, self.at - life["progress_at"]) if life.get("progress_at") else None, progress=j["progress"],
-                     busy=life.get("busy") or [], machine_cpu=self.watch.used(("machine", host["host"].lower()))[0] if host and host["fresh"] else None)
+                     busy=life.get("busy") or [], **{"machine_cpu": None, **self.load(host)})
         v = stuck.judge(facts)
         if remote and limit < age <= silence:
             v = {"state": "running", "rule": "no-news", "head": f"No news for {stuck.span(age)}", "why": "It runs on another machine, which reports only when something changes.",
@@ -779,7 +846,7 @@ class Builder:
                 if c is not None and (a.get("run") or c.kind == "run") and any(t.get("job") for t in c.truths):
                     c.machine = c.machine or clean(m.get("name"), 60)
                     continue          # GitHub's own job says it already
-                fresh = bool(m.get("online"))
+                fresh, step, host = bool(m.get("online")), None, self.hosts.get(str(m.get("host") or "").lower())
                 if queued:
                     facts = {"state": "waiting", "waited": self.at - since if since else None, "holder": behind,
                              "holder_alive": (holder or {}).get("alive"), "waiting_for": f"its turn on {clean(m.get('name'), 60)}", "normal_wait": True}
@@ -787,17 +854,35 @@ class Builder:
                     gone = self.watch.holds(("gone", m.get("host"), title), a.get("alive") is False)
                     facts = {"state": "running", "elapsed": self.at - since if since else None,
                              "alive": True if a.get("alive") else False if gone is not None and gone >= 120 else None}
+                    lease = host["lease"] if host and host["fresh"] and a.get("reservation_holder") else None
+                    if lease:
+                        more, step = self.held_by(host)
+                        facts = {**more, **facts}
                 if not fresh:
                     facts.update(reporting=False, report_age=self.at - ts(m.get("last_report")) if m.get("last_report") else None)
                 if c is None:
                     c = self.card("machine", f"{m.get('host')}|{a.get('since') or ''}|{title}", title, machine=clean(m.get("name"), 60), url=web(a.get("url")))
                     c.act = a
+                    work = host["lease"].get("work") if host and host["lease"] and a.get("reservation_holder") else None
+                    repo = work.get("repo") if isinstance(work, dict) and localjobs.REPO.match(str(work.get("repo") or "")) else None
+                    c.project = clean(self.project_of(repo), 60) if repo and not a.get("project") else self.named_project(a.get("project"), title)
+                    c.words += [x for x in (repo, clean(a.get("project"), 60)) if x]
+                    if a.get("reservation_holder") and a.get("alive") and host and host["version"].isdigit() and int(host["version"]) < 11:
+                        c.partial.append(f"{clean(m.get('name'), 60)} runs an older reporter (version {int(host['version'])}), which cannot send this job's steps"
+                                         + (" or log" if int(host["version"]) == 10 else ", log or processor use"))
                     self.acts[key], self.held[-1] = (c, why), (*self.held[-1][:2], c)
                 c.machine = c.machine or clean(m.get("name"), 60)
                 c.seen = max(c.seen or 0, ts(m.get("last_report"))) or None
-                v = stuck.judge(facts)
-                c.truth(v["state"] if v["state"] in ("stuck", "offline") else "waiting" if queued else "running", clean(a.get("detail"), 120) if c.act is a and not queued and not a.get("reservation_holder") else None,
-                        since, v, turn=a.get("position"), facts=facts)
+                guess = facts.pop("log_guess", False)
+                v = stuck.judge({**facts, "log_age": None} if guess else facts)
+                if guess:
+                    v["unknown"] = [x for x in v["unknown"] if x != "age of the last log line"]
+                if c.act is a and not queued and not a.get("reservation_holder"):
+                    step = clean(a.get("detail"), 120)
+                if host and v["rule"] == "normal" and not facts.get("progress") and (a.get("reservation_holder") or not step):
+                    v["why"] = self.told(host, a, facts, since)
+                c.truth(v["state"] if v["state"] in ("stuck", "offline") else "waiting" if queued else "running", step, since, v,
+                        turn=a.get("position"), facts=facts)
         for m in self.snap.get("machines") or []:
             if m.get("online") or not m.get("last_report"):
                 continue
@@ -1164,12 +1249,17 @@ class Work:
         lease = d.get("lease") if isinstance(d.get("lease"), dict) else {}
         hit = RUN_IN_TEXT.search(str(lease.get("purpose") or ""))
         found = by_run.get(int(hit.group(1))) if hit else None
-        if not found or not lease.get("alive"):
+        if not lease.get("alive"):
             return
-        key, work = run_key(*found), lease.get("work") if isinstance(lease.get("work"), dict) else {}
+        work = lease.get("work") if isinstance(lease.get("work"), dict) else {}
+        if not found:
+            who, now = hold_key(host, lease), counted_now(work, True)
+            self.watch.use(("run", who), work.get("cpu_cores"))
+            return self.watch.count(("count", host, who), (now.get("name"), now.get("started")), now.get("done"))
+        key = run_key(*found)
         self.watch.use(("run", found[1]["id"]), work.get("cpu_cores"))
         if isinstance(work.get("stages"), list):
-            now = next((s for s in reversed(work["stages"]) if isinstance(s, dict) and s.get("state") == "running"), {})
+            now = counted_now(work, False)
             self.watch.count(("count", host, found[1]["id"]), (now.get("name"), now.get("started")), now.get("done"))
             self.stages.see(key, "work", [{**s, "name": clean(s.get("name"), 100) or "", "started": ts(s.get("started")) or None, "ended": ts(s.get("ended")) or None}
                                           for s in work["stages"][:workhist.MAX_STAGES] if isinstance(s, dict)])

@@ -159,7 +159,9 @@ class Holding(QueueCase):
 
     def test_a_waiting_run_hears_its_place_and_a_dead_one_loses_it(self):
         self.put()
-        gone, ahead = mq.new_ticket(self.paths, "map bake"), mq.new_ticket(self.paths, "nightly build")
+        gone = mq.new_ticket(self.paths, "map bake")
+        time.sleep(0.05)            # two tickets of one clock tick have no order
+        ahead = mq.new_ticket(self.paths, "nightly build")
         heard = []
 
         def waiting(who, line):
