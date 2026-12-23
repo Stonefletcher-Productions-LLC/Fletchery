@@ -9,6 +9,8 @@ someone opens a job whose steps, failures or log are not known yet, a few times 
   the PR's row. A branch or agent without a PR has a row of its own until the PR exists; its old id still finds it.
 - A failing branch, an issue that needs someone, a repository where nothing merges and every other alert is on the row of the
   work it is about, or has a row of its own.
+- Work that never started is "not run", not a failure, and what stopped several at one moment is one row.
+- Someone may mark a row as handled. Only the failures it stands for leave "attention": the next one shows again.
 - Every id is a short hash looked up among the rows made last. It is never part of a path, a command or a request.
 - `Work` keeps the memory between looks (workhist.py) and answers portal.py.
 
@@ -37,10 +39,11 @@ MAX_ROWS = 600
 FAILED_DAYS = 7              # a failed run nobody repeated is listed this long
 FEED_LATE = 180
 DETAIL_PER_MINUTE = 20
+TOGETHER = 300               # jobs that never started, ended this close together and for the same reason, are one row
 GROUPS = ("attention", "running", "waiting", "coding", "done")
 REMOTE_SILENCE = 12 * 3600      # a job on another machine: how long without news before it counts as not reporting
-SEVERITY = {"stuck": 0, "failed": 1, "offline": 2, "running": 3, "needs": 3, "cancelled": 4}     # inside "attention"
-STATE_GROUP = {"stuck": "attention", "failed": "attention", "offline": "attention", "needs": "attention", "running": "running", "waiting": "waiting",
+SEVERITY = {"stuck": 0, "failed": 1, "offline": 2, "running": 3, "needs": 3, "cancelled": 4, "notrun": 5}     # inside "attention"
+STATE_GROUP = {"stuck": "attention", "failed": "attention", "offline": "attention", "needs": "attention", "notrun": "attention", "running": "running", "waiting": "waiting",
                "coding": "coding", "done": "done", "cancelled": "done"}
 HOSTED = re.compile(r"^(?:ubuntu|windows|macos)-[\w.-]+$", re.I)
 RUN_IN_TEXT = re.compile(r"\bGitHub run (\d{1,18})\b", re.I)
@@ -52,10 +55,10 @@ ACTIVE, FAILED = devwatch.ACTIVE, devwatch.FAILED
 RESULT = {"success": "done", "neutral": "done", "skipped": "skipped", "cancelled": "skipped"}
 ts = devwatch._ts
 # Alerts (devwatch.py, app.py, unjam.py) by the first word of their key.
-RUN_ALERTS = ("queued", "step", "long", "closed", "jobless")
+RUN_ALERTS = ("queued", "step", "long", "closed")
 HOLD_ALERTS = ("specstall", "deadhold", "longhold", "idlehold", "queue")
 MACHINE_ALERTS = ("machine", "worker", "disk", "disklow", "diskfull", "diskfc", "commit", "restart", "jam", *HOLD_ALERTS)
-STUCK_ALERTS = ("queued", "jobless", "jam", "deadhold", "queue")
+STUCK_ALERTS = ("queued", "jam", "deadhold", "queue")
 JOB_NUMBER = re.compile(r"\(job #(\d{1,18})\)")
 
 
@@ -65,6 +68,17 @@ def iso(t) -> str | None:
 
 def work_id(kind: str, key: str) -> str:
     return f"{kind}-{hashlib.sha256(key.lower().encode('utf-8', 'replace')).hexdigest()[:16]}"
+
+
+def digest(marks) -> str:
+    """Names the failures a row stands for. The page sends it back with "Mark as handled", so one it has not shown yet is
+    never marked with the rest."""
+    return hashlib.sha256("\n".join(sorted(marks)).encode()).hexdigest()[:16]
+
+
+def never_started(j: dict) -> bool:
+    """A local job that failed while it was still in line. One whose file names no time in line may have started."""
+    return j["state"] == "failed" and bool(j["queued"]) and not j["started"] and not any(s["started"] or s["state"] in ("running", "done", "failed") for s in j["steps"])
 
 
 def runner_kind(labels) -> str:
@@ -129,12 +143,13 @@ def collect(live, status: dict | None = None, snapshot: dict | None = None, loca
 class Card:
     """One piece of work while its row is being made."""
     __slots__ = ("kind", "key", "title", "repo", "pr", "branch", "base", "url", "project", "runs", "agents", "truths", "locals", "build",
-                 "job", "act", "pull", "failed", "last", "machine", "aliases", "partial", "seen", "id", "row", "hidden", "alerts", "words", "health")
+                 "job", "act", "pull", "failed", "last", "machine", "aliases", "partial", "seen", "id", "row", "hidden", "alerts", "words", "health",
+                 "short", "marks", "handled", "why")
 
     def __init__(self, kind, key, title=None, repo=None, **over):
         for name in self.__slots__:
             setattr(self, name, None)
-        for name in ("runs", "agents", "truths", "locals", "failed", "aliases", "partial", "alerts", "words"):
+        for name in ("runs", "agents", "truths", "locals", "failed", "aliases", "partial", "alerts", "words", "marks"):
             setattr(self, name, [])
         self.kind, self.key, self.title, self.repo = kind, key, title, repo
         self.id = work_id(kind, key)
@@ -147,8 +162,9 @@ class Card:
 
 
 class Builder:
-    def __init__(self, world: dict, stats=None, watch=None, privacy=None):
+    def __init__(self, world: dict, stats=None, watch=None, privacy=None, handled=None):
         self.w, self.at = world, world["at"]
+        self.handled = handled or {}      # mark -> (when someone said it is handled, why)
         self.stats = stats or workhist.Stats()
         self.watch = watch or workhist.Watch(lambda: self.at)
         self.privacy = privacy or Privacy()
@@ -525,6 +541,7 @@ class Builder:
         return None
 
     def runs(self) -> None:
+        idle: dict = {}
         bases = {(c.repo.lower(), c.base) for c in self.cards.values() if c.kind == "pr" and c.base}
         for repo, runs in self.w["runs"].items():
             newest: dict = {}
@@ -535,6 +552,9 @@ class Builder:
                 branch, event = str(r.get("head_branch") or ""), str(r.get("event") or "")
                 active = r.get("status") in ACTIVE
                 n = ((r.get("pull_requests") or [{}])[0] or {}).get("number")
+                if devwatch.empty_run(r, self.w["jobs"].get(r["id"]), (r["id"], r.get("run_attempt") or 1) in (self.w["partial_jobs"].get(repo) or ()), self.at):
+                    idle.setdefault(repo, []).append(r)
+                    continue
                 c = self.cards.get(f"pr:{repo}#{n}".lower()) if n and event.startswith("pull_request") else None
                 fork = str((r.get("head_repository") or {}).get("full_name") or repo).lower() != repo.lower()
                 if c is None and branch and not fork and (event.startswith("pull_request") or (repo.lower(), branch) not in bases):
@@ -580,6 +600,20 @@ class Builder:
                     c.failed.append({"name": name, "run": r, "check": None})
                 else:
                     c.truth("cancelled" if result == "cancelled" else "done", None, ended or None, run=r)
+        # Runs GitHub keeps in line without a job in them: nothing runs, no machine can take them, and GitHub may refuse to
+        # cancel them. They are said once for each repository, and are nobody's alert.
+        for repo, runs in idle.items():
+            one = len(runs) == 1
+            c = self.card("run", f"{repo}|empty", "A run without jobs" if one else f"{len(runs)} runs without jobs", repo, runs=runs,
+                          url=web(runs[0].get("html_url")) if one else web(f"https://github.com/{repo}/actions"))
+            c.words += [x for r in runs for x in (clean(r.get("name"), 120), clean(r.get("head_branch"), 120), clean(r.get("display_title"), 200)) if x]
+            for r in runs:
+                self.by_run[r["id"]] = c
+            c.truth("waiting", None, min((ts(r.get("updated_at")) for r in runs if r.get("updated_at")), default=None) or None,
+                    {"state": "waiting", "rule": "no-jobs", "head": "Nothing runs for " + ("it" if one else "them"), "evidence": {}, "unknown": [],
+                     "why": f"GitHub keeps {'this run' if one else 'these runs'} in line, but lists no jobs, so there is nothing to start. No machine is held up. "
+                            f"GitHub may refuse to cancel {'it' if one else 'them'}."},
+                    turn=10 ** 6, waiting="nothing: GitHub lists no jobs")
 
     @staticmethod
     def failed_step(jobs) -> tuple[str | None, dict | None]:
@@ -625,7 +659,8 @@ class Builder:
             # The failures stay in the job view, but nobody has to act on them now.
             draft = bool(p.get("draft"))
             if failed and not draft:
-                c.truth("failed", clean(failed[0].get("name"), 120), min((ts(x.get("completed_at")) for x in failed if x.get("completed_at")), default=None))
+                c.truth("failed", clean(failed[0].get("name"), 120), min((ts(x.get("completed_at")) for x in failed if x.get("completed_at")), default=None),
+                        marks=self.check_marks(c, failed))
             live = [t for t in c.truths if t["state"] != "done"]
             if going and not live:          # another service's check: GitHub knows no more than this
                 x = next((x for x in going if x.get("status") == "in_progress"), going[0])
@@ -633,7 +668,7 @@ class Builder:
                 facts = {"state": "running" if on else "waiting", ("elapsed" if on else "waited"): self.at - since if since else None}
                 c.truth("running" if on else "waiting", clean(x.get("name"), 120), since, stuck.judge(facts), facts=facts)
             elif again and not live and not failed and not draft:
-                c.truth("cancelled", clean(again[0].get("name"), 120), ts(again[0].get("completed_at")) or None, group="attention", again=True,
+                c.truth("cancelled", clean(again[0].get("name"), 120), ts(again[0].get("completed_at")) or None, group="attention", again=True, marks=self.check_marks(c, again),
                         verdict={"state": "cancelled", "rule": "no-result", "head": "Needs to be run again",
                                  "why": f"{clean(again[0].get('name'), 80) or 'A check'} was cancelled or gave no result.", "evidence": {}, "unknown": []})
                 for x in again:
@@ -646,6 +681,11 @@ class Builder:
                                    ("Merge", "someone to merge it", "Every check passed. It waits for someone to merge it."))
                 since = max((ts(x.get("completed_at")) for x in checks), default=0) or ts(p.get("updated_at")) or None
                 c.truth("waiting", step, since, {"state": "waiting", "rule": "pr", "head": "Waiting", "why": why, "evidence": {}, "unknown": []}, waiting=what)
+
+    @staticmethod
+    def check_marks(c: Card, checks: list) -> list:
+        """One for each failed result: a new result of the same check has another id, and a new commit has other checks."""
+        return [f"check:{c.repo}:{((c.pull or {}).get('head') or {}).get('sha')}:{x.get('id')}:{x.get('name')}" for x in checks]
 
     def no_result(self, check: dict) -> bool:
         return bool((self.w.get("no_result") or {}).get(check.get("id")))
@@ -744,16 +784,51 @@ class Builder:
             same = (j["source"], j["project"], j["kind"], j["title"])
             replaced = same in newest or any(o["state"] in ("running", "waiting") for o in jobs if (o["source"], o["project"], o["kind"], o["title"]) == same) \
                 if j["state"] == "failed" else False
+            if never_started(j) and not replaced:      # put in line again later: what became of that says it, also when it was withdrawn
+                replaced = any(o is not j and (o["source"], o["project"], o["kind"], o["title"]) == same and (o["queued"] or 0) >= (j["ended"] or j["updated"]) for o in jobs)
             if j["state"] in ("done", "failed"):
                 newest.setdefault(same, j)
             self.local_truth(c, j, names, replaced)
+        self.not_run()
+
+    def not_run(self) -> None:
+        """Jobs that never started, stopped by one cause at one moment, are one row. What really ran and failed never is,
+        and neither is what someone handled already with what came after it."""
+        alike: dict = {}
+        for c in self.cards.values():
+            if c.kind == "local" and len(c.locals) == 1 and [(t["state"], t["group"]) for t in c.truths] == [("notrun", "attention")]:
+                j = c.locals[0]
+                hidden = self.privacy.of(j["project"], j["title"], j["branch"], j["source"], j["verdict"]) if self.privacy else None
+                alike.setdefault((j["source"], j["project"], j["verdict"], j["exit_code"], hidden, all(m in self.handled for m in self.marks(c, c.truths[0]))), []).append(c)
+        for (_, _, verdict, _, _, _), cards in alike.items():
+            cards.sort(key=lambda c: c.truths[0]["since"])
+            sets: list = []
+            for c in cards:
+                if sets and c.truths[0]["since"] - sets[-1][-1].truths[0]["since"] <= TOGETHER:
+                    sets[-1].append(c)
+                else:
+                    sets.append([c])
+            for group in (g for g in sets if len(g) > 1):
+                first, short = group[0], f"{len(group)} jobs did not start"
+                for c in group:
+                    del self.cards[f"{c.kind}:{c.key}".lower()]
+                hosts = {c.machine for c in group}
+                c = self.card("local", f"not-run|{first.key}", clean(f"{short}: {verdict}" if verdict else short, 200), first.repo, project=first.project, short=short,
+                              machine=first.machine if len(hosts) == 1 else None)
+                for x in group:
+                    c.locals += x.locals
+                    c.truths += x.truths
+                    c.aliases.append(x.id)
+                    c.words += [*x.words, x.title, x.branch]
+                    c.seen = max(c.seen or 0, x.seen or 0)
 
     def local_truth(self, c: Card, j: dict, names: dict, replaced: bool) -> None:
         end = j["ended"] or j["updated"]
         step = next((s for s in reversed(j["steps"]) if s["state"] in (("failed",) if j["state"] == "failed" else ("running", "waiting"))), None)
         label = step["name"] if step else None
         if j["state"] == "failed":
-            return c.truth("failed", label, end, group="done" if replaced else None, says=j["verdict"], local=j)
+            return c.truth("notrun" if never_started(j) else "failed", label, end, group="done" if replaced else None, says=j["verdict"], local=j,
+                           marks=[f"local:{j['source']}/{j['id']}@{end}"])
         if j["state"] in ("done", "cancelled"):
             if end >= self.w["day"]:
                 c.truth(j["state"], None, end, says=j["verdict"], local=j)
@@ -937,7 +1012,8 @@ class Builder:
             c = self.card("base", f"{repo}@{branch}", f"{branch} is failing", repo, branch=branch, url=url, health=h)
             c.words += failing
             c.truth("failed", failing[0] if failing else None, ts(h.get("since")) or None,
-                    {"state": "failed", "rule": "branch", "head": f"{branch} is failing", "why": why, "evidence": {}, "unknown": []})
+                    {"state": "failed", "rule": "branch", "head": f"{branch} is failing", "why": why, "evidence": {}, "unknown": []},
+                    marks=[f"base:{repo}@{branch}:{h.get('since')}:{f.get('name')}:{test}" for f in h.get("failing") or [] if isinstance(f, dict) for test in f.get("tests") or [""]] or None)
             for x in runs:
                 r = x.runs[0]
                 names = {clean(j.get("name"), 120) for j in self.w["jobs"].get(r["id"]) or [] if j.get("conclusion") in FAILED}
@@ -999,7 +1075,8 @@ class Builder:
             row = "alert", key
         c = self.card(*row, title, repo, **over)
         c.words += [x for x in (title, why) if x]
-        c.truth(state, None, ts(a["since"]) or None, {"state": state, "rule": "alert", "head": title, "why": why, "evidence": {}, "unknown": []}, title=title)
+        c.truth(state, None, ts(a["since"]) or None, {"state": state, "rule": "alert", "head": title, "why": why, "evidence": {}, "unknown": []}, title=title,
+                marks=[f"alert:{key}@{a.get('first') or a['since']}"])
         return c
 
     # ---- rows ----
@@ -1012,7 +1089,7 @@ class Builder:
             if not key or key in seen:
                 continue
             seen.add(key)
-            a = {**{k: a.get(k) for k in ("kind", "key", "title", "detail", "url", "since", "repo")}, "on": key in told, "snoozed_until": (told.get(key) or {}).get("snoozed_until")}
+            a = {**{k: a.get(k) for k in ("kind", "key", "title", "detail", "url", "since", "repo")}, "on": key in told, "first": (told.get(key) or {}).get("first"), "snoozed_until": (told.get(key) or {}).get("snoozed_until")}
             found = self.about(key)
             # A machine's alerts share one row, which shows the worst of them.
             if not found or found[0].id in made and found[0].kind == "machine":
@@ -1036,9 +1113,30 @@ class Builder:
             return max(0.0, self.at - known) if known else None
         return max(0.0, self.feed_age) if self.feed_age is not None else None
 
+    @staticmethod
+    def marks(c: Card, t: dict) -> list:
+        """What names this one failure: another attempt, another reason or another time is another mark."""
+        what = t.get("marks")
+        if not what:
+            run, job = t.get("run") or {}, t.get("job") or {}
+            what = [f"{c.kind}:{c.key}:{run.get('id')}/{run.get('run_attempt') or 1}/{job.get('id')}:{t['state']}:{(t['verdict'] or {}).get('rule')}:{t['since']}"]
+        return [hashlib.sha256(x.lower().encode("utf-8", "replace")).hexdigest()[:24] for x in what]
+
+    def settle(self, c: Card) -> None:
+        """Take a row out of "attention" when everything that put it there is marked as handled."""
+        bad = [t for t in c.truths if t["group"] == "attention"]
+        c.marks = sorted({m for t in bad for m in self.marks(c, t)})
+        if not c.marks or not all(m in self.handled for m in c.marks):
+            return
+        c.handled, c.why = max((self.handled[m] for m in c.marks), key=lambda x: x[0])
+        for t in bad:      # work that still goes on goes back to where it is
+            now = (t.get("facts") or {}).get("state") or t["state"]
+            t["group"] = now if now in ("running", "waiting") else "waiting" if c.kind == "pr" else "done"
+
     def finish(self, c: Card) -> dict | None:
         if not c.truths:
             return None
+        self.settle(c)
         t = min(c.truths, key=lambda t: (GROUPS.index(t["group"]), SEVERITY.get(t["state"], 9) if t["group"] == "attention" else 0,
                                          t["turn"] or 10 ** 7, t["since"] or self.at))
         v, facts = t["verdict"] or {}, t.get("facts") or {}
@@ -1056,6 +1154,7 @@ class Builder:
             "health": v.get("state"), "note": v.get("head") if t["group"] == "attention" and v.get("head") != c.title else None,
             "progress": facts.get("progress") if t["state"] in ("running", "waiting", "stuck") else None,
             "workKind": next((j["kind"] for j in c.locals if j["kind"]), None), "version": next((j["version"] for j in c.locals if j["version"]), None),
+            "marks": digest(c.marks) if c.marks else None, "handled": iso(c.handled), "handledWhy": c.why if c.handled else None,
             "stale": None if (s := self.stale(c)) is None else round(s)}
         c.hidden = self.privacy.of(c.project, c.repo, c.title, c.branch, c.machine, *c.words, *(x for a in c.agents for x in (a["name"], a["note"])),
                                    t["step"], c.row["waitingFor"], c.row["version"], c.row["workKind"]) if self.privacy else None
@@ -1106,15 +1205,15 @@ def summary_row(c: Card) -> dict:
     # thread is somebody's text, so those only say what they are.
     title = {"agent": f"{c.hidden}: agent at work", "machine": f"{c.hidden}: work on a machine", "run": f"{c.hidden}: GitHub run",
              "base": f"{c.hidden}: a branch", "issue": f"{c.hidden}: an issue", "flow": f"{c.hidden}: merging", "runner": f"{c.hidden}: a runner", "feed": "GitHub",
-             "alert": f"{c.hidden}: an alert"}.get(c.kind) or clean(c.title, 80)
+             "alert": f"{c.hidden}: an alert"}.get(c.kind) or clean(c.short or c.title, 80)
     return {**dict.fromkeys(full), "id": c.id, "group": full["group"], "state": full["state"], "title": title, "project": c.hidden, "agents": [],
             "kind": c.kind, "machine": full["machine"], "since": full["since"], "last": full["last"], "workKind": full["workKind"],
             "version": full["version"], "detail": "summary"}
 
 
-def build(world: dict, stats=None, watch=None, privacy=None) -> tuple[list, list[Card], list]:
+def build(world: dict, stats=None, watch=None, privacy=None, handled=None) -> tuple[list, list[Card], list]:
     """(rows, their cards, what could not be read)."""
-    b = Builder(world, stats, watch, privacy)
+    b = Builder(world, stats, watch, privacy, handled)
     cards = b.build()
     return [c.row for c in cards], cards, b.partial
 
@@ -1172,6 +1271,7 @@ class Work:
         self.stats = workhist.Stats(folder / "step-stats.json" if folder else None, self.log)
         self.stages = workhist.Stages(folder / "job-stages.json" if folder else None, self.log, clock)
         self.watch = workhist.Watch(clock)
+        self.handled = workhist.Handled(folder / "handled.json" if folder else None, self.log, clock)
         self.privacy = Privacy(conf.get("detail"), conf.get("projects"), self.log)
         self.local = local or localjobs.LocalJobs(conf.get("localJobs"), self.log, clock, display=live.display if live else None)
         self.logs = runlog.RunLogs(live.gh, clock) if live else None
@@ -1349,7 +1449,7 @@ class Work:
         status = self.status_fn() or {}
         world = collect(self.live, status, snapshot or {}, self.local.read(), self.lives(), self.clock())
         world["stages"] = {k: self.stages.of(k) for k in list(self.stages.jobs)}
-        b = Builder(world, self.stats, self.watch, self.privacy)
+        b = Builder(world, self.stats, self.watch, self.privacy, self.handled.marks)
         cards = b.build()
         found = {c.id: c for c in cards}
         for c in cards:      # a branch's or a run's old id still finds the PR it became
@@ -1401,6 +1501,21 @@ class Work:
             if c is None:
                 raise Unknown("No such job. It may have finished before today.")
             return c, self._builder
+
+    def handle(self, wid: str, marks: str, undo: bool = False, why=None) -> dict:
+        """Mark what a row stands for as handled, or take that back. Only this list changes: nothing is deleted, no alert is
+        snoozed and GitHub is not told. `marks` is what the page showed: when more failed since, it is refused.
+        `why` is a word or two for the reader, such as "replaced". The state stays what it was: a failure never becomes a success."""
+        try:
+            c, _ = self._find(wid)
+        except Unknown as e:
+            raise ValueError(str(e.args[0])) from None
+        if c.hidden:
+            raise ValueError("This project shows only a summary here, so it has no controls.")
+        if not c.marks or marks != digest(c.marks):
+            raise ValueError("This has changed since the page showed it. Look at it again first.")
+        self.handled.set(c.marks, not undo, clean(why, 60) if isinstance(why, str) else None)
+        return {"ok": True, "count": len(c.marks), "title": c.title}
 
     # ---- asking GitHub, only for an open job ----
     def _ask(self, path: str, keep: float = 600):
@@ -1497,7 +1612,7 @@ class Work:
             head = None
             if jobs or len(c.locals) > 1:
                 head = f"l{hashlib.sha256((j['source'] + '/' + j['id']).encode()).hexdigest()[:8]}"
-                rows.append(self._step(head, j["title"], t["state"] if t and t["state"] in ("stuck", "waiting", "running", "failed", "done") else "skipped" if j["state"] == "cancelled" else "running",
+                rows.append(self._step(head, j["title"], t["state"] if t and t["state"] in ("stuck", "waiting", "running", "failed", "done", "notrun") else "skipped" if j["state"] == "cancelled" else "running",
                                        None, j["started"], j["ended"], self.stats.usual(local_key(j))[0], self.stats.usual(local_key(j))[1], self.local.readable(j["log"]), b.at))
                 logs[head] = ("local", j, None)
             for s in j["steps"]:
@@ -1510,7 +1625,7 @@ class Work:
                 rows.append(self._step(sid, s["name"], state, head, s["started"], s["ended"], usual, n, self.local.readable(path), b.at))
                 logs[sid] = ("local", j, s)
             if not j["steps"] and not head and self.local.readable(j["log"]):
-                rows.append(self._step("log", j["title"], t["state"] if t and t["state"] in ("stuck", "waiting", "failed", "done") else "running", None, j["started"], j["ended"], None, 0, True, b.at))
+                rows.append(self._step("log", j["title"], t["state"] if t and t["state"] in ("stuck", "waiting", "failed", "done", "notrun") else "running", None, j["started"], j["ended"], None, 0, True, b.at))
                 logs["log"] = ("local", j, None)
         if c.job:
             names = {"passed": "done", "failed": "failed", "running": "running"}
@@ -1524,7 +1639,7 @@ class Work:
 
     @staticmethod
     def _step(sid, name, state, parent, started, ended, usual, samples, has_log, at) -> dict:
-        over = state in ("skipped", "todo")
+        over = state in ("skipped", "todo", "notrun")
         end = ended or (at if state in ("running", "stuck", "waiting") else None)
         return {"id": sid, "name": clean(name, 120), "state": state, "parent": parent, "started": iso(started) if not over else None,
                 "seconds": round(max(0.0, end - started)) if started and end and not over else None,
@@ -1573,6 +1688,9 @@ class Work:
             names = [f["name"] for f in c.failed if f["name"]]
             return {"state": s, "head": f"Failed in {t['step']}" if t["step"] else "Failed", "rule": "result",
                     "why": t.get("says") or (f"Failed: {', '.join(names[:4])}." if names else None)}
+        if s == "notrun":
+            n = len(c.locals) if c.short else 1
+            return {"state": s, "head": "Not run", "rule": "not-run", "why": ("It never started" if n == 1 else f"These {n} jobs never started") + (f": {t['says']}" if t.get("says") else ".")}
         if s == "done":
             return {"state": s, "head": "Merged" if c.kind == "pr" else "Finished", "why": t.get("says"), "rule": "result"}
         if s == "coding":
@@ -1689,7 +1807,7 @@ class Work:
                 found = [{"name": clean(n, 160), "message": None} for n in names] or [{"name": f["name"], "message": clean(text, 600)}]
             out += found
         for j in c.locals:
-            if j["state"] == "failed":
+            if j["state"] == "failed" and not never_started(j):
                 out.append({"name": next((s["name"] for s in j["steps"] if s["state"] == "failed"), j["title"]), "message": j["verdict"]})
         return out[:30]
 
@@ -1728,6 +1846,13 @@ class Work:
         for a in [a for a in c.alerts if a["on"]][:1]:
             on = bool(a.get("snoozed_until"))
             add("snooze", "Show alerts again" if on else "Snooze for an hour", {"path": "/api/alerts/snooze", "data": {"key": a["key"], "hours": 0 if on else 1}})
+        if c.marks:
+            n = len(c.locals) if c.short else 1
+            data = {"id": c.id, "marks": digest(c.marks)}
+            add("handled", "Show it under Needs attention again" if c.handled else f"Mark all {n} as handled" if n > 1 else "Mark as handled",
+                {"path": "/api/alerts/handled", "data": {**data, "undo": True} if c.handled else data})
+            for why in ("replaced", "withdrawn") if c.kind == "local" and not c.handled else ():      # nobody can work these out from names alone
+                add(f"handled-{why}", f"Handled: {why}", {"path": "/api/alerts/handled", "data": {**data, "why": why}})
         return out
 
     # ---- a step's log ----

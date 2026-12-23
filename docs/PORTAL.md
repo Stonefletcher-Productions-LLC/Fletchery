@@ -121,11 +121,11 @@ runs and the agent working on it are one row. An alert is on the row of the work
 
 | Group | What is in it |
 |---|---|
-| **Needs attention** | Failed, stuck, not reporting, almost no processor time, blocked. A failing branch is a row here too |
+| **Needs attention** | Failed, stuck, not reporting, almost no processor time, blocked, or never started (**Not run**). A failing branch is a row here too |
 | **Running** | With the current step, how far it is when the job reports that ("36 of 96 pictures"), and the time so far |
 | **Waiting** | What each one waits for. Waiting for a game to close or behind another job is normal, however long |
 | **Coding** | Agents working on something that has no pull request yet |
-| **Finished today** | Merged, done or cancelled |
+| **Finished today** | Merged, done, cancelled or marked as handled |
 
 Click a section's heading to fold it away, and again to open it. Its count stays, and this device remembers the choice.
 Folding changes only this list: the badge and notifications still count everything.
@@ -133,6 +133,11 @@ Folding changes only this list: the badge and notifications still count everythi
 When two or more pull requests fail only because the branch they merge into fails, they are under that branch's row:
 **2 pull requests fail with it** opens them. They count as one in the heading and on the tab. A pull request that also
 fails for another reason, or has another alert, keeps its own row.
+
+The tick beside a row that needs attention is **Mark as handled**. It takes the row out of **Needs attention** and says so on
+it; the job view has the same button, can say that the work was replaced or withdrawn, and can take it back. It stands for
+exactly the failure you saw: a new failure of the same job shows again. A failure never turns into a success, and nothing
+is deleted or changed at GitHub. Jobs that did not start for one reason at one moment are one row, so one tick handles all.
 
 The list can be narrowed to one project (remembered on this device) and to one kind of work.
 
@@ -160,7 +165,7 @@ Usual times come from the last 20 successful runs of each step, per repository, 
 `<state dir>/step-times.json`. Until a step has run a few times its usual time is unknown rather than guessed.
 
 When GitHub confirms a workflow has no jobs, it stays in the list without counting as waiting for a machine. After a day
-without updates it moves to **Needs attention**. An incomplete or failed lookup alone never removes a run. A check name
+without updates the runs like it are one row under **Waiting** for each repository, because nobody can act on them. An incomplete or failed lookup alone never removes a run. A check name
 shared by a pull request and its base is an unconfirmed match until failure details are available on both. An active
 alert means the rule fired; it does not confirm that a phone received a notification.
 
