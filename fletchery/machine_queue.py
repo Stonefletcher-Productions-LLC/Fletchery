@@ -48,6 +48,55 @@ class Paths:
         return self.lease.parent
 
 
+def fast_cores(layout, count: int) -> int:
+    """The mask of the fastest cores, or 0 when all are alike or unknown. `layout`: (class, mask) of each core."""
+    best = max((c for c, _ in layout), default=0)
+    if count > 63 or not any(c < best for c, _ in layout):
+        return 0
+    mask = 0
+    for c, m in layout:
+        mask |= m if c == best else 0
+    return mask
+
+
+def core_layout() -> list:
+    """(class, mask) of each core as Windows describes them; [] elsewhere, or with more than one processor group."""
+    if not WINDOWS:
+        return []
+    import ctypes
+    try:
+        k, size = ctypes.WinDLL("kernel32"), ctypes.c_ulong(0)
+        k.GetLogicalProcessorInformationEx(0, None, ctypes.byref(size))
+        raw = ctypes.create_string_buffer(size.value)
+        if not size.value or not k.GetLogicalProcessorInformationEx(0, raw, ctypes.byref(size)):
+            return []
+        data, at, out = raw.raw[:size.value], 0, []
+        while at + 48 <= len(data):
+            if int.from_bytes(data[at + 40:at + 42], "little"):
+                return []
+            out.append((data[at + 9], int.from_bytes(data[at + 32:at + 40], "little")))
+            at += int.from_bytes(data[at + 4:at + 8], "little") or len(data)
+        return out
+    except (OSError, AttributeError, ValueError):
+        return []
+
+
+def use_fast_cores() -> int:
+    """Keep this process, and what it starts, on the fast cores of a CPU that has two kinds. Windows otherwise runs hidden
+    work on the slow ones alone, even when they are full and the fast ones idle: 8 threads got 0.0 cores that way and 7.9
+    this way. A process already held to fewer cores stays there. Returns the mask, 0 when nothing changed."""
+    mask = fast_cores(core_layout(), os.cpu_count() or 0)
+    if not mask:
+        return 0
+    import ctypes
+    k = ctypes.WinDLL("kernel32")
+    k.GetCurrentProcess.restype = ctypes.c_void_p
+    me, now, system = ctypes.c_void_p(k.GetCurrentProcess()), ctypes.c_size_t(0), ctypes.c_size_t(0)
+    if not k.GetProcessAffinityMask(me, ctypes.byref(now), ctypes.byref(system)) or now.value == mask or now.value & mask != mask:
+        return 0
+    return mask if k.SetProcessAffinityMask(me, ctypes.c_size_t(mask)) else 0
+
+
 def _same(a, b) -> bool:
     return os.path.normcase(os.path.realpath(str(a))) == os.path.normcase(os.path.realpath(str(b)))
 

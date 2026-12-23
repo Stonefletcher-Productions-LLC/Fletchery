@@ -719,7 +719,9 @@ def _parse_checks_log(path: Path, acquired: float, now: float) -> list[dict]:
             entry["sys_gb"] = round(int(m.group(4)) / 1024.0, 1)
         key = name.lower()
         if key in by_name:
-            phases[by_name[key]] = entry
+            # The same check ran again (after an import): it ended when it first ended, unless that run failed.
+            first = phases[by_name[key]]
+            phases[by_name[key]] = {**entry, "at": first["at"]}
         else:
             by_name[key] = len(phases)
             phases.append(entry)
@@ -1096,6 +1098,7 @@ def main(argv=None) -> int:
     if a.command == "once":
         print(json.dumps(Reporter(cfg).collect(), indent=2))
         return 0
+    mq.use_fast_cores()
     return run(cfg, list(argv) if argv is not None else sys.argv[1:])
 
 

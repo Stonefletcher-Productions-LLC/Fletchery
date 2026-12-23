@@ -13,6 +13,8 @@ QUIET = 10 * 60              # a step may always be silent this long; longer whe
 IDLE_CORES = 0.05            # "almost no processor time" for a job whose machine has plenty left
 STARVED_CORES = 0.25         # ... and for one that must share a full machine
 FULL_CPU = 90                # percent of the whole machine: "near 100%"
+QUIET_NOTED = 5 * 60      # a last log line older than this is worth a word
+LONG_LEFT = 3 * 3600    # a counted step that needs this much longer at its pace so far is worth saying
 SLOW = 2.0                   # times the usual time
 WAIT_TIMES, WAIT_LEAST = 3, 30 * 60
 NO_RUNNER = 2 * 60           # a runner that restarts is away for a moment
@@ -96,12 +98,16 @@ def _running(g, say) -> dict:
         return say("running", "quiet-but-busy", "Running, without new log lines", f"{said}, but it uses {cores(cpu)}.",
                    "log_age", "progress_age", "quiet_limit", "cpu")
     usual, elapsed = g("usual"), g("elapsed")
-    life = f"Last sign of life {span(quiet)} ago." if quiet is not None else "The age of its last log line is not known."
+    # How long it has run, and how long is usual, are shown beside this. The last log line only matters once it is old.
+    life = f"Last sign of life {span(quiet)} ago." if quiet is not None and quiet > QUIET_NOTED else ""
     if usual and elapsed is not None and elapsed > SLOW * usual:
         return say("slow", "over-usual", "Slow: taking longer than usual",
-                   f"This step has run {span(elapsed)}; it usually takes {span(usual)}. {life}", "elapsed", "usual", "log_age", "cpu", unknown=unknown)
-    tail = "" if elapsed is None else (f" {span(elapsed)} so far, usually {span(usual)}." if usual else f" {span(elapsed)} so far; no usual time is known yet.")
-    return say("running", "normal", "Running normally" if quiet is not None or usual else "Running", life + tail, "elapsed", "usual", "log_age", "cpu", unknown=unknown)
+                   f"This step has run {span(elapsed)}; it usually takes {span(usual)}. {life}".strip(), "elapsed", "usual", "log_age", "cpu", unknown=unknown)
+    left = g("left")
+    if left is not None and left > LONG_LEFT:
+        return say("slow", "hours-left", f"Slow: about {span(left)} left", f"At its pace so far this step needs about {span(left)} more. {life}".strip(),
+                   "progress", "left", "elapsed", "log_age", "cpu", unknown=unknown)
+    return say("running", "normal", "Running normally" if quiet is not None or usual else "Running", life or None, "elapsed", "usual", "log_age", "cpu", unknown=unknown)
 
 
 def _waiting(g, say) -> dict:

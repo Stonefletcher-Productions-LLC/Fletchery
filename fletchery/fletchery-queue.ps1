@@ -121,6 +121,28 @@ public static class FletcheryQueueJob {
     [DllImport("kernel32.dll", SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
     [DllImport("kernel32.dll", SetLastError=true)] static extern uint ResumeThread(IntPtr thread);
     [DllImport("kernel32.dll")] static extern bool TerminateProcess(IntPtr process, uint code);
+    [DllImport("kernel32.dll")] static extern bool GetLogicalProcessorInformationEx(int kind, byte[] data, ref int size);
+    [DllImport("kernel32.dll")] static extern bool GetProcessAffinityMask(IntPtr process, out UIntPtr mask, out UIntPtr system);
+    [DllImport("kernel32.dll")] static extern bool SetProcessAffinityMask(IntPtr process, UIntPtr mask);
+    // On a CPU with two kinds of cores Windows runs hidden work on the slow ones alone, even when they are full. The
+    // program gets the fast ones, and what it starts inherits that (machine_queue.py, use_fast_cores).
+    static void UseFastCores(IntPtr process) {
+        int size = 0; GetLogicalProcessorInformationEx(0, null, ref size);
+        if (size <= 0) return;
+        byte[] data = new byte[size];
+        if (!GetLogicalProcessorInformationEx(0, data, ref size)) return;
+        ulong fast = 0; int best = -1, least = 256;
+        for (int at = 0; at + 48 <= size; at += BitConverter.ToInt32(data, at + 4)) {
+            if (BitConverter.ToUInt16(data, at + 40) != 0) return; // more than one processor group
+            int kind = data[at + 9]; ulong mask = BitConverter.ToUInt64(data, at + 32);
+            if (kind < least) least = kind;
+            if (kind > best) { best = kind; fast = 0; }
+            if (kind == best) fast |= mask;
+        }
+        UIntPtr now, system;
+        if (least == best || !GetProcessAffinityMask(process, out now, out system) || (now.ToUInt64() & fast) != fast) return;
+        SetProcessAffinityMask(process, new UIntPtr(fast));
+    }
     [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
     static IntPtr job = IntPtr.Zero, running = IntPtr.Zero;
@@ -134,7 +156,7 @@ public static class FletcheryQueueJob {
         ProcessInfo p;
         Check(CreateProcess(executable, new StringBuilder("\"" + executable + "\" " + arguments), IntPtr.Zero, IntPtr.Zero, true, 0x4, IntPtr.Zero, directory, ref startup, out p));
         running = p.process;
-        try { Check(AssignProcessToJobObject(job, p.process)); if (ResumeThread(p.thread) == 0xffffffff) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+        try { Check(AssignProcessToJobObject(job, p.process)); UseFastCores(p.process); if (ResumeThread(p.thread) == 0xffffffff) throw new Win32Exception(Marshal.GetLastWin32Error()); }
         catch { TerminateProcess(p.process, 1); throw; }
         finally { CloseHandle(p.thread); }
         return (int)p.pid;

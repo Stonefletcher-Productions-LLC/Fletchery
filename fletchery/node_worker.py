@@ -1164,7 +1164,8 @@ def hello(coord: Coordinator, cfg: dict) -> dict:
 
 def run(cfg: dict, once: bool = False) -> int:
     log = _logger(cfg)
-    if WINDOWS:  # children inherit below-normal priority
+    if WINDOWS:  # children inherit below-normal priority, and the cores
+        machine_queue.use_fast_cores()
         import ctypes
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), BELOW_NORMAL)
     coord = Coordinator(cfg)

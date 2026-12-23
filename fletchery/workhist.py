@@ -178,6 +178,11 @@ class Stages:
                         last.update(state="done", ended=new["started"] or now)
                     have.append(new)
             else:
+                if source == "log":
+                    # Its running row is only a name for the newest output. Once that stage ends it comes back under its
+                    # own name, so the first name must not stay behind as a stage that never ends.
+                    names = {r["name"] for r in rows}
+                    have[:] = [h for h in have if h["state"] != "running" or h["name"] in names]
                 for new in rows:
                     old = next((h for h in reversed(have) if h["name"] == new["name"]), None)
                     if old is None:
@@ -206,7 +211,12 @@ class Stages:
         with self._lock:
             entry = self.jobs.get(job) or {}
             best = max((entry.get(s) or [] for s in ("work", "phase", "log")), key=len)
-            return [dict(r) for r in best]
+            rows = [dict(r) for r in best]
+            if not any(r["state"] == "running" for r in rows):      # another source may know what runs now, and its count
+                now = next((r for s in ("work", "phase") for r in reversed(entry.get(s) or []) if r["state"] == "running"), None)
+                if now and (now["started"] or 0) >= max((r["ended"] or r["started"] or 0 for r in rows), default=0) - 5:
+                    rows.append(dict(now))
+            return rows
 
     def save(self) -> None:
         with self._lock:

@@ -34,7 +34,8 @@ The file is `<dir>/<source>/<jobId>.json`. Names use letters, digits, `.`, `_` a
    the move can fail for an instant while a reader has the file open: wait a moment and try again.
 2. While the job waits or runs, write it again at least every 30 seconds with a new `updatedAt`. After 2 minutes without
    that it shows as "Not reporting". A job with `"lane": "remote"` runs on another machine and may be reported only when
-   something changes: it shows as "Not reporting" after its `quietLimitSeconds` instead.
+   something changes: after its `quietLimitSeconds` it still shows as running, with "No news for 45 min". Only after 12
+   hours (or its own limit, when that is longer) does it show as "Not reporting".
 3. When it ends, set `state`, `endedAt`, and `exitCode` or `verdict`. Remove your own files after 24 hours.
 
 | Field | |
