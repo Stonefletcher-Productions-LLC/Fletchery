@@ -103,7 +103,7 @@ A verdict or status is one word, then a colon and the detail: ready, done, held,
 A folder that a running program names on its command line is in use. Windows does not show a normal account the command
 lines of programs that belong to the system or to another account, such as a CI service. When one of those is a shell, a
 compiler, an Unreal program or another program that does work in folders, nobody can tell which folder it uses. The pass
-looks twice, a few seconds apart, then reports everything and changes nothing. `waiting` names each such program and what
+looks up to 8 times, a few seconds apart, then reports everything and changes nothing. `waiting` names each such program and what
 it runs under.
 
 If you know which folders such a program can use, say so once for the machine, beside `projects`:
