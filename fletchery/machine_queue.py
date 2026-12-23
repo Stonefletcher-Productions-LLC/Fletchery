@@ -25,6 +25,8 @@ FRESH_SECONDS = 180          # a ticket or priority marker nobody rewrote for th
 LEASE_NAME, TICKETS_NAME, PRIORITY_NAME = "heavy.json", "heavy.queue", "heavy.round-waiting.json"
 TICKET = re.compile(r"^[0-9]-\d{8}T\d{13}Z-[0-9a-f]+\.json$")
 RANK_PRIORITY, RANK_BUILD, RANK_NORMAL = 0, 1, 2
+WAIT_MINUTES = 480           # how long work waits for its turn when nobody says: one job can keep the PC for hours
+REPORT_SECONDS = 300         # a waiting run says where it stands at least this often
 # new variable -> the older name that still works
 ALIAS = {"LEASE": "LS_HEAVY_LEASE", "HOLD": "LS_LANE_HOLD", "TICKETS": "LS_LANE_QUEUE", "PRIORITY": "LS_ROUND_MARKER"}
 SETUP_HINT = ("run once on this machine: fletchery-queue.ps1 setup -Folder <the folder its tools already use>, or "
@@ -341,9 +343,10 @@ def _create(paths: Paths, purpose: str, project: str, workspaces) -> str:
 
 def take(paths: Paths, purpose: str, project: str = "", workspaces=(), rank: int = RANK_NORMAL, wait: float = 0,
          poll: float = 5, waiting=None, stop=None, sleep=time.sleep) -> Hold:
-    """Wait up to `wait` seconds for this run's turn and take the PC. `waiting(who)` hears who has it, `stop()` true
-    ends the wait. A Hold that is false means nothing may start."""
-    end, ticket, why, cleared = time.monotonic() + wait, None, "", 0.0
+    """Wait up to `wait` seconds for this run's turn and take the PC. `waiting(who, ahead)` hears at every look who has
+    it and the purposes of the runs ahead in the line (see `teller`), `stop()` true ends the wait. A Hold that is false
+    means nothing may start."""
+    end, ticket, why, cleared, ahead = time.monotonic() + wait, None, "", 0.0, []
     try:
         while True:
             try:
@@ -373,7 +376,7 @@ def take(paths: Paths, purpose: str, project: str = "", workspaces=(), rank: int
                 return Hold(paths, "", why)
             ticket = ticket or new_ticket(paths, purpose, project, rank)
             if waiting:
-                waiting(why)
+                waiting(why, [t["purpose"] for t in ahead])
             sleep(poll)
             if ticket:
                 try:
@@ -387,6 +390,30 @@ def take(paths: Paths, purpose: str, project: str = "", workspaces=(), rank: int
                 break
             except OSError:                                  # someone is reading it; left behind it expires by itself
                 sleep(0.1)
+
+
+def place(ahead) -> str:
+    """A run's place in the line, in words, from the purposes of the runs ahead of it."""
+    if not ahead:
+        return "First in line."
+    more = f"; and {len(ahead) - 3} more" if len(ahead) > 3 else ""
+    return f"Place {len(ahead) + 1} in line, after: {'; '.join(ahead[:3])}{more}."
+
+
+def teller(say, minutes: float, clock=time.monotonic):
+    """A `waiting` for take(): says who has the PC and this run's place when that changes, and every REPORT_SECONDS."""
+    began, last = clock(), ["", 0.0]
+
+    def waiting(who: str, ahead) -> None:
+        text, at = f"the machine is in use by {who}. {place(ahead)}", clock()
+        if text != last[0]:
+            say(f"Queued in the Fletchery queue for up to {minutes:.0f} min: {text}")
+        elif at - last[1] >= REPORT_SECONDS:
+            say(f"Still queued after {(at - began) // 60:.0f} of up to {minutes:.0f} min: {text}")
+        else:
+            return
+        last[:] = text, at
+    return waiting
 
 
 # ---- the line ----

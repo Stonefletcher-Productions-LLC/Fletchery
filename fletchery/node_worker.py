@@ -27,7 +27,7 @@ Config (JSON, e.g. C:\\FletcheryNode\\fletchery-worker.json):
      "yieldTo": ["SomeGame.exe"],                      # while one of these runs, take no new job
      "heavyLeaseFile": "...\\\\heavy.json",            # this machine's Fletchery queue when it has no queue.json (docs/QUEUE.md);
                                                        # "" = this machine has no queue, jobs run without one
-     "queueWaitMinutes": 120,                          # how long a claimed job waits for its turn
+     "queueWaitMinutes": 480,                          # how long a claimed job waits for its turn
      "assetFolders": ["D:\\\\shared\\\\models"],         # shared folders this node lets the PC fill (same path as on the PC)
      "assetMap": {"D:\\\\shared\\\\models": "E:\\\\assets\\\\models"}}   # or: a shared folder kept somewhere else here
 
@@ -318,7 +318,7 @@ def package_steps(params: dict, ws: Path, engine: str, result_json: Path | None 
 # hold. It takes no job while someone else has the PC. When its turn does not come, the job ends with "no result": it
 # never runs beside someone else's heavy work.
 
-QUEUE_WAIT_MINUTES = 120     # how long a claimed job waits for its turn ("queueWaitMinutes"), at most half its time limit
+QUEUE_WAIT_MINUTES = machine_queue.WAIT_MINUTES     # how long a claimed job waits for its turn ("queueWaitMinutes")
 
 
 def queue_paths(cfg: dict) -> machine_queue.Paths | None:
@@ -901,6 +901,7 @@ class Job:
         self.lock = threading.Lock()
         self.proc: subprocess.Popen | None = None
         self.cancelled = False
+        self.waiting, self.waited = False, 0.0      # for its turn in the Fletchery queue: now, and how long it took (s)
         self.done = threading.Event()
         self.pc_copy = ""
 
@@ -927,7 +928,7 @@ class Job:
             if time.monotonic() - last_log >= HEARTBEAT_SECONDS - LOG_FLUSH_SECONDS:
                 last_log = time.monotonic()
                 try:
-                    if self.coord.call("/v1/heartbeat", {"job_id": self.job["id"], "stats": stats(self.cfg)}).get("cancel"):
+                    if self.coord.call("/v1/heartbeat", {"job_id": self.job["id"], "stats": stats(self.cfg), "waiting": self.waiting}).get("cancel"):
                         self.cancelled = True
                         self.kill()
                 except Exception as e:
@@ -973,18 +974,13 @@ class Job:
             return machine_queue.Hold(machine_queue.beside("unknown"), "", str(e))
         if paths is None:
             return None
-        minutes = min(float(self.cfg.get("queueWaitMinutes", QUEUE_WAIT_MINUTES)), float(self.job.get("timeout_minutes") or 120) / 2)
-        said = [""]
-
-        def waiting(who: str) -> None:
-            if who != said[0]:
-                said[0] = who
-                self.out(f"Queued in the Fletchery queue for up to {minutes:.0f} min: the machine is in use by {who}.")
+        minutes, asked, self.waiting = float(self.cfg.get("queueWaitMinutes", QUEUE_WAIT_MINUTES)), time.monotonic(), True
         hold = machine_queue.take(
             paths, f"Fletchery node job {self.job.get('id')}: {self.job.get('recipe')} at {str(self.job.get('sha', ''))[:10]}",
             project=str(self.cfg.get("project") or checkout_name(self.cfg)), workspaces=[_workspace(self.cfg)],
             rank=machine_queue.RANK_BUILD if self.job.get("round") else machine_queue.RANK_NORMAL,
-            wait=minutes * 60, waiting=waiting, stop=lambda: self.cancelled)
+            wait=minutes * 60, waiting=machine_queue.teller(self.out, minutes), stop=lambda: self.cancelled)
+        self.waiting, self.waited = False, time.monotonic() - asked
         if hold:
             self.cfg["_hold"] = hold
             self.out("Holding the machine for this job (the Fletchery queue).")
@@ -1034,7 +1030,7 @@ class Job:
             mark_round(cfg, True, f"merge round job {job.get('id')} is running here")
         beat = threading.Thread(target=self._beat, daemon=True)
         beat.start()
-        deadline = time.monotonic() + float(job.get("timeout_minutes") or 120) * 60   # the wait for a turn counts too
+        deadline = time.monotonic() + float(job.get("timeout_minutes") or 120) * 60   # the wait for a turn is added below
         hold = self.take_turn()
         if hold is not None and not hold:
             said = "Cancelled from Fletchery" if self.cancelled else f"No result: the machine stayed in use by {hold.why}; nothing was started"
@@ -1043,6 +1039,7 @@ class Job:
             beat.join(timeout=5)
             self.flush()
             return 130 if self.cancelled else 2, said[:400], None
+        deadline += self.waited
         tmp = Path(tempfile.mkdtemp(prefix=f"fletchery-job-{job['id']}-"))
         result_json = tmp / "node-result.json"
         env = _git_env(cfg)

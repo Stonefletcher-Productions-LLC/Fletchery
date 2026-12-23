@@ -65,7 +65,8 @@ queue. Running work always finishes, unless you **Stop** it. Pauses live in `mac
 
 A machine that also runs other heavy work shares it through [the Fletchery queue](QUEUE.md). While something else holds
 the machine, it shows "busy with a local run: <what>" and takes no build. A job it did take holds the machine for its
-whole length. If its turn does not come within `queueWaitMinutes` (120), or the queue cannot be used, the job ends with
+whole length. While it waits, its log shows its place in the line, and its time limit has not begun. If its turn does
+not come within `queueWaitMinutes` (480, 8 hours), or the queue cannot be used, the job ends with
 "No result" and nothing ran. `"yieldTo": ["SomeGame.exe"]` makes the machine take nothing while one of those programs runs.
 
 ## Asset folders every node mirrors
@@ -177,6 +178,7 @@ priority. Other `.keep` files, LFS storage and worktrees are never touched.
 
 ### Updating a machine
 
+Update Fletchery on the PC first: an older one counts a job's wait for its turn as running time and may stop it.
 Copy the new files over the old ones, all of them, then run `install` again. Coming from worker version 10 or older, do
 this first, on each machine, or its worker takes no job (nothing breaks, nothing runs):
 
@@ -215,7 +217,7 @@ per request. Build upload requests allow 8 MiB for the encoded chunk. Limits app
 |---|---|---|
 | `/v1/hello` | `labels, ram_gb, version, stats` | `poll_seconds` |
 | `/v1/claim` | `stats, paused` | `job` (`id, recipe, sha, ref, params, timeout_minutes`) or `null` |
-| `/v1/heartbeat` | `job_id, stats` (every 30 s) | `cancel` |
+| `/v1/heartbeat` | `job_id, stats, waiting` (every 30 s; `waiting`: not its turn yet) | `cancel` |
 | `/v1/log` | `job_id, text` (every 5 s) | `ok` |
 | `/v1/result` | `job_id, exit_code, summary, result` (the result JSON) | `ok` |
 | `/v1/upload` | a finished build, in 4 MiB chunks (only for the machine's own `package` job) | `ok` |

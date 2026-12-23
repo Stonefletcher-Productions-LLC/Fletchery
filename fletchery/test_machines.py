@@ -186,6 +186,20 @@ class QueueTests(Base):
         self.assertEqual(self.m.reap(later, since=started), [])
         self.assertEqual(self.m.job(job)["state"], "running")
 
+    def test_waiting_for_its_turn_does_not_use_up_a_jobs_time(self):
+        self.node()
+        job = self.m.enqueue("checkout-only", SHA)   # 30-minute limit
+        self.m.claim("NODE-01")
+        early = (datetime.now(timezone.utc) - timedelta(hours=7)).isoformat()
+        for waiting, cancelled in ((True, False), (False, True)):
+            with self.m._db() as db:
+                db.execute("UPDATE jobs SET started=? WHERE id=?", (early, job))
+            self.m.heartbeat("NODE-01", job, waiting)
+            with self.m._db() as db:
+                db.execute("UPDATE jobs SET timeout_minutes=300 WHERE id=?", (job,))
+            self.m.reap()
+            self.assertEqual(self.m.heartbeat("NODE-01", job)["cancel"], cancelled)
+
     def test_a_job_past_its_limit_is_stopped_then_given_up(self):
         self.node()
         job = self.m.enqueue("checkout-only", SHA)   # 30-minute limit
@@ -417,6 +431,29 @@ class TurnTests(unittest.TestCase):
         self.assertTrue(hold.release())
         self.assertFalse(self.lease.exists())
         self.assertNotIn("LS_LANE_HOLD", node_worker._git_env(self.cfg))
+
+    def test_a_job_waits_eight_hours_unless_the_config_says_otherwise(self):
+        for change, minutes in (({}, 0), ({"queueWaitMinutes": 45}, 45), (None, 480)):
+            self.cfg.update(change or {})
+            if change is None:
+                del self.cfg["queueWaitMinutes"]
+            with patch.object(node_worker.machine_queue, "take", return_value=node_worker.machine_queue.Hold(None)) as take:
+                self.job(timeout_minutes=30).take_turn()
+            self.assertEqual(take.call_args.kwargs["wait"], minutes * 60)
+
+    def test_the_wait_is_told_to_the_pc_and_is_not_running_time(self):
+        coord = Mock()
+        coord.call.return_value = {}
+        job = node_worker.Job(coord, self.cfg, {"id": 7, "recipe": "checkout-only", "sha": SHA, "timeout_minutes": 30}, print)
+        clock, seen = [1000.0], []
+
+        def take(*a, **k):
+            seen.append(job.waiting)
+            clock[0] += 7 * 3600
+            return node_worker.machine_queue.Hold(None, "")
+        with patch.object(node_worker.machine_queue, "take", take), patch.object(node_worker.time, "monotonic", lambda: clock[0]):
+            job.take_turn()
+        self.assertEqual((seen, job.waiting, job.waited), ([True], False, 7 * 3600))
 
     def test_a_job_whose_turn_does_not_come_runs_nothing(self):
         self.lease.parent.mkdir()

@@ -22,7 +22,7 @@ shows it.
 The worker API (all POST, JSON, `Authorization: Bearer <key>` and `X-Fletchery-Machine: <name>`):
     /v1/hello      {labels, ram_gb, disk_free_gb, version}          -> {poll_seconds}
     /v1/claim      {stats}                                          -> {job} or {job: null}
-    /v1/heartbeat  {job_id, stats}                                  -> {cancel}
+    /v1/heartbeat  {job_id, stats, waiting}                         -> {cancel}
     /v1/log        {job_id, text}                                   -> {ok}
     /v1/result     {job_id, exit_code, summary, result}             -> {ok}
     /v1/upload     {job_id, name, offset, data (base64), done, sha256} -> {ok, path}: a node copies a packaged
@@ -555,10 +555,13 @@ class Machines:
             raise PermissionError("That job is not running on this machine")
         return row
 
-    def heartbeat(self, machine: str, job_id: int) -> dict:
+    def heartbeat(self, machine: str, job_id: int, waiting: bool = False) -> dict:
+        """`waiting`: the node has the job but not yet its turn on that machine, so the job's time limit has not begun."""
         with self._lock, self._db() as db:
             row = self._own(db, job_id, machine)
             db.execute("UPDATE jobs SET heartbeat=? WHERE id=?", (now(), job_id))
+            if waiting:
+                db.execute("UPDATE jobs SET started=? WHERE id=?", (now(), job_id))
             return {"cancel": bool(row["cancel"])}
 
     def append_log(self, machine: str, job_id: int, text: str) -> None:
@@ -946,7 +949,7 @@ class WorkerApi:
             job_id = int(data.get("job_id") or 0)
             if path == "/v1/heartbeat":
                 m.seen(machine, ip, stats=stats)
-                return 200, m.heartbeat(machine, job_id)
+                return 200, m.heartbeat(machine, job_id, data.get("waiting") is True)
             if path == "/v1/log":
                 text = data.get("text")
                 if not isinstance(text, str):
