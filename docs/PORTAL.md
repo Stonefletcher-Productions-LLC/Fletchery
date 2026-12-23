@@ -264,9 +264,10 @@ If the runner is installed outside the usual folders beside the machine's reserv
 
 **Disk space.** When a disk guard writes `<queue folder>\disk.json` (for example every 10
 minutes: `drive`, `freeGB`, `totalGB`, `state` ok/low/full, `warnGB`, `runnerStopped`, `holders`), the reporter (version
-2) sends it too. The Machines tab then shows that drive's free/total space, a warning under `warnGB` (50 GB by default),
-and its biggest folders (by folder name, never the full path). Under `warnGB` it is listed in **Needs attention** as
-Low disk; with `state` full or a runner service stopped it is stuck as "PR runner offline: disk full". A disk.json not
+2) sends it too. The Machines tab then shows that drive's free/total space and its biggest folders (by folder name, never
+the full path). `warnGB` is only where the guard starts tidying. The drive is listed in **Needs attention** when the
+guard reports `state` low (it could not free enough), when less than `live.diskFreeGb` is left, or when it will be full
+within 6 hours at its recent rate; with `state` full or a runner service stopped it is stuck as "PR runner offline: disk full". A disk.json not
 rewritten for an hour is ignored. Without one, every drive's free space comes from the reporter itself, flagged under
 `live.diskFreeGb` (30 GB).
 

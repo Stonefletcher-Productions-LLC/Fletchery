@@ -509,7 +509,7 @@
     const bad = doing.some(r => r.state === 'stuck') || (mem != null && mem >= 92) || sk.locked > 0 || sk.zombies > 0;
     const [mark, word] = !m.online ? ['offline', 'Not reporting'] : bad ? ['stuck', 'Needs attention'] : m.busy || doing.length ? ['running', 'Busy'] : ['idle', 'Free'];
     const notes = join(
-      g && (g.state === 'full' || list(g.runner_stopped).length) ? chip('Disk full: takes no builds', 'bad') : g && g.low ? chip('Under ' + Math.round(g.warn_gb) + ' GB free', 'need') : '',
+      g && (g.state === 'full' || list(g.runner_stopped).length) ? chip('Disk full: takes no builds', 'bad') : g && g.low ? chip('Low disk: ' + Math.round(g.free_gb) + ' GB free', 'need') : '',
       mem >= 80 ? chip('Memory and page file ' + mem + '% full', mem >= 92 ? 'bad' : 'need') : '',
       list(pr.games).length ? chip('Slowed down for ' + pr.games.slice(0, 2).join(', '), 'wait') : '',
       sk.zombies > 0 ? chip(plural(sk.zombies, 'program') + ' will not close: restart this machine', 'bad') : sk.locked > 0 ? chip(plural(sk.locked, 'file') + ' stuck in use', 'bad') : '');

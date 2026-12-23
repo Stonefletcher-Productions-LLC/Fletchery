@@ -545,7 +545,10 @@ class Builder:
             going = [x for x in checks if x.get("status") != "completed"]
             for x in failed:
                 c.failed.append({"name": clean(x.get("name"), 120), "check": x, "run": self.run_of_check(c, x)})
-            if failed:
+            # Unfinished work may fail its checks, and some projects fail every draft on purpose so that it cannot merge.
+            # The failures stay in the job view, but nobody has to act on them now.
+            draft = bool(p.get("draft"))
+            if failed and not draft:
                 c.truth("failed", clean(failed[0].get("name"), 120), min((ts(x.get("completed_at")) for x in failed if x.get("completed_at")), default=None))
             live = [t for t in c.truths if t["state"] != "done"]
             if going and not live:          # another service's check: GitHub knows no more than this
@@ -553,14 +556,15 @@ class Builder:
                 on, since = x.get("status") == "in_progress", ts(x.get("started_at")) or None
                 facts = {"state": "running" if on else "waiting", ("elapsed" if on else "waited"): self.at - since if since else None}
                 c.truth("running" if on else "waiting", clean(x.get("name"), 120), since, stuck.judge(facts), facts=facts)
-            elif again and not live and not failed:
+            elif again and not live and not failed and not draft:
                 c.truth("cancelled", clean(again[0].get("name"), 120), ts(again[0].get("completed_at")) or None, group="attention", again=True,
                         verdict={"state": "cancelled", "rule": "no-result", "head": "Needs to be run again",
                                  "why": f"{clean(again[0].get('name'), 80) or 'A check'} was cancelled or gave no result.", "evidence": {}, "unknown": []})
                 for x in again:
                     c.failed.append({"name": clean(x.get("name"), 120), "check": x, "run": self.run_of_check(c, x), "again": True})
-            elif not live and not failed:
-                step, what, why = (("Draft", "its author", "A draft: it waits for its author.") if p.get("draft") else
+            elif not live and (draft or not failed):
+                red = clean((failed + again)[0].get("name"), 80) if failed or again else ""
+                step, what, why = (("Draft", "its author", "A draft: it waits for its author." + (f" {red} has not passed." if red else "")) if draft else
                                    ("Checks", "its first check", "No check has started yet.") if not checks else
                                    ("Merge", "GitHub to merge it", "Every check passed. It merges by itself.") if p.get("auto_merge") else
                                    ("Merge", "someone to merge it", "Every check passed. It waits for someone to merge it."))
