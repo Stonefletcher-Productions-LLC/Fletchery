@@ -1,8 +1,8 @@
 # Changelog
 
-Changes since [v0.2.0](https://github.com/Stonefletcher-Productions-LLC/Fletchery/releases/tag/v0.2.0).
+What changed in each [release](https://github.com/Stonefletcher-Productions-LLC/Fletchery/releases).
 
-## Unreleased
+## 0.3.0 - 23 December 2026
 
 ### Added
 
