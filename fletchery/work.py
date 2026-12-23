@@ -684,7 +684,9 @@ class Builder:
             return None
         life = self.w["life"].get((j["source"], j["id"])) or {}
         age = self.at - j["updated"]
-        facts = {"alive": life.get("alive"), "reporting": age <= localjobs.QUIET_FILE, "report_age": age, "memory": None}
+        # Work on another machine is reported by whoever directs it, at each change: it says itself how long it may be silent.
+        silence = max(localjobs.QUIET_FILE, j["quiet_limit"] or 0) if j["lane"] == "remote" else localjobs.QUIET_FILE
+        facts = {"alive": life.get("alive"), "reporting": age <= silence, "report_age": age, "memory": None}
         host = next((m for m in self.hosts.values() if j["machine"] and j["machine"].lower() in (m["host"].lower(), m["name"].lower())), None)
         if j["state"] == "waiting" or j["waiting"]:
             # The source's word counts, not the start time: a job that has started can be waiting inside.
