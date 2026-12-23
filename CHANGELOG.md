@@ -2,6 +2,12 @@
 
 What changed in each [release](https://github.com/Stonefletcher-Productions-LLC/Fletchery/releases).
 
+## Unreleased
+
+### Changed
+
+- The desktop window and the scheduled task start the backend on the fast cores at normal priority, and the backend takes the fast cores before its other imports (#358).
+
 ## 0.3.0 - 23 December 2026
 
 ### Added
@@ -31,7 +37,6 @@ What changed in each [release](https://github.com/Stonefletcher-Productions-LLC/
 - Activity is the first tab and the page Fletchery opens on; every Work section folds away by its heading and pages are centered in a wide window (#326).
 - The job view names the step that runs now, keeps its bar and count when a machine reports late, says when a counted step will take over 3 more hours at its current pace, and takes the time left from the pace of the last 15 minutes (#336, #337, #339).
 - On a CPU with two kinds of cores, the backend, reporter, node worker, queue `run` and clean-up pass use the fast cores and so does what they start (#336, #343).
-- The desktop window and the scheduled task start the backend on the fast cores at normal priority, and the backend takes the fast cores before its other imports (#352).
 - The queue waits up to 8 hours by default (`queueWaitMinutes`, `-WaitMinutes`, `FLETCHERY_QUEUE_WAIT_MINUTES`), prints the place in line while it waits, and a build machine's job time limit starts when its turn comes, not while it waits (#344).
 - A job on another machine in the `remote` lane shows "No news for ..." after `quietLimitSeconds` and counts as not reporting only after 12 hours (#328, #336).
 - The job view shows what a machine can say about a local job: its project, the current step and count from its newest build log, and the last line when the log counts nothing; reporter version 11 sends this (#348).
