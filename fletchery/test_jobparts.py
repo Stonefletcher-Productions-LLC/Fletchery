@@ -71,6 +71,16 @@ class Remembered(Folder):
             stages.see("a", "work", [{"name": "Compile", "started": 5}])
             self.assertEqual(stages.of("a")[0]["name"], "Compile")
 
+    def test_a_stage_named_by_its_output_does_not_stay_running(self):
+        s = workhist.Stages()
+        s.see("a", "log", [{"name": "Scan", "state": "done", "ended": 5}, {"name": "Importing sails", "started": 5}])
+        s.see("a", "phase", [{"name": "Importing - Sails", "started": 5}])
+        s.see("a", "log", [{"name": "Scan", "state": "done", "ended": 5}, {"name": "Import Sails", "state": "done", "started": 5, "ended": 9}])
+        s.see("a", "work", [{"name": "Hulls", "started": 10, "done": 3, "total": 8}])
+        rows = s.of("a")
+        self.assertEqual([(r["name"], r["state"]) for r in rows], [("Scan", "done"), ("Import Sails", "done"), ("Hulls", "running")])
+        self.assertEqual((rows[-1]["done"], rows[-1]["total"]), (3, 8))
+
     def test_wrong_numbers_are_not_kept(self):
         s = workhist.Stats()
         for seconds, result in ((-1, "success"), (float("nan"), "success"), (float("inf"), "success"), (True, "success"), (5, "skipped")):

@@ -299,7 +299,7 @@
       if (open) shownLogs.push({job: id, key, running: alive || s.state === 'waiting', url: '/api/v2/job/' + encodeURIComponent(id) + '/log?step=' + encodeURIComponent(s.id) + '&lines=' + LINES});
       const cells = [shape(s.state),
         el('span', {class: 'name'}, el('span', {text: s.name || 'Unnamed step'}), el('span', {class: 'sr-only', text: ', ' + (STEP[s.state] || 'state unknown') + '. '}), s.note || s.progress ? el('small', {text: s.note || work.progressText(s.progress)}) : null),
-        el('span', {class: 't' + (over ? ' over' : ''), title: ended ? 'When it finished' : over ? 'Longer than usual' : null}, el('span', {class: 'sr-only', text: ended ? 'Finished ' : took ? 'Took ' : ''}), took),
+        el('span', {class: 't' + (over ? ' over' : ''), title: ended ? 'When it finished' : over ? 'Longer than usual' : null}, el('span', {class: 'sr-only', text: ended ? 'Finished ' : !took ? '' : alive ? 'Running for ' : 'Took '}), took),
         el('span', {class: 'u'}, s.usualSeconds != null ? [el('span', {class: 'sr-only', text: '. Usually '}), short(s.usualSeconds)] : '')];
       out.push(el('li', {key: s.id, class: 's ' + s.state + (depth ? ' in' : '') + (now && !kids.get(s.id) ? ' now' : ''), 'aria-current': now && !kids.get(s.id) ? 'step' : null},
         s.hasLog ? el('button', {type: 'button', class: 'r', key: 'row', 'aria-expanded': String(open), on: {click: () => { opened.set(key, !open); draw(); loadLogs(id); }}}, ...cells) : el('div', {class: 'r', key: 'row'}, ...cells),
@@ -405,10 +405,13 @@
     const got = answers.get(id) || {}, d = work.detail(row, got.body), it = d.it || {}, v = d.verdict, r = d.row, p = d.evidence?.progress;
     const where = el('p', {class: 'sub where'}, ...sep(join([r.project || 'Project not known', ...(r.pr ? [' ', link(r.url, '', '#' + r.pr)] : [])], r.kind === 'pr' ? '' : el('span', {class: 'kind', text: r.kindLabel}),
       r.branch && !d.private && r.kind !== 'base' ? [el('span', {class: 'mono', text: r.branch}), r.base && r.base !== r.branch ? ' into ' + r.base : ''] : '', r.machine)));
+    const e = d.evidence || {}, busy = ['running', 'slow', 'starved', 'look', 'stuck'].includes(v.state), n = p && p.done != null ? work.progressText(p) : '';
+    const times = busy ? [e.elapsedSeconds != null ? words(e.elapsedSeconds) + ' so far' : '', e.usualSeconds != null ? 'usually ' + words(e.usualSeconds) : ''].filter(Boolean) : [];
     const head = [backLink(), el('h1', {key: 'title', id: 'jobTitle', tabindex: '-1', text: r.title}), where,
-      el('div', {class: 'verdict v-' + v.state, key: 'verdict'}, shape(v.state), el('b', {text: v.head}), v.why ? el('p', {text: v.why}) : null,
-        p && p.done != null ? el('div', {class: 'progress'}, p.total ? el('progress', {max: p.total, value: p.done, 'aria-label': work.progressText(p)}) : null,
-          String(v.why).includes(work.progressText(p)) ? null : el('span', {text: work.progressText(p) + (d.evidence.etaSeconds != null ? ', about ' + words(d.evidence.etaSeconds) + ' left' : '')})) : null)];
+      el('div', {class: 'verdict v-' + v.state, key: 'verdict'}, shape(v.state), el('b', {text: v.head}), times.length ? el('span', {class: 'side sub', text: times.join(', ')}) : null,
+        busy && r.step ? el('p', {class: 'step', text: 'Now: ' + r.step}) : null, v.why ? el('p', {text: v.why}) : null,
+        n ? el('div', {class: 'progress'}, p.total ? el('progress', {max: p.total, value: p.done, 'aria-label': n}) : null,
+          String(v.why).includes(n) ? null : el('span', {text: n + (d.evidence.etaSeconds != null ? ', about ' + words(d.evidence.etaSeconds) + ' left' : '')})) : null)];
     const facts = d.facts.length ? el('section', {key: 'facts'}, el('h2', {text: 'Details'}),
       el('dl', {class: 'facts'}, d.facts.flatMap(([label, v1, mono]) => [el('dt', {key: 'k' + label, text: label}), el('dd', {key: 'v' + label, class: mono || null}, value(v1))]))) : null;
     if (d.private) return [el('div', {class: 'job-top', key: 'top'}, ...head, el('p', {class: 'private', text: 'Details are kept private for this project.'})), el('div', {class: 'job-side', key: 'side'}, facts)];
@@ -439,7 +442,7 @@
         d.failures.length ? el('section', {key: 'failures'}, el('h2', {text: d.failures.length === 1 ? 'What failed' : d.failures.length + ' failures'}),
           el('ul', {class: 'box rows fails'}, d.failures.map((f, i) => el('li', {key: f.name + i}, el('b', {class: 'mono', text: f.name}), f.message ? el('pre', {text: f.message}) : null)))) : null,
         steps.length ? el('section', {key: 'steps'}, el('h2', {text: 'Steps'}), el('div', {class: 'box'},
-          el('div', {class: 'th', key: 'th', 'aria-hidden': 'true'}, el('span'), el('span', {text: d.steps.some(s => s.hasLog) ? 'Select a step for its log' : 'Step'}), el('span', {text: 'Took'}), el('span', {text: 'Usual'})),
+          el('div', {class: 'th', key: 'th', 'aria-hidden': 'true'}, el('span'), el('span', {text: d.steps.some(s => s.hasLog) ? 'Select a step for its log' : 'Step'}), el('span', {text: 'Time'}), el('span', {text: 'Usual'})),
           el('ol', {class: 'steps', key: 'steps'}, steps)), noLog ? el('p', {class: 'sub under', key: 'nolog', text: noLog}) : null) :
           runs ? el('p', {class: 'sub', key: 'nosteps', text: r.state === 'waiting' ? 'It has not started, so there are no steps yet.' : 'This job does not report its steps.'}) : null,
         d.runs.length ? runsBlock(d) : null),
