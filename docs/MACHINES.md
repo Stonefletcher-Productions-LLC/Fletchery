@@ -67,7 +67,8 @@ queue. Running work always finishes, unless you **Stop** it. Pauses live in `mac
 
 A machine that also runs other heavy work shares it through [the Fletchery queue](QUEUE.md). While something else holds
 the machine, it shows "busy with a local run: <what>" and takes no build. A job it did take holds the machine for its
-whole length. If its turn does not come within `queueWaitMinutes` (120), or the queue cannot be used, the job ends with
+whole length. While it waits, its log shows its place in the line, and its time limit has not begun. If its turn does
+not come within `queueWaitMinutes` (480, 8 hours), or the queue cannot be used, the job ends with
 "No result" and nothing ran. `"yieldTo": ["SomeGame.exe"]` makes the machine take nothing while one of those programs runs.
 
 ## Asset folders every node mirrors
@@ -150,8 +151,8 @@ priority. Other `.keep` files, LFS storage and worktrees are never touched.
    worker checks in as paused and takes no job.
 4. **On the node**, put the key in a file only the worker's account can read (e.g. `C:\FletcheryNode\keys\fletchery_node_key`),
    copy these files from `fletchery\` into one folder: `node_worker.py`, `machine_queue.py`, `FletcheryQueue.psm1`,
-   `fletchery-queue.ps1` and `scratch.py`, and for the reporter (step 5) `reporter.py`, `restart.py`, `jobwatch.py` and
-   `sysinfo.py`. Write the worker's config:
+   `fletchery-queue.ps1` and `scratch.py`, and for the reporter (step 5) `reporter.py`, `restart.py`, `jobwatch.py`,
+   `sysinfo.py` and `privacy.py`. Write the worker's config:
 
    ```json
    {"coordinator": "http://100.64.0.10:8771", "machine": "NODE-01",
@@ -179,6 +180,7 @@ priority. Other `.keep` files, LFS storage and worktrees are never touched.
 
 ### Updating a machine
 
+Update Fletchery on the PC first: an older one counts a job's wait for its turn as running time and may stop it.
 Copy the new files over the old ones, all of them, then run `install` again. Coming from worker version 10 or older, do
 this first, on each machine, or its worker takes no job (nothing breaks, nothing runs):
 
@@ -217,7 +219,7 @@ per request. Build upload requests allow 8 MiB for the encoded chunk. Limits app
 |---|---|---|
 | `/v1/hello` | `labels, ram_gb, version, stats, builds` (the games and kinds it can build) | `poll_seconds` |
 | `/v1/claim` | `stats, paused` | `job` (`id, recipe, repo, sha, ref, params, timeout_minutes`) or `null` |
-| `/v1/heartbeat` | `job_id, stats` (every 30 s) | `cancel` |
+| `/v1/heartbeat` | `job_id, stats, waiting` (every 30 s; `waiting`: not its turn yet) | `cancel` |
 | `/v1/log` | `job_id, text` (every 5 s) | `ok` |
 | `/v1/result` | `job_id, exit_code, summary, result` (the result JSON) | `ok` |
 | `/v1/upload` | a finished build, in 4 MiB chunks (only for the machine's own `package` or `build` job) | `ok` |
@@ -251,7 +253,22 @@ This works for every job that holds the machine, not only a PR check. For an Unr
 
 `folder` is inside the job's own checkout. A name that group 1 of `line` has already caught is not counted twice.
 `total` is a number or a pattern, and may be left out. `failed` is a pattern too. `quietLimitSeconds` is how long the
-step may normally write nothing. Without `progress`, a machine still reports the job's processor use, but no counts.
+step may normally write nothing. Without `progress`, a machine still reports the job's processor use.
+
+A local job that holds the machine needs no setting when its build tool writes lines such as `[55/89] Compile Hull.cpp`.
+The reporter looks in the job's own checkout for the newest `.log` in `Saved/Logs`, `logs`, `build` and the checkout
+itself, and leaves out one that is older than the job. The job view then shows "Compile Hull.cpp" and "55 of 89 steps".
+When that log counts nothing, the page shows its name, how long ago it changed and its last line that says something.
+Folders, credentials and a command's options are taken out before anything is sent. To look elsewhere, or for
+another line (group 1 is done, group 2 the total, group 3 the step):
+
+```json
+{"buildLogs": [{"folder": "Out", "file": "make*.log", "line": "^(\\d+) of (\\d+): (.+)"}]}
+```
+
+`"buildLogs": false` turns it off. The project is the one the reservation gives, else the checkout's GitHub repository, else
+the one known project its title names. Processor time of another account's
+program (a service, for example) cannot be read without administrator rights: it shows as not known, never as idle.
 
 ## Restarting a machine
 

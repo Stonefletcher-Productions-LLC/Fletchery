@@ -147,6 +147,11 @@ progress { flex: 0 1 18rem; min-width: 6rem; height: 8px; accent-color: var(--ac
 .j:focus-visible { outline-offset: -3px; }
 .j b { font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .j .sub { grid-column: 2; font-size: .8125rem; }
+.ticks { display: grid; grid-template-columns: minmax(0, 1fr) 44px; }
+.ticks > :not(.j, .tick) { grid-column: 1 / -1; }
+.tick { display: grid; place-items: center; min-width: 44px; min-height: 44px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--muted); font-size: 1.125rem; }
+.tick:hover { background: var(--soft); color: var(--accent); }
+.tick:focus-visible { outline-offset: -3px; }
 .more { padding: 4px 12px 8px; }
 .fold { display: flex; align-items: center; justify-content: flex-start; gap: 7px; width: 100%; min-height: 44px; margin-top: -4px; padding: 0 12px 2px 37px; border: 0; border-radius: 0; background: none; color: var(--accent); font-size: .8125rem; text-align: left; }
 .fold::before { content: "›"; font-size: 1.25em; line-height: 1; }
@@ -175,7 +180,7 @@ progress { flex: 0 1 18rem; min-width: 6rem; height: 8px; accent-color: var(--ac
 .v-stuck, .v-offline, .v-needs { background: var(--blocked-bg); } .v-failed { background: var(--failed-bg); } .v-running, .v-done, .v-coding { background: var(--running-bg); }
 .v-waiting { background: var(--queued-bg); } .v-starved, .v-slow, .v-look { background: var(--hold-bg); }
 .v-starved { border: 1px dashed var(--hold); }
-.v-offline, .v-cancelled { background: var(--panel); border: 1px solid var(--edge); }
+.v-offline, .v-cancelled, .v-notrun { background: var(--panel); border: 1px solid var(--edge); }
 .job-top > * + .sub { margin-top: 8px; }
 .job-top > .where { margin-top: 3px; }
 .agents { margin-top: 10px; display: grid; gap: 4px; overflow-wrap: anywhere; }

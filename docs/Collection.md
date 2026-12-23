@@ -5,7 +5,7 @@ Use one scheduled invocation of Fletchery per machine. This runs independently o
     python -m fletchery collect --profile machine.json
     python -m fletchery collect --profile machine.json --apply
 
-The first command previews actions. The second writes collection/latest.json, a summary and a per-project quarantine plan beside the profile. It shares the scratch engine with the backend and worker. Give each path one owner. Do not register the same roots for a worker, backend and machine pass.
+The first command previews actions and changes nothing in the folders it looks at. The second writes collection/latest.json, a summary and a per-project quarantine plan beside the profile. It shares the scratch engine with the backend and worker. Give each path one owner. Do not register the same roots for a worker, backend and machine pass.
 
 ~~~json
 {
@@ -24,7 +24,7 @@ The first command previews actions. The second writes collection/latest.json, a 
 }
 ~~~
 
-The default mode is report. Other modes are off, trim and remove. Only registered linked worktrees of the specified primary checkout directly under a listed root qualify. Use engine "." for a root-level Unreal project. Trim clears ignored compiler output after 24 idle hours. Removal requires a clean pushed checkout, a day on the plan and a week in quarantine beside the primary repository. Keep quarantine and worktrees on the same volume. Branches remain. Lock a worktree with git worktree lock or put a .keep file inside to protect it. Hidden processes defer worktree changes.
+The default mode is report. Other modes are off, trim and remove. Only registered linked worktrees of the specified primary checkout directly under a listed root qualify. Use engine "." for a root-level Unreal project. Trim clears ignored compiler output after 24 idle hours. Removal requires a clean pushed checkout, a day on the plan and a week in quarantine beside the primary repository. Keep quarantine and worktrees on the same volume. Branches remain. Lock a worktree with git worktree lock or put a .keep file inside to protect it. Programs that cannot be read hold back changes ([below](#programs-that-cannot-be-read)).
 
 Unknown settings are refused, so a misspelt one is an error and never a silent default.
 
@@ -92,16 +92,44 @@ Stable keys of the receipt, `schema` 2. New keys may be added; these keep their 
 | `why_nothing.<drive>[]` | For each rule that freed nothing, why |
 | `seconds` | How long each project and the folder sizes took |
 | `summary[]`, `needs_person[]`, `errors[]` | Plain sentences to show as they are |
-| `projects.<name>` | The worktree pass as before (`kept`, `planned`, `trimmed`, `quarantined`, `removed`, `attention`, `waiting`), plus `frames[]` and `builds[]`, one per rule |
+| `projects.<name>` | The worktree pass as before (`kept`, `planned`, `trimmed`, `quarantined`, `removed`, `attention`, `waiting`, `unreadable`), plus `frames[]` and `builds[]`, one per rule |
 | `projects.<name>.frames[]` | `root`, `convert` and `thin` (each `mode`, `waiting`, `stopped`, `freed_bytes`, `errors`, `groups`), `folders[]` with a verdict for each step |
 | `projects.<name>.builds[]` | `root`, `mode`, `waiting`, `would_free_bytes`, `freed_bytes`, `folders[]` with a `status` |
 
 A verdict or status is one word, then a colon and the detail: ready, done, held, young, busy, unusual, short, later, cleared or error. `groups` adds up `folders`, `bytes` and `saves` for each word.
 
-Windows hides the command lines of elevated programs from a normal account. The pass then reports everything and changes nothing. Do not run the task with highest privileges from a normal
+## Programs that cannot be read
+
+A folder that a running program names on its command line is in use. Windows does not show a normal account the command
+lines of programs that belong to the system or to another account, such as a CI service. When one of those is a shell, a
+compiler, an Unreal program or another program that does work in folders, nobody can tell which folder it uses. The pass
+looks twice, a few seconds apart, then reports everything and changes nothing. `waiting` names each such program and what
+it runs under.
+
+If you know which folders such a program can use, say so once for the machine, beside `projects`:
+
+~~~json
+"unreadable": [
+  {"program": "*", "under": "Runner.Listener.exe", "uses": ["F:/Agent", "F:/AgentBuilds"], "note": "the CI service"},
+  {"program": "pythonw.exe", "under": "svchost.exe", "uses": ["F:/Monitor"], "note": "a system task"}
+]
+~~~
+
+- Those folders, everything in them and every folder that holds one of them then count as in use, also through a junction
+  to them or a junction up to four levels inside them. Other folders are handled as usual.
+- `program` is a name; it may hold `*` only together with `under`, the name of a program somewhere above it. When what is
+  above it cannot be proved, the rule does not fit.
+- List every folder it can write to or read from. A program that no rule fits still holds everything, and so does a rule
+  with a folder that does not exist. When several rules fit, all their folders count.
+- `projects.<name>.unreadable[]` in the receipt shows which programs were handled this way.
+
+The other way is to let the pass read them all. Do not run the task with highest privileges from a normal
 checkout: anyone who can write to the Fletchery folder, its Python or the files it reads could then run code as an
 administrator. Raise its privileges only when the Fletchery copy, a Python installed for all users, the profile and the
 collection settings are all in folders only administrators can change, and update that copy as an administrator.
+
+On a CPU with two kinds of cores the pass keeps itself on the fast ones. Windows otherwise runs a hidden task on the slow
+ones alone, where a busy PC can leave it almost no time.
 
 ## Existing maintenance
 

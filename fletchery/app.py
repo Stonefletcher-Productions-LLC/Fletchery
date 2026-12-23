@@ -561,6 +561,17 @@ class App:
             self.log(f"alerts: {what} " + (f"snoozed {hours:g} h" if hours else "unsnoozed") + f" (from {src(d)})")
             return out
 
+        def handled(d):
+            """Mark what one row of the Work list stands for as handled, or take that back (`undo`). It changes that list only."""
+            work = self.portal.work if self.portal else None
+            if work is None:
+                raise ValueError("The Live feed is off.")
+            out = work.handle(str(d.get("id") or "")[:60], str(d.get("marks") or "")[:60], d.get("undo") is True, d.get("why"))
+            with self.portal._live_lock:
+                self.portal._live_cache = (0.0, b"")      # the next read shows it
+            self.log(f"work: {out['title']}: {'shown again' if d.get('undo') is True else 'marked as handled'} (from {src(d)})")
+            return {"ok": True, "count": out["count"]}
+
         def restart(d):
             self.restart_reason = f"Restart pressed in {src(d)}."
             self.log(f"restart requested from {src(d)}")
@@ -642,7 +653,7 @@ class App:
                 "/api/actions/rerun-job": lambda d: run_action(d, "rerun-job"),
                 "/api/merge/settings": merge_set, "/api/merge/key": merge_key, "/api/merge/test": merge_test,
                 "/api/merge/now": merge_now,
-                "/api/github/account": switch_account, "/api/automation": automation, "/api/live/refresh": live_refresh, "/api/alerts/snooze": alert_snooze, "/api/restart": restart}
+                "/api/github/account": switch_account, "/api/automation": automation, "/api/live/refresh": live_refresh, "/api/alerts/snooze": alert_snooze, "/api/alerts/handled": handled, "/api/restart": restart}
 
     def job_log(self, job_id: int) -> str:
         return self.machines.machines.log_text(job_id, tail_bytes=256 * 1024) if self.machines else ""

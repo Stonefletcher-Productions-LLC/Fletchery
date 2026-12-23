@@ -105,7 +105,7 @@
   const GROUP = {attention: 'Needs attention', running: 'Running', waiting: 'Waiting', coding: 'Coding', done: 'Finished today'};
   const closed = new Set((read('fletchery-closed') || '').split(' ').filter(g => GROUP[g]));   // sections folded away on this device
   const CAP = 30;
-  const WORD = {stuck: 'Stuck', failed: 'Failed', offline: 'Not reporting', running: 'Running', waiting: 'Waiting', coding: 'Coding', done: 'Finished',
+  const WORD = {stuck: 'Stuck', failed: 'Failed', notrun: 'Not run', offline: 'Not reporting', running: 'Running', waiting: 'Waiting', coding: 'Coding', done: 'Finished',
     cancelled: 'Cancelled', starved: 'Almost no processor time', slow: 'Slow', look: 'Needs a look', needs: 'Needs attention'};
   const lookOf = r => r.mood || r.state;
   const SHAPE = {stuck: ['stuck', 'need'], needs: ['stuck', 'need'], failed: ['failed', 'bad'], offline: ['offline', 'need'], starved: ['starved', 'hold'],
@@ -117,6 +117,7 @@
     const state = lookOf(r), t = ticking(r.since, 'min'), w = r.waitingFor, progress = work.progressText(r.progress), first = plain(r.alerts?.[0]?.title);
     if (r.state === 'needs') return join(first === r.title ? '' : first, t);
     if (state === 'failed') return [r.cause === 'base' ? (r.problems?.[0]?.base || r.base || 'its base branch') + ' fails too' : r.step === 'needs a re-run' ? r.step : 'failed' + (r.since ? ' ' + clock(r.since) : '')];
+    if (state === 'notrun') return ['not run' + (r.since ? ' ' + clock(r.since) : '')];
     if (state === 'stuck') return join(['stuck', ...(t ? [' ', t] : [])], w && work.waitText(w), progress);
     if (state === 'offline') return ['not reporting'];
     if (state === 'waiting') {
@@ -134,11 +135,13 @@
   function rowOf(r, current, held) {
     const names = r.group === 'coding' ? '' : [...new Set(list(r.agents).map(a => a.name))].join(', ');
     const all = unfolded.has(r.id), kids = list(held).filter(k => all || k.id === current);
-    return el('li', {key: r.id, 'data-keep': r.id === current || kids.some(k => k.id === current)},
+    return el('li', {key: r.id, class: can && r.marks && r.group === 'attention' ? 'ticks' : null, 'data-keep': r.id === current || kids.some(k => k.id === current)},
       el('a', {class: 'j', href: jobLink(r.id), 'data-id': r.id, 'aria-current': r.id === current ? 'true' : null}, shape(lookOf(r)),
         el('b', null, el('span', {class: 'sr-only', text: (WORD[lookOf(r)] || 'State unknown') + ': '}), r.title),
         el('span', {class: 'sub'}, ...sep(join(((r.project || '') + (r.pr ? ' #' + r.pr : '')).trim(), r.kind === 'pr' || !r.kindLabel ? '' : el('span', {class: 'kind', text: r.kindLabel}),
-          ...status(r), names, r.snoozed ? 'snoozed until ' + clock(r.snoozed) : '')))),
+          ...status(r), names, r.snoozed ? 'snoozed until ' + clock(r.snoozed) : '', r.handled ? 'handled' + (r.handledWhy ? ': ' + r.handledWhy : '') : '')))),
+      can && r.marks && r.group === 'attention' ? el('button', {type: 'button', class: 'tick', key: 'tick', title: 'Mark as handled', 'aria-label': 'Mark as handled: ' + r.title,
+        on: {click: e => hold(e.currentTarget, () => act('/api/alerts/handled', {id: r.id, marks: r.marks}, 'Marked as handled. A new failure shows again.'))}}, el('span', {'aria-hidden': 'true', text: '✓'})) : null,
       held ? el('button', {type: 'button', class: 'fold', key: 'fold', 'aria-expanded': String(all), text: plural(held.length, 'pull request fails', 'pull requests fail') + ' with it',
         on: {click: () => { if (all) unfolded.delete(r.id); else unfolded.add(r.id); draw(); }}}) : null,
       kids.length ? el('ul', {class: 'held', key: 'held'}, kids.map(k => rowOf(k, current))) : null);
@@ -285,7 +288,7 @@
   }
 
   // ---- one job: the view ----
-  const STEP = {done: 'done', running: 'running', waiting: 'waiting', stuck: 'stuck', failed: 'failed', skipped: 'skipped', todo: 'not started', cancelled: 'cancelled'};
+  const STEP = {notrun: 'not run', done: 'done', running: 'running', waiting: 'waiting', stuck: 'stuck', failed: 'failed', skipped: 'skipped', todo: 'not started', cancelled: 'cancelled'};
   function stepRows(d, id) {
     const all = d.steps, kids = new Map(), out = [];
     for (const s of all) { const p = all.some(x => x.id === s.parent) ? s.parent : null; kids.set(p, [...(kids.get(p) || []), s]); }
@@ -295,7 +298,7 @@
       const alive = ['running', 'stuck'].includes(s.state), now = alive || ['failed', 'waiting'].includes(s.state);
       const sec = s.seconds ?? (alive && s.started ? secs(s.started) : null), over = s.usualSeconds && sec > 1.3 * s.usualSeconds && (s.samples == null || s.samples >= 3);
       const ended = s.seconds == null && s.doneAt;
-      const took = s.state === 'skipped' ? 'skipped' : s.seconds != null ? short(s.seconds) : alive && s.started ? ticking(s.started, 'short') : ended ? clock(s.doneAt) : s.state === 'done' || alive ? '–' : '';
+      const took = s.state === 'skipped' ? 'skipped' : s.state === 'notrun' ? 'not run' : s.seconds != null ? short(s.seconds) : alive && s.started ? ticking(s.started, 'short') : ended ? clock(s.doneAt) : s.state === 'done' || alive ? '–' : '';
       if (open) shownLogs.push({job: id, key, running: alive || s.state === 'waiting', url: '/api/v2/job/' + encodeURIComponent(id) + '/log?step=' + encodeURIComponent(s.id) + '&lines=' + LINES});
       const cells = [shape(s.state),
         el('span', {class: 'name'}, el('span', {text: s.name || 'Unnamed step'}), el('span', {class: 'sr-only', text: ', ' + (STEP[s.state] || 'state unknown') + '. '}), s.note || s.progress ? el('small', {text: s.note || work.progressText(s.progress)}) : null),
@@ -416,7 +419,7 @@
       el('dl', {class: 'facts'}, d.facts.flatMap(([label, v1, mono]) => [el('dt', {key: 'k' + label, text: label}), el('dd', {key: 'v' + label, class: mono || null}, value(v1))]))) : null;
     if (d.private) return [el('div', {class: 'job-top', key: 'top'}, ...head, el('p', {class: 'private', text: 'Details are kept private for this project.'})), el('div', {class: 'job-side', key: 'side'}, facts)];
 
-    const notes = [got.error && got.error !== 'gone' && !live.failed ? got.error : '', d.stale > 60 ? 'Last confirmed ' + words(d.stale) + ' ago.' : '', ...d.partial.map(x => String(x).replace(/[.]?$/, '.'))].filter(Boolean);
+    const notes = [r.handled ? 'Marked as handled ' + clock(r.handled) + (r.handledWhy ? ': ' + r.handledWhy : '') + '.' : '', got.error && got.error !== 'gone' && !live.failed ? got.error : '', d.stale > 60 ? 'Last confirmed ' + words(d.stale) + ' ago.' : '', ...d.partial.map(x => String(x).replace(/[.]?$/, '.'))].filter(Boolean);
     const buttons = d.actions.map(a => actionButton(a, id)).filter(Boolean), steps = stepRows(d, id);
     const alerts = list(it.alerts).map(b => alertBlock(b, v.head + ' ' + v.why)).filter(Boolean);
     // A build's log is one text for the whole job.

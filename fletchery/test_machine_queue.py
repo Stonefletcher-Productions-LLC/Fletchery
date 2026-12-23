@@ -157,6 +157,36 @@ class Holding(QueueCase):
         mq.set_priority(self.paths, False)
         self.assertFalse(self.paths.priority.exists())
 
+    def test_a_waiting_run_hears_its_place_and_a_dead_one_loses_it(self):
+        self.put()
+        gone = mq.new_ticket(self.paths, "map bake")
+        time.sleep(0.05)            # two tickets of one clock tick have no order
+        ahead = mq.new_ticket(self.paths, "nightly build")
+        heard = []
+
+        def waiting(who, line):
+            heard.append((who, line))
+            if len(heard) == 1:         # its program died: nobody keeps this one fresh
+                old = time.time() - mq.FRESH_SECONDS - 60
+                os.utime(gone, (old, old))
+            elif len(heard) == 2:
+                ahead.unlink()
+        looks = iter([False, False, False, True])
+        self.assertFalse(mq.take(self.paths, "x", workspaces=[self.root], wait=60, poll=0.01, waiting=waiting, stop=lambda: next(looks)))
+        self.assertEqual(heard, [("a build", ["map bake", "nightly build"]), ("a build", ["nightly build"]), ("a build", [])])
+
+    def test_what_a_waiting_run_says_and_how_often(self):
+        said, at = [], [0.0]
+        tell = mq.teller(said.append, 480, clock=lambda: at[0])
+        for seconds, line in ((0, ["a", "b", "c", "d"]), (10, ["a", "b", "c", "d"]), (20, ["a"]), (300, ["a"]), (321, ["a"]), (330, [])):
+            at[0] = float(seconds)
+            tell("the nightly", line)
+        self.assertEqual(said, [
+            "Queued in the Fletchery queue for up to 480 min: the machine is in use by the nightly. Place 5 in line, after: a; b; c; and 1 more.",
+            "Queued in the Fletchery queue for up to 480 min: the machine is in use by the nightly. Place 2 in line, after: a.",
+            "Still queued after 5 of up to 480 min: the machine is in use by the nightly. Place 2 in line, after: a.",
+            "Queued in the Fletchery queue for up to 480 min: the machine is in use by the nightly. First in line."])
+
     def test_a_caller_can_stop_waiting(self):
         self.put()
         hold = mq.take(self.paths, "x", workspaces=[self.root], wait=60, poll=0.01, stop=lambda: True)
@@ -204,7 +234,7 @@ class WithPowerShell(QueueCase):
         self.assertIs(mq.alive(mq.read_hold(self.paths)), True)
         self.assertEqual(mq.take(self.paths, "x", workspaces=[self.root / "w"]).why, "ps work")
         heard = []
-        hold = mq.take(self.paths, "x", workspaces=[self.root / "w"], wait=60, poll=0.1, waiting=heard.append)
+        hold = mq.take(self.paths, "x", workspaces=[self.root / "w"], wait=60, poll=0.1, waiting=lambda who, ahead: heard.append(who))
         self.assertTrue(hold)
         self.assertIn("ps work", heard)
         hold.release()

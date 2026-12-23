@@ -288,6 +288,16 @@ class AppTests(unittest.TestCase):
         self.assertEqual(set(live.alerts.snoozed), {"group:Acme/Game"})
         self.assertIn("alerts: alert runner:N snoozed 4 h (from the window)", self.lines())
 
+    def test_mark_as_handled(self):
+        import threading
+        asked = []
+        work = SimpleNamespace(handle=lambda *a: asked.append(a) or {"count": 2, "title": "2 jobs did not start"})
+        self.app.portal = SimpleNamespace(work=work, _live_lock=threading.Lock(), _live_cache=(1.0, b"old"))
+        self.assertEqual(self.acts["/api/alerts/handled"]({"id": "local-1", "marks": "ab", "why": "replaced"}), {"ok": True, "count": 2})
+        self.acts["/api/alerts/handled"]({"id": "local-1", "marks": "ab", "undo": True})
+        self.assertEqual(asked, [("local-1", "ab", False, "replaced"), ("local-1", "ab", True, None)])
+        self.assertEqual(self.app.portal._live_cache, (0.0, b""))      # the next read shows it
+
     def test_a_new_build_ignores_who_sent_it(self):
         with self.assertRaises(ValueError):   # no build machines: refused, and `_from` never reaches the row
             self.acts["/api/builds/add"]({"version": "0.4.6", "_from": "the window"})

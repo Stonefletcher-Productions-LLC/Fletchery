@@ -121,6 +121,14 @@ try {
     Clear-QueueEnv
     [IO.Directory]::Delete($Link)
 
+    # ---- how long a run waits ----
+    Assert ((Get-FletcheryQueueWaitMinutes) -eq 480) 'a run waits eight hours when nobody says'
+    $env:LS_LANE_WAIT_MINUTES = '90'
+    Assert ((Get-FletcheryQueueWaitMinutes) -eq 90) 'the older variable still sets it'
+    Clear-QueueEnv; $env:FLETCHERY_QUEUE_WAIT_MINUTES = '0'
+    Assert ((Get-FletcheryQueueWaitMinutes) -eq 0) 'and 0 refuses at once'
+    Clear-QueueEnv
+
     # ---- one run ----
     $Q = New-Folder 'one'; $Paths = Get-FletcheryQueuePaths -Folder $Q; $Work = Join-Path $Q 'work'
     $Hold = Enter-FletcheryQueue -Paths $Paths -Purpose 'nightly build' -Project 'Harbor' -Workspace $Work -WaitMinutes 0
@@ -201,6 +209,15 @@ try {
     Wait-Until { @(Get-FletcheryQueueTickets $Paths).Count -eq 3 } 'the build''s ticket'
     $Status = Get-FletcheryQueueStatus $Paths
     Assert (-not $Status.free -and $Status.holderAlive -and $Status.waiting.Count -eq 3 -and $Status.waiting[0].purpose -match 'build' -and $Status.waiting[1].project -eq 'Quarry') 'status shows the holder, the line and each project'
+    Wait-Until { (Get-Said 'third') -match 'in use by .*first.*Place 3 in line, after: .*build; .*second' } 'the last run to say its place'
+    Assert $true 'a waiting run says who has the PC, its place in the line and what is ahead'
+    # A waiting run that dies: nothing keeps its ticket fresh, so it stops counting.
+    $Dead = Start-Worker $Q 'gone' $Log -Rank 1
+    Wait-Until { @(Get-FletcheryQueueTickets $Paths | Where-Object Purpose -match 'gone').Count -eq 1 } 'the ticket of the run that will die'
+    Stop-Process -Id $Dead.Id -Force; $Dead.WaitForExit()
+    $Left = @(Get-FletcheryQueueTickets $Paths | Where-Object Purpose -match 'gone')[0]
+    (Get-Item -LiteralPath $Left.Path).LastWriteTimeUtc = [datetime]::UtcNow.AddMinutes(-4)
+    Assert (@(Get-FletcheryQueueTickets $Paths).Count -eq 3) 'a waiting run that died loses its place'
     Remove-Item -LiteralPath $Keep
     foreach ($Process in $All) { if (-not $Process.WaitForExit(90000)) { throw 'FAILED: a worker did not end' } }
     Assert ((Get-Order $Log) -join ' ' -eq 'start-first end-first start-build end-build start-second end-second start-third end-third') 'builds first, then first come first served, across two projects'
@@ -229,6 +246,26 @@ try {
     $Hold = Enter-FletcheryQueue -Paths $Paths -Purpose 'x' -Workspace (Join-Path $Q 'w') -WaitMinutes 0
     Assert $Hold.Owned 'a marker nobody refreshes stops counting'
     Exit-FletcheryQueue $Hold
+
+    # ---- a long wait ----
+    $Module = Get-Module FletcheryQueue; $Every = & $Module { $script:ReportMinutes }
+    Write-Json $Paths.Priority @{ why = 'release 13'; pid = 1 }
+    & $Module { $script:ReportMinutes = 0 }
+    $Looks = New-Object Collections.Generic.List[double]
+    $Pause = {
+        param($Ms)
+        $File = @(Get-ChildItem -LiteralPath $Paths.Tickets -Filter '*.json' | Sort-Object Name)[-1]     # behind the dead run's old one
+        $Looks.Add(([datetime]::UtcNow - $File.LastWriteTimeUtc).TotalMinutes)
+        if ($Looks.Count -eq 1) { $File.LastWriteTimeUtc = [datetime]::UtcNow.AddMinutes(-2) }
+        elseif ($Looks.Count -eq 2) { Remove-Item -LiteralPath $File.FullName }
+        else { throw 'STOPPED-BY-CALLER' }
+    }
+    $Text = @(& { $null = Get-Failure { Enter-FletcheryQueue -Paths $Paths -Purpose 'x' -Workspace $Q -WaitMinutes 480 -Pause $Pause } } 6>&1 | ForEach-Object { "$_" })
+    & $Module { param($Value) $script:ReportMinutes = $Value } $Every
+    Remove-Item -LiteralPath $Paths.Priority
+    Assert ($Looks.Count -eq 3 -and $Looks[1] -lt 1) 'a run keeps its place fresh while priority work is waited for'
+    Assert ($Looks.Count -eq 3 -and $Looks[2] -lt 1) 'and takes a new one when its ticket is gone'
+    Assert ($Text[0] -match 'waits up to 480 min.*release 13.*First in line' -and $Text[1] -match '^Still queued after 0 of up to 480 min.*release 13') 'it goes on saying where it stands'
 
     # ---- a caller with its own line and its own way to stop waiting ----
     $Seen = New-Object Collections.Generic.List[string]
@@ -282,7 +319,7 @@ try {
     $Copy = Join-Path $env:LOCALAPPDATA 'Programs\Fletchery\fletchery\FletcheryQueue.psm1'
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Copy))
     Assert ((Find-FletcheryQueueModule) -eq '') 'without an installed Fletchery a project uses its own copy'
-    foreach ($Case in @('1.0.1', $Copy), @('0.9.0', ''), @('2.0.0', '')) {
+    foreach ($Case in @('1.1.1', $Copy), @('1.0.0', ''), @('2.0.0', '')) {
         [IO.File]::WriteAllText($Copy, "# FletcheryQueue-Version: $($Case[0])`r`n")
         Assert ((Find-FletcheryQueueModule) -eq $Case[1]) "an installed copy of version $($Case[0]) is $(if ($Case[1]) { 'used' } else { 'not used' })"
     }

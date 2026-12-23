@@ -91,6 +91,17 @@ class Endpoints(Base):
                 self.assertEqual(self.ask(p, headers)[0], 403)
             self.assertEqual(self.ask(p, {**PHONE, "Origin": f"https://{HOSTNAME}", "Content-Type": "application/json"}, b"{}", "POST")[0], 404)
 
+    def test_marking_as_handled_has_the_checks_of_every_control(self):
+        calls = []
+        self.p.actions["/api/alerts/handled"] = lambda d: calls.append(d) or {"ok": True}
+        body, path = json.dumps({"id": "x", "marks": "y"}).encode(), "/api/alerts/handled"
+        good = {**PHONE, "Origin": f"https://{HOSTNAME}", "Content-Type": "application/json"}
+        for bad in ({**good, "Origin": "https://other.example"}, {**good, "Tailscale-User-Login": "x@example.com"}):
+            self.assertEqual(self.ask(path, bad, body, "POST")[0], 403)
+        self.p.controls = False
+        self.assertEqual(self.ask(path, good, body, "POST")[0], 403)
+        self.assertEqual(calls, [])
+
     def test_unknown_ids_steps_and_numbers(self):
         rid = self.row(5)["id"]
         for path in ("/api/v2/job/", "/api/v2/job/pr-0000000000000000", "/api/v2/job/..%2f..%2fstate.json", f"/api/v2/job/{rid}/x", f"/api/v2/job/{rid}/log/../..",
