@@ -85,6 +85,28 @@ class Remembered(Folder):
                            {"name": "Sails data", "started": 9}])
         self.assertEqual([(r["name"], r["state"]) for r in s.of("a")], [("Scan", "done"), ("Import Sails", "done"), ("Hulls", "running")])
 
+    def test_pace_of_a_count(self):
+        now = [0.0]
+        w = workhist.Watch(lambda: now[0])
+
+        def go(step, *counts, every=60):
+            for n in counts:
+                now[0] += every
+                w.count("a", step, n)
+            return w.pace("a", step)
+        self.assertIsNone(go("Hulls", 1, 2, 3, 4, 5))                    # not five minutes yet
+        self.assertEqual(go("Hulls", 6, 7, 8), 60)
+        self.assertEqual(go("Hulls", 8, 8, 8, 8, 8), 11 * 60 / 7)         # the item it is on takes long: 11 minutes for 6 items and that one
+        self.assertIsNone(w.pace("a", "Sails"))
+        self.assertIsNone(go("Hulls", 1))                                # it started over
+        self.assertIsNone(go("Hulls", None, "x", -1, True))
+        self.assertEqual(go("Hulls", 2, 3, 4, 5, every=2400), 2400)      # slower than the window: the last three items
+        self.assertIsNone(go("Sails", 9))
+        for i in range(500):
+            now[0] += 60
+            w.count(i, "Hulls", 1)
+        self.assertLess(len(w.counts), 220)
+
     def test_wrong_numbers_are_not_kept(self):
         s = workhist.Stats()
         for seconds, result in ((-1, "success"), (float("nan"), "success"), (float("inf"), "success"), (True, "success"), (5, "skipped")):

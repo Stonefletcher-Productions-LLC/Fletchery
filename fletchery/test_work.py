@@ -424,6 +424,73 @@ class Verdicts(Base):
             r, j = self.verdict()
             self.assertEqual({k: j["evidence"]["progress"][k] for k in ("done", "total", "unit")}, progress)
 
+    def counted(self, seconds_each, items, done=0, total=100, started=None, every=15):
+        """`items` more items of a counted step, `seconds_each` apart, looked at as the backend does. Returns the count."""
+        start = self.now
+        while self.now - start < seconds_each * items:
+            self.now += every
+            self.look(done + int((self.now - start) // seconds_each), total, started)
+        return done + items
+
+    def look(self, done, total=100, started=None):
+        self.live.report(lease=lease(stages=[{"name": "Boat import", "state": "running", "at": devwatch.now_iso_at(self.now),
+                                              "started": started or at(0), "done": done, "total": total}]))
+        self.live.reports["TIDE-01"]["at"] = self.live.last_ok = devwatch.now_iso_at(self.now)
+        self.w.observe()
+
+    def left(self):
+        return self.verdict()[1]["evidence"]["etaSeconds"]
+
+    def test_time_left_follows_the_pace_now(self):
+        self.pr_with_run()
+        self.make()
+        done = self.counted(420, 20)
+        self.assertAlmostEqual(self.left(), 80 * 420, delta=80 * 25)
+        j = self.verdict()[1]
+        self.assertEqual((j["verdict"]["rule"], j["verdict"]["head"]), ("hours-left", "Slow: about 9 h 20 min left"))
+        done = self.counted(40, 30, done)      # 20 minutes later nothing of the slow start is left in it
+        self.assertAlmostEqual(self.left(), 50 * 40, delta=50 * 4)
+        self.assertEqual(self.verdict()[1]["verdict"]["rule"], "normal")
+        self.counted(420, 3, done)             # and slower again
+        self.assertGreater(self.left(), 47 * 100)
+
+    def test_time_left_uses_the_average_until_enough_was_seen(self):
+        self.pr_with_run()
+        self.make()
+        began = at(100)                        # Fletchery started again 100 minutes into the step: 50 items, 2 minutes each
+        self.look(50, started=began)
+        self.assertEqual(self.left(), 50 * 120)
+        self.counted(40, 3, 50, started=began)
+        self.assertGreater(self.left(), 47 * 100)
+        self.counted(40, 12, 53, started=began)
+        self.assertAlmostEqual(self.left(), 35 * 40, delta=35 * 4)
+
+    def test_time_left_after_a_new_count_or_total(self):
+        self.pr_with_run()
+        self.make()
+        done = self.counted(40, 20)
+        self.look(done, 200)                   # more to do than it said
+        self.assertAlmostEqual(self.left(), 180 * 40, delta=180 * 4)
+        self.look(done, None)
+        self.assertIsNone(self.left())
+        self.look(2, 100)                      # started over: nothing of the old count is used
+        self.assertIsNone(self.left())
+        self.look(30, 100, started=devwatch.now_iso_at(self.now - 3000))      # another step, already further on
+        self.assertEqual(self.left(), 70 * 100)
+
+    def test_time_left_after_a_late_report(self):
+        self.pr_with_run()
+        self.make()
+        done = self.counted(40, 20)
+        self.now += 400                        # silent, while ten more were made
+        self.live.last_ok = devwatch.now_iso_at(self.now)
+        self.w.observe()
+        self.assertIsNone(self.left())
+        self.look(done + 10)
+        self.assertAlmostEqual(self.left(), 70 * 40, delta=70 * 4)
+        self.look(done + 10)                   # the same again
+        self.assertAlmostEqual(self.left(), 70 * 40, delta=70 * 4)
+
     def test_over_the_usual_time_is_only_slow(self):
         self.pr_with_run()
         self.make()
