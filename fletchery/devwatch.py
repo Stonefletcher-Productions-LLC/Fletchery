@@ -339,7 +339,7 @@ def _disk_guard(g) -> dict | None:
     state = _text(g.get("state"), 10).lower()
     return {"drive": _text(g.get("drive"), 8), "free_gb": round(free, 1), "total_gb": _num(g.get("totalGB")),
             "state": state if state in ("ok", "low", "full") else "", "warn_gb": warn, "min_gb": _num(g.get("minGB")),
-            "low": free < warn or state in ("low", "full"),
+            "low": state in ("low", "full"),      # snapshot() adds "under diskFreeGb"; warn_gb is when the guard tidies
             "runner_stopped": [_text(x, 80) for x in (g.get("runnerStopped") or []) if x][:10],
             "holders": [{"name": _holder_name(h.get("path")), "gb": round(float(h["gb"]), 1)} for h in (g.get("holders") or [])[:8]
                         if isinstance(h, dict) and _num(h.get("gb")) is not None],
@@ -1695,7 +1695,10 @@ class DevWatch:
         flow_out = self.flow_now(prs_out, at)
         for repo, f in ((flow_out or {}).get("repos") or {}).items():
             v = f.get("verdict") or {}
-            if v.get("state") == "stopped":
+            # A quiet project is not a problem, and neither is a pull request that its author has not sent to merge.
+            stuck = any(p["repo"] == repo and p["auto_merge"] and not p["draft"] and p["checks"]["state"] != "failed"
+                        and _age(p["created"], at) > flowmod.STOP_HOURS * 3600 for p in prs_out)
+            if v.get("state") == "stopped" and stuck:
                 last = (f.get("last") or [{}])[0]
                 block("flow", f"Nothing has merged in {repo.split('/')[-1]} for {_ago_text(f.get('since_merge') or 0)}",
                       f"{repo} · {v.get('why') or ''}", since=now_iso_at(last["at"]) if last.get("at") else "", key=f"flow:{repo}", repo=repo)
@@ -2348,6 +2351,9 @@ class DevWatch:
             guard = _disk_guard(d.get("disk_guard"))
             if guard:
                 drive, who = guard["drive"] or "The build drive", self.display(host)
+                # The guard starts tidying at warn_gb, long before space matters: that alone needs nobody. A drive that
+                # fills quickly is flagged by its forecast, below.
+                guard["low"] = guard["low"] or guard["free_gb"] < self.disk_low
                 if guard["state"] == "full" or guard["runner_stopped"]:
                     block("stuck", f"{who}: PR runner offline: disk full",
                           f"{drive} has {guard['free_gb']:.0f} GB free." + (f" Stopped: {', '.join(guard['runner_stopped'])}." if guard["runner_stopped"] else "")
@@ -2355,7 +2361,7 @@ class DevWatch:
                           since=guard["updated"], key=f"diskfull:{host}")
                 elif guard["low"]:
                     block("disk", f"{who}: {drive} has {guard['free_gb']:.0f} GB free",
-                          f"Under {guard['warn_gb']:.0f} GB. The disk guard clears old build output; the biggest folders are on the Machines card.",
+                          "The disk guard could not clear enough by itself. The biggest folders are on the Machines card.",
                           since=guard["updated"], key=f"disklow:{host}")
             for x in (stats.get("disks") or [])[:4]:
                 if guard and isinstance(x, dict) and _text(x.get("name"), 8).rstrip(":").upper() == (guard["drive"] or "").rstrip(":\\/").upper():
