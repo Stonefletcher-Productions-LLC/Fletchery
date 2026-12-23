@@ -15,7 +15,7 @@ import scratch
 PROJECT_KEYS = {"repository", "roots", "engine", "mode", "removeDays", "keep", "captures", "builds", "note"}
 
 
-def collect(policy, state, apply, low=lambda path: False, deadline=None):
+def collect(policy, state, apply, low=lambda path: False, deadline=None, unreadable=()):
     unknown = set(policy) - PROJECT_KEYS
     if unknown:
         raise ValueError("Unknown project setting: " + ", ".join(sorted(unknown)))
@@ -37,18 +37,30 @@ def collect(policy, state, apply, low=lambda path: False, deadline=None):
     if engine not in (".", "ue"):
         raise ValueError("Invalid Unreal project layout")
     targets = [(Path(engine) / name).as_posix() for name in scratch.TRIM_DIRS]
-    now, blind = time.time(), ""
+    now, blind, failed = time.time(), "", ""
+
+    def view():
+        return scratch.command_lines(unreadable)
+    # In both cases below everything is still looked at and reported, but nothing changes.
     try:
-        lines = scratch.command_lines()
-    except scratch.Blind as exc:
-        # Everything is still looked at and reported, but nothing changes: which folders those programs use is unknown.
+        lines = view()
+    except scratch.Blind as exc:        # which folders those programs use is unknown
         lines, blind = exc.lines, str(exc)
+    except RuntimeError as exc:         # there is no list at all
+        lines, blind = [], str(exc)
+        failed = blind
     result = scratch.retain(roots, repository=str(repo), lines=lines, keep=policy.get("keep", []),
                             trim_dirs=targets, mode=mode, now=now, dry_run=not action or bool(blind),
                             backup_dir=str(state / "backups"),
                             plan_file=str(state / "plan.json"), quarantine_dir=str(repo.parent / ".fletchery-quarantine" / repo.name),
-                            remove_days=policy.get("removeDays", 7), protected=[str(repo), str(state)])
+                            remove_days=policy.get("removeDays", 7), protected=[str(repo), str(state)], view=view)
     result["waiting"] = blind or result["waiting"]
+    result["error"] = result["error"] or failed
+    said = {}       # programs it cannot read, and what their owner says they use: nothing in there is touched
+    for line in lines:
+        if isinstance(line, scratch.Uses):
+            said.setdefault(line.who, set()).add(str(line))
+    result["unreadable"] = [{"program": who, "uses": sorted(uses)} for who, uses in sorted(said.items())]
     for key, module, rules in (("frames", frames, policy.get("captures") or []),
                                ("builds", buildtrim, policy.get("builds") or [])):
         result[key] = []
@@ -56,7 +68,7 @@ def collect(policy, state, apply, low=lambda path: False, deadline=None):
             root = str(rule.get("root", "")) if isinstance(rule, dict) else ""
             try:
                 extra = {"state": state if action else None, "deadline": deadline} if module is frames else {}
-                done = module.collect(rule, lines, now, action, low=low(root), blind=blind, **extra)
+                done = module.collect(rule, lines, now, action, low=low(root), blind=blind, view=view, **extra)
             except Exception as exc:    # one bad rule or root must not stop the others
                 done = {"root": root or f"rule {number + 1}", "error": f"{type(exc).__name__}: {exc}"[:400]}
             result[key].append(done)
@@ -122,9 +134,10 @@ def write(path, text):
 
 def run(profile, apply):
     config = json.loads(profile.read_text(encoding="utf-8-sig"))
-    unknown = set(config) - {"projects", "drives", "maxMinutes", "note"}
+    unknown = set(config) - {"projects", "drives", "maxMinutes", "unreadable", "note"}
     if unknown:
         raise ValueError("Unknown setting: " + ", ".join(sorted(unknown)))
+    scratch._links_out.cache_clear()
     state, now = profile.parent / "collection", time.time()
     state.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + float(config.get("maxMinutes", 30)) * 60
@@ -153,7 +166,7 @@ def run(profile, apply):
                 if policy.get("nightlyLogs"):
                     result["log_errors"] = log_errors(policy["nightlyLogs"])
             else:
-                result = collect(policy, state / name, apply, low, deadline)
+                result = collect(policy, state / name, apply, low, deadline, config.get("unreadable") or [])
         except Exception as exc:
             result = {"error": str(exc)[:500]}
         report["projects"][name] = result

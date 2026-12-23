@@ -51,6 +51,7 @@ def main(argv=None) -> int:
         if not a.profile:
             ap.error("collect requires --profile with a machine collection policy")
         import collector
+        machine_queue.use_fast_cores()      # a hidden task is otherwise kept on the slow cores, and so is what it starts
         profile = Path(a.profile).resolve()
         if not a.apply:
             return collector.run(profile, False)

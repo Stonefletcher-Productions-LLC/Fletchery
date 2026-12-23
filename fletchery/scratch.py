@@ -31,6 +31,7 @@ Nothing a process names on its command line is touched, nor anything matching `k
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import os
 from pathlib import Path
@@ -152,7 +153,8 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 # Programs that do the work in scratch folders. If one is running and Windows will not show its command line (it
-# belongs to another account or session), the pass cannot tell which folder it uses, so the pass touches nothing.
+# belongs to another account or session), the pass cannot tell which folder it uses, so the pass touches nothing,
+# unless the owner of the machine has said which folders that program can use ("unreadable" in docs/Collection.md).
 WORK_PROGRAMS = {"powershell.exe", "pwsh.exe", "cmd.exe", "python.exe", "pythonw.exe", "py.exe", "node.exe", "git.exe",
                  "bash.exe", "sh.exe", "dotnet.exe", "cl.exe", "link.exe", "msbuild.exe", "blender.exe", "claude.exe"}
 WORK_PREFIXES = ("unreal", "shadercompile", "ue4", "ue5")
@@ -168,46 +170,125 @@ class Blind(RuntimeError):
         self.lines, self.hidden = lines, hidden
 
 
-def readable_lines(rows: list[tuple[int, str, str]], own_pid: int | None = None) -> list[str]:
-    """Command lines (forward slashes, lower case) from (pid, image name, command line) rows. Raises unless the list
-    is provably whole: on one build machine (2026-11-17) the worker's scheduled task saw no command line for two running
-    jobs, read that as "nothing running", and trimmed the build output of both live worktrees."""
+class Uses(str):
+    """Stands in the list of command lines for a program that cannot be read, once for each folder the owner of the
+    machine says it can use: that folder, everything in it and everything that holds it count as named (named_by)."""
+
+    def __new__(cls, folder, who: str = ""):
+        self = super().__new__(cls, str(folder).replace("\\", "/").rstrip("/").lower())
+        self.who, self.places = who, _spellings(folder)
+        return self
+
+    def covers(self, places) -> bool:
+        return any(a == b or a.startswith(b + os.sep) or b.startswith(a + os.sep) for a in self.places for b in places)
+
+
+def _spellings(path) -> set[str]:
+    """This folder as it is written and where it really is: either may be reached through a junction."""
+    return {os.path.normcase(str(p)).rstrip("\\/") for p in (os.path.abspath(path), os.path.realpath(path))}
+
+
+def check_unreadable(rules) -> None:
+    """The owner's word on what a program that cannot be read can use:
+    [{"program": "powershell.exe", "under": "agent-service.exe", "uses": ["F:/Agent"]}]. ValueError when one is not
+    exact: a rule that says less than its owner meant would take a protection away."""
+    if not isinstance(rules or [], list):
+        raise ValueError("unreadable is a list of rules")
+    for rule in rules or []:
+        if not isinstance(rule, dict) or set(rule) - {"program", "under", "uses", "note"}:
+            raise ValueError("An unreadable rule has program, under, uses and note")
+        program, under, uses = rule.get("program"), rule.get("under", ""), rule.get("uses")
+        if not isinstance(program, str) or not program or not isinstance(under, str):
+            raise ValueError("An unreadable rule needs the program's name")
+        if set("*?[") & set(under) or (set("*?[") & set(program) and not under):
+            raise ValueError(f"Name the program exactly, or say which program it runs under: {program}")
+        if not isinstance(uses, list) or not uses:
+            raise ValueError(f"Say which folders {program} uses")
+        for folder in uses:
+            if not isinstance(folder, str) or not Path(folder).is_absolute() or not os.path.isdir(folder):
+                raise ValueError(f"Not an existing full path that {program} uses: {folder}")
+
+
+def _uses(name: str, parents, rules) -> list[Uses]:
+    """What the rules say this program can use, all of them together. Empty: nobody has said, so it could be anything."""
+    above = [p.lower() for p in parents]
+    who = " under ".join([name, *parents[:1]])
+    return [Uses(place, who) for rule in rules or () for folder in rule["uses"]
+            if _matches(name, [rule["program"]]) and (not rule.get("under") or rule["under"].lower() in above)
+            for place in (folder, *_links_out(folder))]
+
+
+USES_DEPTH = 4
+
+
+@functools.lru_cache(maxsize=None)          # a pass asks before every folder; collector.run starts afresh
+def _links_out(folder: str) -> tuple[str, ...]:
+    """Where the junctions a few levels under a used folder lead: a program that uses it may be working there."""
+    found, stack = [], [(folder, 0)]
+    while stack:
+        current, depth = stack.pop()
+        try:
+            with os.scandir(_long(os.path.abspath(current))) as entries:
+                for entry in entries:
+                    place = os.path.join(current, entry.name)
+                    if _reparse(Path(_long(os.path.abspath(place)))):
+                        found.append(os.path.realpath(place))
+                    elif depth < USES_DEPTH and entry.name != ".git" and entry.is_dir(follow_symlinks=False):
+                        stack.append((place, depth + 1))
+        except FileNotFoundError:       # it went away while this looked
+            continue
+        except OSError as exc:
+            raise RuntimeError(f"Cannot see where the links in {current} lead, which a program that cannot be read uses: {exc}") from exc
+    return tuple(found)
+
+
+def readable_lines(rows, own_pid: int | None = None, unreadable=()) -> list[str]:
+    """Command lines (forward slashes, lower case) from (pid, image name, command line[, names of the programs it runs
+    under, nearest first]) rows. Raises unless the list is provably whole: on one build machine (2026-11-17) the worker's
+    scheduled task saw no command line for two running jobs, read that as "nothing running", and trimmed the build output
+    of both live worktrees. A program that cannot be read but that an `unreadable` rule covers adds the folders it can
+    use instead."""
     hidden, lines, own_seen = [], [], own_pid is None
-    for pid, name, command in rows:
-        command = (command or "").strip()
+    for pid, name, command, *rest in rows:
+        command, parents = (command or "").strip(), tuple(rest[0]) if rest else ()
         if pid == own_pid:
             own_seen = bool(command)
         if command:
             lines.append(command.replace("\\", "/").lower())
         elif name.lower() in WORK_PROGRAMS or name.lower().startswith(WORK_PREFIXES):
-            hidden.append(name)
+            known = _uses(name, parents, unreadable)
+            lines += known
+            if not known:
+                hidden.append((name, " under ".join([name, *parents[:3]])))
     if not own_seen:
         raise RuntimeError("Cannot list running processes: this pass's own process is missing from the list")
     if hidden:
-        names = ", ".join(sorted(set(hidden))[:6])
+        names = ", ".join(sorted({who for _, who in hidden})[:6])
         raise Blind(f"Cannot read the command line of {len(hidden)} running program(s) ({names}); "
-                    "run the cleanup as the account that runs the jobs", lines, sorted(set(hidden)))
+                    "run the cleanup as the account that runs the jobs, or say under \"unreadable\" which folders they use",
+                    lines, sorted({name for name, _ in hidden}))
     return lines
 
 
-LOOKS, LOOK_PAUSE = 4, 3.0
+LOOKS, LOOK_PAUSE = 2, 3.0
 
 
-def command_lines() -> list[str]:
+def command_lines(unreadable=()) -> list[str]:
     """Every process's command line, forward slashes, lower case. Raises when Windows cannot be asked or the answer
     is not whole (readable_lines): a pass that cannot see who is running touches nothing. A program that is just
-    starting or ending shows no command line for a moment (one shell is enough to hold up a whole pass), so an
-    incomplete list is asked for again. Only a list that is whole by itself is ever used."""
+    starting or ending shows no command line for a moment (one shell is enough to hold up a whole pass), so a failed or
+    incomplete look is made once more. Only a list that is whole by itself is ever used."""
+    check_unreadable(unreadable)
     for look in range(LOOKS):
         try:
-            return _ask_command_lines()
-        except Blind:
+            return _ask_command_lines(unreadable)
+        except RuntimeError:        # Blind too
             if look == LOOKS - 1:
                 raise
             time.sleep(LOOK_PAUSE)
 
 
-def _ask_command_lines() -> list[str]:
+def _ask_command_lines(unreadable=()) -> list[str]:
     if os.name != "nt":
         lines = []
         for proc in Path("/proc").glob("[0-9]*/cmdline"):
@@ -217,25 +298,94 @@ def _ask_command_lines() -> list[str]:
             except (OSError, ValueError):
                 continue
         return lines
-    ps = ("$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -ErrorAction Stop | "
-          "Where-Object { $_.ProcessId -ne $PID } | "
-          "ForEach-Object { ($_.ProcessId, $_.Name, ([string]$_.CommandLine -replace '[\\r\\n\\t]', ' ')) -join [char]9 }")
     try:
-        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], capture_output=True,
-                             text=True, timeout=120, encoding="utf-8", errors="replace", check=True,
-                             creationflags=0x08000000).stdout
-    except (OSError, subprocess.SubprocessError) as exc:
+        rows = _windows_processes()
+    except (OSError, ValueError, AttributeError) as exc:
         raise RuntimeError(f"Cannot list running processes: {exc}") from exc
+    return readable_lines(rows, os.getpid(), unreadable)
+
+
+def _windows_processes() -> list[tuple]:
+    """(pid, image name, command line or "", names of the programs it runs under) of every process, asked of Windows
+    itself. Takes well under a second; the PowerShell and WMI query it replaces ran past two minutes on a busy PC and
+    could read fewer programs."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Text(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_ushort), ("room", ctypes.c_ushort), ("at", ctypes.c_void_p)]
+
+    class Entry(ctypes.Structure):          # SYSTEM_PROCESS_INFORMATION, the part needed here
+        _fields_ = [("next", ctypes.c_ulong), ("threads", ctypes.c_ulong), ("unused", ctypes.c_longlong * 3),
+                    ("created", ctypes.c_longlong), ("times", ctypes.c_longlong * 2), ("image", Text),
+                    ("priority", ctypes.c_long), ("pid", ctypes.c_size_t), ("parent", ctypes.c_size_t)]
+
+    nt, kernel = ctypes.WinDLL("ntdll"), ctypes.WinDLL("kernel32", use_last_error=True)
+    nt.NtQuerySystemInformation.argtypes = [ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong)]
+    nt.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, *nt.NtQuerySystemInformation.argtypes]
+    kernel.OpenProcess.argtypes, kernel.OpenProcess.restype = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    size, needed = 1 << 20, ctypes.c_ulong(0)
+    for _ in range(8):
+        data = ctypes.create_string_buffer(size)
+        status = nt.NtQuerySystemInformation(5, data, size, ctypes.byref(needed)) & 0xffffffff
+        if status != 0xC0000004:            # STATUS_INFO_LENGTH_MISMATCH: more processes than fit
+            break
+        size = max(size * 2, needed.value + (1 << 16))
+    if status:
+        raise OSError(f"Windows answered {status:#x}")
+
+    def text(of: Text) -> str:
+        return ctypes.wstring_at(of.at, of.length // 2) if of.at and of.length else ""
+
+    found, offset = {}, 0
+    while True:
+        entry = Entry.from_buffer(data, offset)
+        found[entry.pid] = (text(entry.image), entry.parent, entry.created, entry.threads)
+        if not entry.next:
+            break
+        offset += entry.next
+
+    def command(pid: int) -> str | None:
+        """'' when it cannot be read, None when that process has ended."""
+        handle = kernel.OpenProcess(0x1000, False, pid)         # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None if ctypes.get_last_error() == 87 else ""    # no process has this ID any more
+        try:
+            answer = ctypes.create_string_buffer(1 << 17)           # a command line is at most 64 KB
+            if nt.NtQueryInformationProcess(handle, 60, answer, len(answer), ctypes.byref(needed)):
+                return ""
+            return re.sub(r"[\r\n\t]", " ", text(Text.from_buffer(answer)))
+        finally:
+            kernel.CloseHandle(handle)
+
     rows = []
-    for line in out.splitlines():
-        parts = line.split("\t", 2)
-        if len(parts) == 3 and parts[0].strip().isdigit():
-            rows.append((int(parts[0]), parts[1].strip(), parts[2]))
-    return readable_lines(rows, os.getpid())
+    for pid, (name, _, _, threads) in found.items():
+        if not pid or not threads:          # the idle process; one that has ended and is only still being looked at
+            continue
+        line = command(pid)
+        if line is not None:
+            rows.append((pid, name, line, _above(pid, found)))
+    return rows
+
+
+def _above(pid: int, found: dict) -> tuple[str, ...]:
+    """The names of the programs this one runs under, nearest first, from {pid: (name, parent, created, ...)}. A parent
+    that is younger than its child has only been given the ID of one that ended: there the line stops."""
+    names, seen = [], {pid}
+    while True:
+        _, parent, created = found[pid][:3]
+        if parent in seen or parent not in found or not parent or found[parent][2] > created:
+            return tuple(names)
+        seen.add(parent)
+        names.append(found[parent][0])
+        pid = parent
 
 
 def named_by(path: Path, lines: list[str]) -> bool:
-    """Does a command line name this exact folder (or something in it)? E:/x also matches Git Bash's /e/x."""
+    """Does a command line name this exact folder (or something in it)? E:/x also matches Git Bash's /e/x. A program
+    that cannot be read names the folders it can use, and everything in them (Uses)."""
     normalized = str(path).replace("\\", "/").rstrip("/").lower()
     spellings = [re.escape(normalized)]
     drive = re.match(r"([a-z]):/(.*)", normalized)
@@ -243,7 +393,8 @@ def named_by(path: Path, lines: list[str]) -> bool:
         spellings.append("/" + drive[1] + "/" + re.escape(drive[2]))
     # A job often names only a sibling output folder (<worktree>-logs, 2026-11-16 townhomes): that is this folder's job.
     pattern = re.compile("(?:" + "|".join(spellings) + r")(?:-(?:" + "|".join(SIBLING_SUFFIXES) + r"))?(?=$|[/\s\"'])")
-    return any(pattern.search(line) for line in lines)
+    places = _spellings(path) if any(isinstance(line, Uses) for line in lines) else ()
+    return any(pattern.search(line) or (isinstance(line, Uses) and line.covers(places)) for line in lines)
 
 
 def _siblings(path: Path) -> list[Path]:
@@ -416,10 +567,11 @@ def _candidates(root: Path, keep, disposable, guard) -> list[Path]:
 def retain(roots, keep=(), mode: str = "trim", trim_hours: float = 24.0, remove_days: float = 7.0, disposable=(),
            protected=(), backup_dir: str = "", urgent: bool = False, dry_run: bool = False, sizes: bool = False,
            trim_dirs=TRIM_DIRS, lines=None, now: float | None = None, plan_file: str = "", plan_hours: float = 24.0,
-           quarantine_dir: str = "", quarantine_days: float = 7.0, repository: str = "") -> dict:
+           quarantine_dir: str = "", quarantine_days: float = 7.0, repository: str = "", view=None) -> dict:
     """One pass over the folders directly under each root. See the module text for the rules. `keep` and `disposable`
     are folder-name patterns (fnmatch, case-insensitive); `protected` are paths never entered (a folder that is, or
-    holds, one is skipped). `lines` are process command lines (tests); by default they are read once per pass.
+    holds, one is skipped). `lines` are process command lines; by default they are read once per pass. `view` reads them
+    again just before a worktree is moved.
     `plan_file` is where the list of worktrees due for quarantine is kept between passes: without one nothing is ever
     moved. `quarantine_dir` defaults to "fletchery-quarantine" beside each root."""
     summary = {"checked_at": _now_iso(), "mode": mode, "dry_run": bool(dry_run), "urgent": bool(urgent),
@@ -549,7 +701,7 @@ def retain(roots, keep=(), mode: str = "trim", trim_hours: float = 24.0, remove_
                                     summary["quarantined"].append({**entry, "branch": branch, "why": "would be moved"})
                                     block = "would be quarantined now"
                                 else:
-                                    if named_by(resolved, command_lines() if (os.name == "nt" and lines_given is None) else lines):
+                                    if named_by(resolved, view() if view else command_lines() if (os.name == "nt" and lines_given is None) else lines):
                                         raise RuntimeError("Became busy during cleanup")
                                     qroot = Path(quarantine_dir) if quarantine_dir else _quarantine_beside(root)
                                     try:
