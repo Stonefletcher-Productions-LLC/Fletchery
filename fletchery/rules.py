@@ -154,8 +154,10 @@ def base_health(store, repo: str, branch: str, *, required=None, prs=(), issues=
     out["fixes"] = fixes[:5]
     out["issues"] = [{"number": i.get("number"), "title": i.get("title"), "url": i.get("url")} for i in red_issues][:3]
     failing = {n.lower() for n in head["red"]}
-    out["held"] = sum(1 for p in prs if p.get("base") == branch and not p.get("draft")
-                      and failing & {str(n).lower() for n in (p.get("checks") or {}).get("failed") or []})
+    held = [p for p in prs if p.get("base") == branch and not p.get("draft")
+            and failing & {str(n).lower() for n in (p.get("checks") or {}).get("failed") or []}]
+    out["held"] = len(held)
+    out["held_prs"] = [p["number"] for p in held if isinstance(p.get("number"), int)][:30]      # the pull requests counted
     return out
 
 

@@ -26,6 +26,7 @@ const until = async (test, what) => { for (let i = 0; i < 600 && !test(); i++) a
   const browser = await chromium.launch(executablePath ? {executablePath} : {channel: 'msedge'});
   try {
     const page = await browser.newPage();
+    if (process.env.FLETCHERY_SLOW) await (await page.context().newCDPSession(page)).send('Emulation.setCPUThrottlingRate', {rate: Number(process.env.FLETCHERY_SLOW)});
     await page.goto('http://127.0.0.1:' + server.address().port + '/');
     await until(() => summaries >= 2, 'the page keeps asking');
     assert.equal(loads, 1, 'the same version never reloads the page');

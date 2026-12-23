@@ -354,7 +354,14 @@ async function checkAlertRows() {
     assert.match(await text(page, '#listFoot'), /7 open pull requests[\s\S]*1 issue parked until other work lands: #42[\s\S]*3 more agents were active earlier today/);
     assert.ok(await fits(), 'Work fits the phone');
     // The branch that fails: what fails, what started it, the fix, and what fails with it.
-    assert.match(await job1('main is failing'), /main is failing\s*Failing: PR check \/ Compile and test \(Tides\.HighWater[\s\S]*A newer commit is being checked now[\s\S]*Started with\s*#9 Login greeting[\s\S]*Fix on the way\s*#12 Tide tables[\s\S]*Tracked in #42[\s\S]*#20 · #21/);
+    assert.match(await job1('main is failing'), /main is failing\s*Failing: PR check \/ Compile and test \(Tides\.HighWater[\s\S]*A newer commit is being checked now[\s\S]*Started with\s*#9 Login greeting[\s\S]*Fix on the way\s*#12 Tide tables[\s\S]*Tracked in #42[\s\S]*3 open pull requests fail a check with the same name[\s\S]*#13 · #20 · #21/);
+    // The count and the links agree, also when the backend is older and sends only the count.
+    const red = live.bases.find(b => b.held), numbers = red.held_prs;
+    delete red.held_prs;
+    await again();
+    assert.match(await job1('main is failing'), /3 open pull requests fail a check with the same name[\s\S]*#20 · #21 and 1 more/);
+    red.held_prs = numbers;
+    await again();
     // A failed pull request: why, since when, its agent, its alerts, and its way to a release.
     assert.match(await job1('Berth map'), /Failed in Compile and test[\s\S]*Berths\.Lookup[\s\S]*Codex[\s\S]*On its way to a release\s*Written[\s\S]*Quick checks[\s\S]*Build & test[\s\S]*Into main[\s\S]*Staging build[\s\S]*In a release/);
     assert.match(await job1('Photo sizes'), /The machine gave no result; the code is not the cause[\s\S]*Cancelled today[\s\S]*replaced by a newer run of the same check/);

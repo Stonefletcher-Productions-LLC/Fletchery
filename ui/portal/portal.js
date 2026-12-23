@@ -367,9 +367,10 @@
         rest.length ? el('li', {class: 'sub'}, 'Also merged since it last passed: ', ...sep(rest.map(x => prLink(h.repo, x.number)))) : null);
       block('fix', 'Fix on the way', list(h.fixes).length ? h.fixes.map(f => el('li', null, prLink(h.repo, f.number), ' ' + (f.title || '') + ' (' + (CHECKS[f.state] || f.state || 'waiting') + (f.auto_merge ? ', merges by itself' : '') + ')')) : el('li', {text: 'None yet.'}),
         list(h.issues).length ? el('li', null, 'Tracked in ', ...sep(h.issues.map(i => link(i.url, '', '#' + i.number)))) : null);
-      const held = [...new Set(list((live.data || {}).problems).filter(g => g.cause === 'base' && g.repo === h.repo && g.base === h.branch).flatMap(g => g.prs.map(p => p.number)))];
-      if (h.held || held.length) block('held', 'Pull requests with the same failure', el('li', {text: plural(h.held || held.length, 'open pull request fails', 'open pull requests fail') + ' a check with the same name. The causes may differ.'}),
-        held.length ? el('li', null, ...sep(held.map(n => prLink(h.repo, n)))) : null);
+      const held = h.held_prs ? list(h.held_prs) : [...new Set(list((live.data || {}).problems).filter(g => g.cause === 'base' && g.repo === h.repo && g.base === h.branch).flatMap(g => g.prs.map(p => p.number)))];
+      const all = Math.max(h.held || 0, held.length), more = all - held.length;      // an older backend sends only the count
+      if (all) block('held', 'Pull requests failing the same check', el('li', {text: plural(all, 'open pull request fails', 'open pull requests fail') + ' a check with the same name. The causes may differ.'}),
+        held.length ? el('li', null, ...sep(held.map(n => prLink(h.repo, n))), more ? ' and ' + more + ' more' : '') : null);
     }
     for (const g of list(it.problems)) {
       const others = g.prs.filter(p => !(p.repo === it.repo && p.number === it.pr));

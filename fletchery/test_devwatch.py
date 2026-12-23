@@ -300,7 +300,7 @@ class Feed(unittest.TestCase):
         base = s["bases"][0]
         self.assertEqual((base["branch"], base["state"], base["required"]), ("main", "red", True))
         self.assertEqual(base["failing"], [{"name": "Compile and test", "tests": ["Harbor.Town.Fishing"]}])
-        self.assertEqual(base["held"], 1)          # PR #13 fails the same check
+        self.assertEqual((base["held"], base["held_prs"]), (1, [13]))      # PR #13 fails the same check
         blk = [b for b in s["blockers"] if b["kind"] == "base"]
         self.assertEqual(len(blk), 1)
         self.assertEqual(blk[0]["key"], f"base:{REPO}:main")
