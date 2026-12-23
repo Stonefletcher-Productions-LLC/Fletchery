@@ -61,6 +61,28 @@ def _write(path: Path, data: dict, log) -> bool:
         return False
 
 
+class Handled:
+    """The failures someone marked as handled: mark (work.py) -> (when, why or None).
+    The newest are kept."""
+    MOST = 4000
+
+    def __init__(self, path=None, log=None, clock=time.time):
+        self.path, self.log, self.clock = Path(path) if path else None, log or (lambda line: None), clock
+        self._lock = threading.Lock()
+        rows = (_read(self.path, self.log) if self.path else {}).get("handled")
+        self.marks = {k: (v[0], v[1] if isinstance(v[1], str) else None) for k, v in rows.items() if isinstance(v, list) and len(v) == 2 and _number(v[0])} if isinstance(rows, dict) else {}
+
+    def set(self, marks, on: bool = True, why: str | None = None) -> None:
+        with self._lock:
+            new = {k: v for k, v in self.marks.items() if k not in marks}
+            if on:
+                new.update(dict.fromkeys(marks, (self.clock(), why)))
+            new = dict(sorted(new.items(), key=lambda kv: kv[1][0])[-self.MOST:])
+            if self.path and not _write(self.path, {"v": 1, "handled": new}, self.log):
+                raise OSError("This could not be saved, so nothing was marked.")
+            self.marks = new      # swapped whole: a list being made keeps the one it started with
+
+
 def _number(v) -> bool:
     return type(v) in (int, float) and 0 <= v < 1e11
 

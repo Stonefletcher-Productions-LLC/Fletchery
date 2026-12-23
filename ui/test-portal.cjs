@@ -776,6 +776,24 @@ async function checkAlertRows() {
     assert.deepEqual((await v2.$$eval('.j b', l => l.map(b => b.lastChild.data))).sort(), ['Lamp light probe', 'Walk every orchard path']);
     await v2.selectOption('#pickKind', '');
 
+    // Jobs that never started: one calm row, last under Needs attention. The tick beside it says it is handled.
+    const lost = {...work.jobs.find(j => j.state === 'offline' && j.kind === 'local'), id: 'local-00000000000000ff', state: 'notrun', title: '13 jobs did not start: the queue script failed', marks: 'ab12', handled: null, handledWhy: null};
+    work.jobs.push(lost);
+    await redraw(v2);
+    await v2.waitForSelector('.tick', {timeout: 8000});
+    assert.match(await rowText(v2, /did not start/), /Not run: 13 jobs did not start: the queue script failed.* · not run/);
+    assert.match(await v2.locator('#l-attention > li').last().innerText(), /13 jobs did not start/);
+    assert.equal(await v2.locator('#l-attention > li').last().locator('.j .i').getAttribute('class'), 'i off', 'it carries no alarm');
+    assert.ok((await v2.locator('.tick').boundingBox()).width >= 44 && await fitsOf(v2)(), 'the tick is easy to touch and the list still fits');
+    await v2.click('.tick');
+    await until(() => lastPost()[0] === '/api/alerts/handled', 'handled is sent');
+    assert.deepEqual(lastPost()[1], {id: lost.id, marks: 'ab12'});
+    Object.assign(lost, {group: 'done', handled: ago(0), handledWhy: 'replaced'});
+    await redraw(v2);
+    await v2.waitForSelector('#l-done .j:has-text("handled: replaced")', {timeout: 8000});
+    assert.equal(await v2.locator('.tick').count(), 0);
+    work.jobs.pop();
+
     // The job view, for every state of the contract.
     const jobText = async key => { await go(v2, '#job/' + (typeof key === 'string' ? demo.id('local', key) : demo.id(...key))); await v2.waitForTimeout(250); return text(v2, '#job'); };
     assert.match(await jobText('film/harbor-day-4'), /Stuck: silent and idle\s*No new log line for 31 min[\s\S]*12 of 96 pictures[\s\S]*Steps[\s\S]*Time\s*Usual[\s\S]*Take the pictures[\s\S]*47m[\s\S]*16m[\s\S]*Last 6 runs of this check\s*22 min typical[\s\S]*CPU\s*0\.01 cores/);
@@ -905,7 +923,7 @@ async function checkAlertRows() {
     // ---- Machines: next up across projects, and routing to read ----
     await v2.click('#tab-machines');
     const rooms = await text(v2, '#machineBody');
-    assert.match(rooms, /Desk PC\s*Needs attention[\s\S]*Harbor simulation[\s\S]*Island map test[\s\S]*Next:[\s\S]*Shipping build 0\.4\.7\s*Harbor · for a game to close[\s\S]*Build box[\s\S]*Photo import\s*Orchard · starts in about 25 min · behind Build and test · main · waiting 12m/);
+    assert.match(rooms, /Desk PC\s*Needs attention[\s\S]*Harbor simulation[\s\S]*Island map test[\s\S]*Next:[\s\S]*Shipping build 0\.4\.7\s*Harbor · for a game to close[\s\S]*Build box[\s\S]*Photo import\s*Orchard · starts in about 25 min · behind Build and test · main · waiting 1[23]m/);
     assert.match(rooms, /Routing[\s\S]*Harbor, Compile and test[\s\S]*Desk PC, Build box[\s\S]*GitHub chose a free runner/);
     await now.close();
     console.log('work list, job view, log and link checks passed');

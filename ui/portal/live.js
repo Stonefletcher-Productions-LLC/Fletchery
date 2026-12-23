@@ -250,7 +250,7 @@
       queue: it.wait ? {position: wait.position, holder: wait.holder, on: wait.machine, startIn: own ?? null} : line ? {position: line.position, on: line.pool.name === 'any' ? 'any machine' : line.pool.name, startIn: own ?? null, usual: line.pool.wait_p50 ?? null} : null,
       etaSeconds: state === 'running' && !it.slow ? it.now?.left ?? (st.left > 0 ? st.left : null) : null});
   }
-  const severity = r => (r.snoozed ? 20 : 0) + ({base: 0, feed: 0}[r.kind] ?? (r.mood === 'starved' ? 2 : null) ?? {stuck: 1, offline: r.kind === 'runner' ? 6 : 2, running: 3, failed: r.cause === 'own' || !r.cause ? 4 : 5, needs: r.kind === 'issue' ? 8 : 3}[r.state] ?? 7);
+  const severity = r => (r.snoozed ? 20 : 0) + ({base: 0, feed: 0}[r.kind] ?? (r.mood === 'starved' ? 2 : null) ?? {stuck: 1, offline: r.kind === 'runner' ? 6 : 2, running: 3, failed: r.cause === 'own' || !r.cause ? 4 : 5, needs: r.kind === 'issue' ? 8 : 3, notrun: 9}[r.state] ?? 7);
   function order(rows) {
     return rows.sort((a, b) => RANK[a.group] - RANK[b.group] || (
       a.group === 'attention' ? severity(a) - severity(b) || time(a.since) - time(b.since) :
@@ -556,7 +556,8 @@
     const theirs = list(j.actions).filter(a => a && a.id && !(a.id === 'snooze' && it && it.alerts.length)).map(a => {
       const call = a.call && CALL.test(a.call.path) ? {path: a.call.path, body: a.call.data || {}} : null, href = /^https:\/\//.test(a.url || '') ? a.url : a.id === 'open' ? row.url : '';
       const known = call || (href ? {href} : mine.find(x => x.id === a.id) || null);
-      return {...known, ...Object.fromEntries(Object.entries(a).filter(([, v]) => v != null)), ...(known || a.id === 'log' ? {} : {enabled: false, whyNot: a.whyNot || 'This page cannot do this yet.'})};
+      return {...known, ...Object.fromEntries(Object.entries(a).filter(([, v]) => v != null)), ...(known || a.id === 'log' ? {} : {enabled: false, whyNot: a.whyNot || 'This page cannot do this yet.'}),
+        ...(/^handled/.test(a.id) ? {done: call?.body.undo ? 'It is shown under Needs attention again.' : 'Marked as handled. A new failure shows again.'} : {})};
     });
     const acts = j.actions ? theirs.concat(mine.filter(a => !theirs.some(b => same(a, b) || (['cancel', 'retry', 'now'].includes(a.id) && b.id.includes(a.id))))) : mine;
     const own = it ? steps(it) : [], given = list(j.steps);
@@ -586,7 +587,7 @@
     if (last) bits.push('Last log line ' + words(age(last)) + ' ago');
     if (p) bits.push(p);
     if (e.etaSeconds != null) bits.push('About ' + words(e.etaSeconds) + ' left');
-    const head = {stuck: 'Stuck', starved: 'Getting almost no processor time', slow: 'Slow: taking longer than usual', look: 'Running, but it needs a look', failed: 'Failed', offline: 'Not reporting', running: 'Running', waiting: 'Waiting', coding: 'Coding', done: 'Finished', cancelled: 'Cancelled'}[state] || 'State unknown';
+    const head = {stuck: 'Stuck', starved: 'Getting almost no processor time', slow: 'Slow: taking longer than usual', look: 'Running, but it needs a look', failed: 'Failed', notrun: 'Not run', offline: 'Not reporting', running: 'Running', waiting: 'Waiting', coding: 'Coding', done: 'Finished', cancelled: 'Cancelled'}[state] || 'State unknown';
     if (r.state === 'offline') bits.unshift(r.last || r.updatedAt ? 'Its last report came ' + words(age(r.last || r.updatedAt)) + ' ago, so what it does now is unknown' : 'What it does now is unknown');
     return {state: state || 'waiting', head, why: bits.filter(Boolean).map(sentence).join(' ')};
   }

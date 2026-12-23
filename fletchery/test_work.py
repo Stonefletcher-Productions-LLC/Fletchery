@@ -181,6 +181,17 @@ class OneRow(Base):
         self.assertEqual((again["id"], again["state"]), (first["id"], "running"))
         self.assertEqual(self.w.job(again["id"])["facts"]["attempt"], 2)
 
+    def test_a_failed_check_marked_as_handled(self):
+        self.live.prs = {REPO: [pull()]}
+        check = {"id": 70, "name": "Compile and test", "status": "completed", "conclusion": "failure", "completed_at": at(5)}
+        self.live.checks = {(REPO, "a" * 40): [check]}
+        r = self.one()
+        self.w.handle(r["id"], r["marks"])
+        r = self.one()
+        self.assertEqual((r["group"], r["state"]), ("waiting", "failed"))      # the pull request is still open
+        self.live.checks = {(REPO, "a" * 40): [{**check, "id": 71}]}            # it ran again and failed again
+        self.assertEqual(self.one()["group"], "attention")
+
     def test_a_newer_run_of_the_same_check_replaces_a_failure(self):
         old = run(5, "completed", conclusion="failure", event="push", head_branch="main", pull_requests=[], updated_at=at(90))
         self.live.runs = {REPO: [old, run(6, "completed", conclusion="success", event="push", head_branch="main", pull_requests=[])]}
@@ -269,7 +280,7 @@ class Alerts(Base):
         j = self.w.job(rid)
         self.assertEqual(j["failures"], [{"name": "Boats float", "message": "In Compile and test"}])
         self.assertEqual(j["verdict"]["why"], "Failing: Compile and test. A fix is in line: #14. 2 open pull requests fail a check with the same name.")
-        self.assertEqual(([a["id"] for a in j["actions"]], j["facts"]["commit"]), (["rerun-9", "open", "snooze"], "a" * 40))
+        self.assertEqual(([a["id"] for a in j["actions"]], j["facts"]["commit"]), (["rerun-9", "open", "snooze", "handled"], "a" * 40))
         self.assertEqual(self.w.job(work.work_id("run", f"{REPO}/9"))["id"], rid)                  # the run's own id still opens it
         self.assertEqual(self.w.id_of_alert(f"base:{REPO}:main"), rid)
 
@@ -324,7 +335,7 @@ class Alerts(Base):
 
     def test_an_alert_rule_that_is_off_still_has_a_row_without_a_snooze(self):
         rows = self.look({"key": f"flow:{REPO}", "kind": "flow", "repo": REPO}, told=False)
-        self.assertEqual((rows[0]["kind"], rows[0]["snoozed"], self.w.job(rows[0]["id"])["actions"]), ("flow", None, []))
+        self.assertEqual((rows[0]["kind"], rows[0]["snoozed"], [a["id"] for a in self.w.job(rows[0]["id"])["actions"]]), ("flow", None, ["handled"]))
 
     def test_a_summary_project_says_no_more_than_that(self):
         self.make(conf={"detail": {"Lantern": "summary"}})
@@ -340,6 +351,30 @@ class Alerts(Base):
         for key in (f"label:{OTHER}:3", f"flow:{OTHER}", f"base:{OTHER}:PRIVATE"):
             self.assertIsNone(self.w.id_of_alert(key))
         self.assertTrue(self.w.id_of_alert("feed"))
+
+
+    def test_an_alert_marked_as_handled_returns_when_it_starts_again(self):
+        def look(first, *more):
+            rows = [{"kind": "stuck", "key": k, "title": k, "detail": "", "url": "", "since": at(m), "repo": "", "first": first} for m, k in enumerate(("disk:TIDE-01:E:", *more))]
+            return self.one({"blockers": rows, "alerts": {"firing": rows, "pending": []}})
+        r = look(5.0)
+        self.w.handle(r["id"], r["marks"])
+        self.assertEqual(look(5.0)["group"], "done")
+        self.assertEqual(look(5.0, "commit:tide-01")["group"], "attention")      # another alert of the same machine
+        self.assertEqual(look(9.0)["group"], "attention")
+
+    def test_runs_without_jobs_are_one_quiet_row(self):
+        old = {"status": "queued", "event": "push", "pull_requests": [], "updated_at": at(3000), "created_at": at(3000)}
+        self.live.runs = {REPO: [run(i, **{**old, "head_branch": f"b{i}"}) for i in (5, 6)]}
+        self.live.jobs = {5: [], 6: []}
+        r = self.one()
+        self.assertEqual((r["title"], r["group"], r["state"], r["since"], r["marks"]), ("2 runs without jobs", "waiting", "waiting", at(3000), None))
+        j = self.w.job(r["id"])
+        self.assertEqual((j["verdict"]["head"], len([a for a in j["actions"] if a["id"].startswith("cancel-")])), ("Nothing runs for them", 2))
+        self.assertEqual(self.w.job(work.work_id("run", f"{REPO}/5"))["id"], r["id"])
+        self.live.jobs = {5: []}      # the jobs of 6 were not read: nothing is known about it
+        self.assertEqual(sorted(x["title"] for x in self.rows())[0], "A run without jobs")
+        self.assertEqual(len(self.view["jobs"]), 2)
 
 
 class Queue(Base):
@@ -768,6 +803,76 @@ class Local(Base):
                                     "activities": [{"title": "Film the harbor", "since": at(20), "reservation_holder": True, "alive": True}]}]})
         self.assertEqual(r["kind"], "local")
 
+    def not_run(self, jid, ended=60.0, **over):
+        self.put(jid, **{"title": f"Film {jid}", "state": "failed", "startedAt": None, "queuedAt": at(200), "endedAt": at(ended), "updatedAt": at(0), "pid": None,
+                         "pidStartedAt": None, "verdict": "The queue script failed", "exitCode": 99, **over})
+        self.now += 10
+
+    def test_what_never_started_is_not_run_and_one_cause_is_one_row(self):
+        self.not_run("a", 60)
+        r = self.one()
+        self.assertEqual((r["state"], r["group"], r["title"]), ("notrun", "attention", "Film a"))
+        j = self.w.job(r["id"])
+        self.assertEqual((j["verdict"]["head"], j["verdict"]["why"], j["failures"]), ("Not run", "It never started: The queue script failed", []))
+        for jid, ended, over in (("b", 59, {}), ("c", 56, {}), ("late", 30, {}), ("other", 60, {"verdict": "No disk space"}), ("ran", 60, {"startedAt": at(70)}),
+                                 ("unsure", 60, {"queuedAt": None})):
+            self.not_run(jid, ended, **over)
+        got = {x["title"]: x["state"] for x in self.rows()}
+        self.assertEqual(got, {"3 jobs did not start: The queue script failed": "notrun", "Film late": "notrun", "Film other": "notrun", "Film ran": "failed", "Film unsure": "failed"})
+        self.assertEqual([x["state"] for x in self.view["jobs"]][:2], ["failed", "failed"])      # what really failed comes first
+        j = self.w.job(r["id"])      # a member's own id opens the row it is in
+        self.assertEqual(j["verdict"]["why"], "These 3 jobs never started: The queue script failed")
+        self.assertEqual([(s["name"], s["state"], s["seconds"]) for s in j["steps"]], [(f"Film {x}", "notrun", None) for x in "abc"])
+        self.assertEqual([a["label"] for a in j["actions"]], ["Mark all 3 as handled", "Handled: replaced", "Handled: withdrawn"])
+
+    def test_put_in_line_again_is_no_news_also_when_withdrawn(self):
+        for state, extra in (("done", {"startedAt": at(20)}), ("cancelled", {}), ("waiting", {"endedAt": None})):
+            with self.subTest(state=state):
+                self.not_run("a")
+                self.not_run("a2", 10, title="Film a", state=state, queuedAt=at(30), **extra)
+                self.assertEqual({r["group"] for r in self.rows()} & {"attention"}, set())
+        self.not_run("a2", 90, title="Film a", state="cancelled", queuedAt=at(300))      # withdrawn before: says nothing about this one
+        self.assertIn("attention", {r["group"] for r in self.rows()})
+        self.not_run("a", startedAt=at(65))      # it ran and failed: only a later result replaces that
+        self.not_run("a2", 10, title="Film a", state="cancelled", queuedAt=at(30))
+        self.assertIn(("failed", "attention"), {(r["state"], r["group"]) for r in self.rows()})
+
+    def test_handled_hides_only_what_was_seen(self):
+        for jid in "ab":
+            self.not_run(jid)
+        self.make(state=self.tmp.name)
+        r = self.one()
+        self.not_run("c")
+        self.rows()
+        with self.assertRaises(ValueError):      # a third failed since the page was read
+            self.w.handle(self.view["jobs"][0]["id"], r["marks"])
+        r = self.one()
+        self.assertEqual(self.w.handle(r["id"], r["marks"], why=" replaced\n")["count"], 3)
+        self.make(state=self.tmp.name)            # kept in the state folder
+        r = self.one()
+        self.assertEqual((r["group"], r["state"], r["handledWhy"], bool(r["handled"])), ("done", "notrun", "replaced", True))      # never shown as passed
+        self.assertEqual([a["id"] for a in self.w.job(r["id"])["actions"]], ["handled"])
+        self.not_run("d")
+        self.assertEqual({(x["title"], x["group"]) for x in self.rows()}, {("Film d", "attention"), (r["title"], "done")})
+        self.not_run("a", 5)                       # the same job fails anew
+        self.assertEqual({(x["title"], x["group"]) for x in self.rows()} & {("Film a", "attention")}, {("Film a", "attention")})
+        done = next(x for x in self.rows() if x["group"] == "done")
+        self.w.handle(done["id"], done["marks"], undo=True)
+        self.assertEqual({x["group"] for x in self.rows()}, {"attention"})
+        for wid, marks in (("nope", ""), (done["id"], ""), (done["id"], "x")):
+            with self.assertRaises(ValueError):
+                self.w.handle(wid, marks)
+
+    def test_a_summary_project_keeps_the_reason_to_itself(self):
+        for jid in "ab":
+            self.not_run(jid, source="lantern", project="Lantern", verdict="PRIVATE-VERDICT")
+        self.make(conf={"detail": {"Lantern": "summary"}})
+        r = self.one()
+        self.assertEqual((r["title"], r["state"], r["marks"]), ("2 jobs did not start", "notrun", None))
+        self.assertNotIn("PRIVATE", json.dumps([self.view, self.w.job(r["id"])]))
+        with self.assertRaises(ValueError):
+            self.w.handle(r["id"], work.digest(self.w._find(r["id"])[0].marks))
+
     def test_times_are_remembered(self):
         for i in range(3):
             self.put(f"old-{i}", state="done", startedAt=at(100 + i), endedAt=at(85 + i))
@@ -975,11 +1080,11 @@ class Fixture(unittest.TestCase):
         row = t.one()
         self.assertEqual(set(f["work"]), set(t.view))
         for r in f["work"]["jobs"]:
-            self.assertEqual(set(r) - {"detail"} | {"progress"}, set(row), r["title"])      # a field added later may be missing there
+            self.assertEqual(set(r) - {"detail"} | {"progress", "marks", "handled", "handledWhy"}, set(row), r["title"])      # a field added later may be missing there
             self.assertIn(r["group"], work.GROUPS)
             self.assertRegex(r["id"], work.ID)
         self.assertEqual({r["group"] for r in f["work"]["jobs"]}, set(work.GROUPS))
-        f["jobs"] = {k: {"progress": None, **j} for k, j in f["jobs"].items()}
+        f["jobs"] = {k: {"progress": None, "marks": None, "handled": None, "handledWhy": None, **j} for k, j in f["jobs"].items()}
         full = t.w.job(row["id"])
         for j in f["jobs"].values():
             self.assertEqual(self.shape(j), self.shape(full), j["title"])

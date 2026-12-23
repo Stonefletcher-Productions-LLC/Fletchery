@@ -53,7 +53,7 @@ A made-up example of every answer in this section is in `fletchery/fixtures/work
 |---|---|
 | `id` | Stays the same across refreshes and re-runs. When a branch gets its pull request, the old id still finds it |
 | `group` | `attention`, `running`, `waiting`, `coding`, `done`: also the order of the rows. `done` holds today's work |
-| `state` | `stuck`, `failed`, `offline`, `running`, `waiting`, `coding`, `done`, `cancelled`, or `needs`: an alert that needs someone |
+| `state` | `stuck`, `failed`, `offline`, `running`, `waiting`, `coding`, `done`, `cancelled`, `notrun` (a local job that failed before it started), or `needs`: an alert that needs someone |
 | `kind` | `pr`, `run`, `build`, `local`, `machine`, `agent`, and for alerts `base` (a branch that fails or waits for its checks, with its failed runs), `issue`, `flow` (nothing merges), `runner`, `feed` (GitHub cannot be read) and `alert` (any other). `workKind` is a local job's own word for it |
 | `title`, `project`, `repo`, `pr`, `branch`, `base`, `url`, `version` | What it is |
 | `step`, `since`, `last`, `machine`, `waitingFor` | Where it stands, since when, its last activity, where it runs, what it waits for |
@@ -61,8 +61,19 @@ A made-up example of every answer in this section is in `fletchery/fixtures/work
 | `agents` | `[{"name", "state", "since", "note"}]`; `state` is `working`, `waiting`, `idle` or `pushed` |
 | `health`, `note` | The verdict's state (below), and its headline when the row needs attention |
 | `snoozed` | Until when, when every alert about it is snoozed |
+| `marks` | Names the failures that put the row in `attention`, for "Mark as handled"; `null` when there are none |
+| `handled`, `handledWhy` | When someone marked those failures as handled, and their word for why. The row is then outside `attention`, with the `state` it had |
 | `stale` | Seconds since this was last confirmed |
 | `detail` | `summary` for a project that shows only a summary ([LOCAL-JOBS.md](LOCAL-JOBS.md#projects-that-show-only-a-summary)) |
+
+Local jobs of one source and project that never started, and ended within five minutes of the last one for the same reason,
+are one row. Its steps are the jobs, and their own ids still find it. When the same work was put in line again later, the
+row moves to `done`, also when that was withdrawn.
+
+`POST /api/alerts/handled` with `{"id", "marks"}` marks a row as handled, with `"undo": true` it takes that back, and `"why"`
+is an optional word or two such as `replaced` or `withdrawn`. It has the checks of every other control and changes only
+this list: nothing is deleted, no alert is snoozed and GitHub is not told. When more has failed since the page read `marks`,
+it is refused. A new failure of the same job is not marked, so it shows. The marks are in `<state dir>/handled.json`.
 
 Work that does not run on GitHub is described in [LOCAL-JOBS.md](LOCAL-JOBS.md).
 

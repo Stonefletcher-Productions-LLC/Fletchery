@@ -515,7 +515,8 @@ class Feed(unittest.TestCase):
             self.assertNotIn(8, waiting())
         run["status"] = "pending"
         run["updated_at"] = ago(2000)
-        self.assertIn(f"jobless:{REPO}:8", [b["key"] for b in w.snapshot()["blockers"]])
+        self.assertFalse([b for b in w.snapshot()["blockers"] if b["key"].endswith(":8")])      # nobody can act on it: the Work list says it once
+        self.assertNotIn(8, waiting())
         w.partial_jobs[REPO] = {(8, 1)}
         self.assertIn(8, waiting())
         w.partial_jobs.clear()
@@ -535,7 +536,7 @@ class Feed(unittest.TestCase):
         s = w.snapshot()
         self.assertEqual(s["counts"]["queued"], queued - 1)
         self.assertNotIn(8, [r["id"] for r in s["runs"]])
-        self.assertIn(f"jobless:{REPO}:8", [b["key"] for b in s["blockers"]])
+        self.assertFalse([b for b in s["blockers"] if b["key"].endswith(":8")])
         w.partial_jobs[REPO] = {(8, 1)}
         self.assertEqual(w.snapshot()["counts"]["queued"], queued)
         w.partial_jobs.clear()

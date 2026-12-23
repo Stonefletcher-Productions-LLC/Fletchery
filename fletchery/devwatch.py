@@ -143,6 +143,11 @@ def set_agents(conf) -> list:
     return notes
 
 
+def empty_run(run: dict, jobs, partial: bool, at: float | None = None) -> bool:
+    """A run GitHub has kept in line for at least a day although it has no jobs. `jobs` is None when they were not read."""
+    return run.get("status") in ("queued", "pending") and jobs == [] and not partial and _age(run.get("updated_at"), at) >= 86400
+
+
 def _latest_checks(cr: list) -> list:
     """The newest check run per name on a commit: a re-run (queued, running or passed) replaces the failure before it."""
     best = {}
@@ -1507,11 +1512,7 @@ class DevWatch:
                         and jobs_by.get(r["id"]) == []
                         and (r["id"], r.get("run_attempt") or 1) not in partial_jobs.get(repo, ())):
                     row["no_jobs"] = True
-                    if row["status"] in ("queued", "pending") and _age(row["updated"], at) >= 86400:
-                        block("stuck", f"{row['name']}: GitHub lists no jobs",
-                              f"{repo} reports this run as {row['status']} without an update for at least a day. "
-                              "There is no job for a runner to pick up.", row["url"], row["updated"],
-                              f"jobless:{repo}:{row['id']}", repo)
+                    if empty_run(r, [], False, at):      # nobody can act on it: the Work list says it once (work.py)
                         continue
                 heads = open_heads.get(repo)
                 row["pr_closed"] = bool(row["status"] in ACTIVE and row["event"].startswith("pull_request") and heads is not None
