@@ -264,8 +264,9 @@ def holder(record: dict | None) -> str:
 
 
 def reclaim(paths: Paths) -> str:
-    """Ask the shared PowerShell code to clear a hold whose process is gone. It first makes sure nothing still runs from
-    the job's folders. Returns what it said, "" when it could not run. The hold stays unless that was safe."""
+    """Ask the shared PowerShell code to clear a hold whose process is gone. It first makes sure that its work is gone
+    too: the job object of a `run` ("bound" in the hold), or else everything in the job's folders. Only that code decides,
+    so there is one rule. Returns what it said, "" when it could not run. The hold stays unless that was safe."""
     script = Path(__file__).resolve().with_name("fletchery-queue.ps1")
     if not WINDOWS or not script.exists():
         return ""

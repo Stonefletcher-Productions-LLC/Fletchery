@@ -1,4 +1,4 @@
-# FletcheryQueue-Version: 1.1.0
+# FletcheryQueue-Version: 1.2.0
 # The Fletchery queue: one heavy job at a time on this PC, across every project. docs/QUEUE.md explains it.
 #
 # This file is self-contained (Windows PowerShell 5.1 or newer, no other file needed), so a project may carry its own
@@ -16,12 +16,18 @@
 # Safety rules. Anything that cannot be read or taken is treated as "in use": nothing starts. A hold never expires by
 # time. It is reclaimed only when its process is gone (process ID and start time) and nothing still runs from, or locks
 # binaries in, the folders it named. Release needs the hold's own token.
+#
+# A hold with "bound" was taken by `fletchery-queue.ps1 run`. It names the Windows job object the run's program is in,
+# which Windows ends together with the run. When both the run and that object are gone, so is all the work, and the
+# folders prove nothing more: another program that only names them must not keep the PC taken for everyone.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $script:FreshMinutes = 3.0
 $script:DefaultWaitMinutes = 480.0      # one job can keep the PC for hours; machine_queue.py has the same
 $script:ReportMinutes = 5.0            # a waiting run says where it stands at least this often
+$script:SettleMilliseconds = 2000     # between the two looks at a killed run's job object
+$script:BoundName = '^Global\\FletcheryQueue-[0-9a-f]{32}$'
 $script:TicketName = '^[0-9]-\d{8}T\d{13}Z-[0-9a-f]+\.json$'
 # New variable -> the older name that still works.
 $script:Alias = @{
@@ -282,13 +288,52 @@ function Assert-FletcheryQueueWorkspacesFree {
     }
 }
 
+function Test-JobObjectGone([string]$Name) {
+    # $true only when Windows says that no object has this name. Every other answer, "access denied" too, means it may
+    # still be there. The name is a Global one, so every session, also a service's, looks in the same place.
+    if (-not ('FletcheryQueueLook' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class FletcheryQueueLook {
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr OpenJobObject(uint access, bool inherit, string name);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static int Error(string name) { // 0 when it is there
+        IntPtr job = OpenJobObject(0x4, false, name); // JOB_OBJECT_QUERY
+        if (job == IntPtr.Zero) { int error = Marshal.GetLastWin32Error(); return error == 0 ? -1 : error; }
+        CloseHandle(job);
+        return 0;
+    }
+}
+'@
+    }
+    return ([FletcheryQueueLook]::Error($Name) -eq 2)      # ERROR_FILE_NOT_FOUND
+}
+
+function Get-BoundJob($Record) {
+    # The job object of a hold that `run` took on this machine, or '' for any other hold: that one keeps the strict rule.
+    $Name = Get-Field $Record 'bound'
+    if ($Name -is [string] -and $Name -cmatch $script:BoundName -and (Get-Field $Record 'host') -eq [Environment]::MachineName) { return $Name }
+    return ''
+}
+
+function Assert-BoundJobGone([string]$Name) {
+    if (-not (Test-JobObjectGone $Name)) { throw 'The run is gone, but the Windows job object with its program may still be there; hold retained.' }
+}
+
 function Clear-FletcheryQueueStaleHold {
-    # Removes the hold only when a local run took it, that process is gone and its folders are clear. Returns a line
-    # that says so, or nothing when there was nothing to remove. Throws when the hold must stay.
+    # Removes the hold only when a local run took it, that process is gone, and so is its work: its job object (a hold
+    # with "bound"), or everything in its folders (any other). Returns a line that says so, or nothing when there was
+    # nothing to remove. Throws when the hold must stay.
     param([Parameter(Mandatory)][string]$LeaseFile)
     $Record = Read-FletcheryQueueHold -LeaseFile $LeaseFile
     if (-not $Record -or (Get-Field $Record 'owner') -ne 'local' -or (Test-FletcheryQueueHoldAlive $Record)) { return }
-    Assert-FletcheryQueueWorkspacesFree -Workspace @(Get-Field $Record 'workspaces')
+    $Bound = Get-BoundJob $Record
+    if ($Bound) {
+        # Windows ends the programs in the job object when it goes. Give the last of them a moment, and look again below.
+        Assert-BoundJobGone $Bound
+        [Threading.Thread]::Sleep($script:SettleMilliseconds)
+    } else { Assert-FletcheryQueueWorkspacesFree -Workspace @(Get-Field $Record 'workspaces') }
     # One reclaimer at a time: without this, a slow one could remove the hold a quick one has just made way for.
     $Guard = $null
     try { $Guard = New-Object IO.FileStream ("$LeaseFile.reclaim"), ([IO.FileMode]::OpenOrCreate), ([IO.FileAccess]::ReadWrite), ([IO.FileShare]::None), 1, ([IO.FileOptions]::DeleteOnClose) }
@@ -296,23 +341,27 @@ function Clear-FletcheryQueueStaleHold {
     try {
         $Again = Read-FletcheryQueueHold -LeaseFile $LeaseFile
         if (-not $Again -or [string](Get-Field $Again 'token') -ne [string](Get-Field $Record 'token')) { return }
+        if ($Bound) { if (Test-FletcheryQueueHoldAlive $Again) { return }; Assert-BoundJobGone $Bound }
         Remove-HoldFile $LeaseFile
     } finally { $Guard.Dispose() }
-    return "Reclaimed a stale hold: $(Get-FletcheryQueueHolderText $Record) is no longer running and its workspace is clear."
+    return "Reclaimed a stale hold: $(Get-FletcheryQueueHolderText $Record) is no longer running and $(if ($Bound) { 'Windows ended everything it started' } else { 'its workspace is clear' })."
 }
 
 function New-FletcheryQueueHold {
     # Takes the PC now for a local run, or throws ("HELD: <who>" when someone has it). Does not look at the line: use
-    # Enter-FletcheryQueue for that. -ProcessId is the process whose life is the hold's life.
+    # Enter-FletcheryQueue for that. -ProcessId is the process whose life is the hold's life. -Bound: see
+    # Enter-FletcheryQueue.
     param([Parameter(Mandatory)][string]$LeaseFile, [Parameter(Mandatory)][string[]]$Workspace, [string]$Purpose = 'a local run',
-          [string]$Project = '', [int]$ProcessId = $PID)
+          [string]$Project = '', [int]$ProcessId = $PID, [string]$Bound = '')
     $Paths = Get-WorkspacePaths $Workspace
+    if ($Bound -and ($ProcessId -ne $PID -or $Bound -cnotmatch $script:BoundName -or (Test-JobObjectGone $Bound))) { throw '-Bound needs the job object that this process has just made for its program.' }
     $Owner = Get-Process -Id $ProcessId
     $Token = [guid]::NewGuid().ToString('N')
     $Record = @{ schemaVersion = 1; owner = 'local'; runId = 'local'; attempt = '0'; token = $Token; pid = $ProcessId
         processStartUtc = $Owner.StartTime.ToUniversalTime().ToString('o'); host = [Environment]::MachineName; user = [Environment]::UserName
         purpose = $Purpose; workspaces = $Paths; acquiredUtc = [datetime]::UtcNow.ToString('o') }
     if ($Project) { $Record.project = $Project }
+    if ($Bound) { $Record.bound = $Bound }
     $Notes = @()
     for ($Try = 0; $Try -lt 3; $Try++) {
         try { Write-NewHold $LeaseFile $Record; return [pscustomobject]@{ Token = $Token; Notes = $Notes } }
@@ -475,8 +524,12 @@ function Enter-FletcheryQueue {
     # -Force does not wait and runs on without the PC when it is taken. That is a person's decision, never a default.
     # -SkipLine is for a step of a job that already waited its turn. -AheadOf and -Pause replace how this looks at the
     # line and how it waits, for a program that keeps its own ticket or must be able to stop waiting.
+    #
+    # -Bound is for `fletchery-queue.ps1 run` alone: the job object that ends its program together with this process. Do
+    # not pass it from anywhere else. Work outside that object would then run on while the next job starts.
     param([string]$Purpose = 'a local run', [string]$Project = '', [string[]]$Workspace = @(), [double]$WaitMinutes = -1, [double]$PollSeconds = 15,
-          [ValidateRange(0, 9)][int]$Rank = 2, [switch]$Force, [switch]$SkipLine, $Paths, [int]$ProcessId = $PID, [scriptblock]$AheadOf, [scriptblock]$Pause)
+          [ValidateRange(0, 9)][int]$Rank = 2, [switch]$Force, [switch]$SkipLine, $Paths, [int]$ProcessId = $PID, [scriptblock]$AheadOf, [scriptblock]$Pause,
+          [string]$Bound = '')
     if (-not $Paths) { $Paths = Get-FletcheryQueuePaths }
     $Label = Get-FletcheryQueueSetting PURPOSE
     if ($Label -and $Purpose -notlike "$([Management.Automation.WildcardPattern]::Escape($Label))*") { $Purpose = "${Label}: $Purpose" }
@@ -511,7 +564,7 @@ function Enter-FletcheryQueue {
                         if ($Ahead.Count) { throw "HELD: $($Ahead[0].Purpose), which is first of $($Ahead.Count) queued ahead of this run" }
                     }
                 }
-                $Taken = New-FletcheryQueueHold -LeaseFile $Paths.LeaseFile -Workspace $Workspace -Purpose $Purpose -Project $Project -ProcessId $ProcessId
+                $Taken = New-FletcheryQueueHold -LeaseFile $Paths.LeaseFile -Workspace $Workspace -Purpose $Purpose -Project $Project -ProcessId $ProcessId -Bound $Bound
                 break
             } catch {
                 $Busy = $_.Exception.Message -like 'HELD:*'

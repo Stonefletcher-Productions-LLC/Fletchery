@@ -315,11 +315,126 @@ try {
     Assert ((Invoke-Cli 'setup' 'c-setup0') -eq 1) 'setup makes you say which folder'
     Assert ((Invoke-Cli 'setup -New' 'c-setup1') -eq 0 -and (Invoke-Cli 'status' 'c-ready') -eq 0) 'setup -New gives a new machine its queue'
 
+    # ---- a run that was killed with everything around it ----
+    # Its hold names the job object of its program ("bound"). When that is gone nothing of the run can be left, so a
+    # process that only names the folder, or an Unreal of another account, no longer keeps the PC taken.
+    Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class QueueTestJob {
+    [StructLayout(LayoutKind.Sequential)] struct Security { public int size; public IntPtr descriptor; public int inherit; }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateJobObject(ref Security security, string name);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr OpenJobObject(uint access, bool inherit, string name);
+    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string text, int revision, out IntPtr descriptor, IntPtr size);
+    [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+    public static IntPtr Open(string name) { return OpenJobObject(4, false, name); }
+    public static IntPtr Create(string name, string sddl) {
+        Security security = new Security(); security.size = Marshal.SizeOf(typeof(Security));
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, 1, out security.descriptor, IntPtr.Zero)) throw new Exception("descriptor");
+        return CreateJobObject(ref security, name);
+    }
+}
+"@
+    $Q = New-Folder 'killed'; $Paths = Get-FletcheryQueuePaths -Folder $Q; $Work = New-Folder 'killed-work'
+    function New-BoundName { return "Global\FletcheryQueue-$([guid]::NewGuid().ToString('N'))" }
+    function Start-Run([string]$Label) {
+        # A run whose program starts a child. Returns the run, its hold and the IDs of the two.
+        $Ids = Join-Path $Root "$Label.ids"; $Script = Join-Path $Root "$Label.ps1"
+        "`$C = Start-Process powershell.exe -ArgumentList '-NoProfile -Command Start-Sleep 300' -WindowStyle Hidden -PassThru; Set-Content -LiteralPath '$Ids' `"`$PID `$(`$C.Id)`"; Start-Sleep 300" | Set-Content -LiteralPath $Script
+        $Run = Start-Hidden $Shell "$Base run -Folder `"$Q`" -Purpose $Label -WorkingDirectory `"$Work`" -Executable `"$Windows`" -Arguments `"-NoProfile -ExecutionPolicy Bypass -File $Script`"" $Label
+        Wait-Until { (Test-Path $Ids) -and (Get-Content $Ids) } "$Label's program"
+        return [pscustomobject]@{ Run = $Run; Hold = (Read-FletcheryQueueHold -LeaseFile $Paths.LeaseFile); Ids = @((Get-Content $Ids) -split ' ' | ForEach-Object { [int]$_ }) }
+    }
+    function Test-Running([int[]]$Ids) { return @(Get-Process -Id $Ids -ErrorAction SilentlyContinue).Count }
+    $Names = Start-Hidden $Shell "-NoProfile -Command `"Start-Sleep 600; '$Work\x'`"" 'names'       # has nothing to do with the run
+    $Mock = ${function:global:Get-CimInstance}
+    ${function:global:Get-CimInstance} = { CimCmdlets\Get-CimInstance @args; [pscustomobject]@{ ProcessId = 1; ParentProcessId = 0; Name = 'UnrealEditor-Cmd.exe'; CommandLine = ''; ExecutablePath = '' } }
+
+    $One = Start-Run 'k-tree'
+    Assert ($One.Hold.bound -cmatch '^Global\\FletcheryQueue-[0-9a-f]{32}$' -and $One.Hold.schemaVersion -eq 1) 'the hold of run names its job object'
+    Assert (-not (Clear-FletcheryQueueStaleHold -LeaseFile $Paths.LeaseFile) -and (Test-Path -LiteralPath $Paths.LeaseFile)) 'a live run is never cleared'
+    foreach ($Id in @($One.Run.Id) + $One.Ids) { Stop-Process -Id $Id -Force -ErrorAction SilentlyContinue }
+    $Text = @(& { $script:After = Enter-FletcheryQueue -Paths $Paths -Purpose 'after a kill' -Workspace $Work -WaitMinutes 1 -PollSeconds 0.2 } 6>&1 | ForEach-Object { "$_" }) -join ' '
+    Assert ($After.Owned -and $Text -match 'Windows ended everything it started') 'the hold of a killed run is cleared, whoever else names its folder'
+    Assert (-not ([IO.File]::ReadAllText($Paths.LeaseFile) -match 'bound')) 'a script that takes the PC is not bound'
+    Exit-FletcheryQueue $After
+
+    # The run is gone, but its program is not: someone else has the job object open.
+    $Two = Start-Run 'k-held'
+    $Handle = [QueueTestJob]::Open($Two.Hold.bound)
+    Assert ($Handle -ne [IntPtr]::Zero) 'the job object is there while the run is'
+    Stop-Process -Id $Two.Run.Id -Force; $Two.Run.WaitForExit()
+    $E = Get-Failure { Clear-FletcheryQueueStaleHold -LeaseFile $Paths.LeaseFile }
+    Assert ($E -and $E.Exception.Message -match 'job object' -and (Test-Running $Two.Ids) -eq 2 -and (Test-Path -LiteralPath $Paths.LeaseFile)) 'a hold stays while its program still runs, also when the run is gone'
+    $null = [QueueTestJob]::CloseHandle($Handle)
+    Assert ([bool](Clear-FletcheryQueueStaleHold -LeaseFile $Paths.LeaseFile) -and (Test-Running $Two.Ids) -eq 0) 'and is cleared once Windows has ended it'
+
+    # Killed after it took the PC and before it started its program; several runs find it at once.
+    $Early = Join-Path $Root 'early.ps1'
+    "Import-Module '$(Join-Path $Source 'FletcheryQueue.psm1')' -DisableNameChecking
+Add-Type -MemberDefinition '[DllImport(`"kernel32.dll`", CharSet=CharSet.Unicode)] public static extern IntPtr CreateJobObject(IntPtr a, string n);' -Name J -Namespace T
+`$Name = '$(New-BoundName)'; `$null = [T.J]::CreateJobObject([IntPtr]::Zero, `$Name)
+`$null = Enter-FletcheryQueue -Paths (Get-FletcheryQueuePaths -Folder '$Q') -Purpose early -Workspace '$Work' -WaitMinutes 1 -Bound `$Name
+Start-Sleep 300" | Set-Content -LiteralPath $Early
+    $Run = Start-Hidden $Shell "-NoProfile -ExecutionPolicy Bypass -File `"$Early`"" 'k-early'
+    Wait-Until { Test-Path -LiteralPath $Paths.LeaseFile } 'the run without a program'
+    $Log = New-Folder 'killed-log'
+    $All = @(1..3 | ForEach-Object { Start-Worker $Q "finds$_" $Log -HoldMs 300 })
+    Wait-Until { @(Get-FletcheryQueueTickets $Paths).Count -eq 3 } 'three runs in line'
+    Stop-Process -Id $Run.Id -Force
+    foreach ($Process in $All) { if (-not $Process.WaitForExit(120000)) { throw 'FAILED: a worker did not end' } }
+    Assert (@(Get-Order $Log).Count -eq 6) 'a run killed before its program started blocks nobody'
+    Assert-OneAtATime $Log 'and runs that find it together still go one at a time'
+
+    # What the field may and may not do. Every one of these holds is dead, and its folder is still named by a process.
+    function Set-Hold([hashtable]$More) { $Dead = Get-DeadHold $Work; $Dead.host = [Environment]::MachineName; foreach ($Key in $More.Keys) { $Dead[$Key] = $More[$Key] }; Write-Json $Paths.LeaseFile $Dead }
+    function Test-Stays([string]$Why, [string]$Message) {
+        $E = Get-Failure { Clear-FletcheryQueueStaleHold -LeaseFile $Paths.LeaseFile }
+        Assert ($E -and $E.Exception.Message -match $Why -and (Test-Path -LiteralPath $Paths.LeaseFile)) $Message
+    }
+    $Strict = 'remains|Cannot inspect'
+    Set-Hold @{}; Test-Stays $Strict 'a hold without the field keeps the strict rule'
+    foreach ($Bad in 'yes', '', 'Local\FletcheryQueue-0123456789abcdef0123456789abcdef', 'Global\FletcheryQueue-1', $true) { Set-Hold @{ bound = $Bad }; Test-Stays $Strict "so does one with a field that says '$Bad'" }
+    Set-Hold @{ bound = (New-BoundName); host = 'NODE-01' }; Test-Stays $Strict 'and one from another machine'
+    $Name = New-BoundName; $Handle = [QueueTestJob]::Create($Name, 'D:(D;;GA;;;WD)')
+    Assert ($Handle -ne [IntPtr]::Zero -and [QueueTestJob]::Open($Name) -eq [IntPtr]::Zero) 'a job object this account may not open'
+    Set-Hold @{ bound = $Name }; Test-Stays 'job object' 'counts as still there'
+    $null = [QueueTestJob]::CloseHandle($Handle)
+    $Name = New-BoundName; $Event = New-Object Threading.EventWaitHandle $false, ([Threading.EventResetMode]::ManualReset), $Name
+    Set-Hold @{ bound = $Name }; Test-Stays 'job object' 'and so does any answer but "not found"'
+    $Event.Dispose()
+    Set-Hold @{ bound = (New-BoundName); pid = $PID; processStartUtc = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o') }
+    Assert (-not (Clear-FletcheryQueueStaleHold -LeaseFile $Paths.LeaseFile) -and (Test-Path -LiteralPath $Paths.LeaseFile)) 'a live holder keeps the PC even without its job object'
+    Set-Hold @{ bound = (New-BoundName); pid = $PID }
+    Assert ([bool](Clear-FletcheryQueueStaleHold -LeaseFile $Paths.LeaseFile)) 'its process ID in other hands does not'
+    ${function:global:Get-CimInstance} = $Mock
+
+    # Only run may say it.
+    Assert ([bool](Get-Failure { Enter-FletcheryQueue -Paths $Paths -Purpose 'x' -Workspace $Work -WaitMinutes 0 -Bound (New-BoundName) }) -and -not (Test-Path -LiteralPath $Paths.LeaseFile)) 'a job object that is not there is refused'
+    $Name = New-BoundName; $Handle = [QueueTestJob]::Create($Name, 'D:(A;;GA;;;WD)')
+    Assert ([bool](Get-Failure { Enter-FletcheryQueue -Paths $Paths -Purpose 'x' -Workspace $Work -WaitMinutes 0 -Bound $Name -ProcessId $Names.Id }) -and -not (Test-Path -LiteralPath $Paths.LeaseFile)) 'and so is one for another process'
+    $null = [QueueTestJob]::CloseHandle($Handle)
+    Assert ((Invoke-Cli "take -Folder `"$Q`" -Purpose outside -Workspace `"$Work`" -ProcessId $($Names.Id) -WaitMinutes 0" 'k-take') -eq 0) 'take holds the PC'
+    $Before = [IO.File]::ReadAllText($Paths.LeaseFile); $Token = ($Before | ConvertFrom-Json).token
+    $env:FLETCHERY_QUEUE_HOLD = $Token
+    $Code = Invoke-Cli "run -Folder `"$Q`" -Purpose inner -WorkingDirectory `"$Work`" -Executable `"$Windows`" -Arguments `"-NoProfile -Command exit 3`"" 'k-inner'
+    Clear-QueueEnv
+    Assert ($Code -eq 3 -and $Before -notmatch 'bound' -and [IO.File]::ReadAllText($Paths.LeaseFile) -ceq $Before) 'neither take nor a run inside it marks the hold'
+    $null = Remove-FletcheryQueueHold -LeaseFile $Paths.LeaseFile -Token $Token
+    $Script = Join-Path $Root 'outer.ps1'; $Copy = Join-Path $Root 'outer'
+    "Copy-Item '$($Paths.LeaseFile)' '$Copy.1'; & '$Windows' -NoProfile -ExecutionPolicy Bypass -File '$Cli' run -Folder '$Q' -Purpose inner -WorkingDirectory '$Work' -Executable '$Windows' -Arguments '-NoProfile -Command exit 4'; `$Code = `$LASTEXITCODE; Copy-Item '$($Paths.LeaseFile)' '$Copy.2'; exit `$Code" | Set-Content -LiteralPath $Script
+    $Code = Invoke-Cli "run -Folder `"$Q`" -Purpose outer -WorkingDirectory `"$Work`" -Executable `"$Windows`" -Arguments `"-NoProfile -ExecutionPolicy Bypass -File $Script`"" 'k-outer'
+    Assert ($Code -eq 4 -and [IO.File]::ReadAllText("$Copy.1") -ceq [IO.File]::ReadAllText("$Copy.2") -and -not (Test-Path -LiteralPath $Paths.LeaseFile)) 'a run inside a run leaves its parent''s hold as it is'
+    Enter-FletcheryQueueRun -LeaseFile $Paths.LeaseFile -RunId 9 -Attempt 1 -Workspace (New-Folder 'ci-work')
+    Assert ([IO.File]::ReadAllText($Paths.LeaseFile) -notmatch 'bound') 'a CI run''s hold is not bound'
+    Remove-Item -LiteralPath $Paths.LeaseFile
+    Stop-Process -Id $Names.Id -Force
+
     # ---- copies ----
     $Copy = Join-Path $env:LOCALAPPDATA 'Programs\Fletchery\fletchery\FletcheryQueue.psm1'
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Copy))
     Assert ((Find-FletcheryQueueModule) -eq '') 'without an installed Fletchery a project uses its own copy'
-    foreach ($Case in @('1.1.1', $Copy), @('1.0.0', ''), @('2.0.0', '')) {
+    foreach ($Case in @('1.2.1', $Copy), @('1.1.0', ''), @('2.0.0', '')) {
         [IO.File]::WriteAllText($Copy, "# FletcheryQueue-Version: $($Case[0])`r`n")
         Assert ((Find-FletcheryQueueModule) -eq $Case[1]) "an installed copy of version $($Case[0]) is $(if ($Case[1]) { 'used' } else { 'not used' })"
     }
