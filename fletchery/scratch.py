@@ -270,14 +270,14 @@ def readable_lines(rows, own_pid: int | None = None, unreadable=()) -> list[str]
     return lines
 
 
-LOOKS, LOOK_PAUSE = 2, 3.0
+LOOKS, LOOK_PAUSE = 8, 3.0
 
 
 def command_lines(unreadable=()) -> list[str]:
     """Every process's command line, forward slashes, lower case. Raises when Windows cannot be asked or the answer
     is not whole (readable_lines): a pass that cannot see who is running touches nothing. A program that is just
     starting or ending shows no command line for a moment (one shell is enough to hold up a whole pass), so a failed or
-    incomplete look is made once more. Only a list that is whole by itself is ever used."""
+    incomplete look is made again, up to LOOKS times. Only a list that is whole by itself is ever used."""
     check_unreadable(unreadable)
     for look in range(LOOKS):
         try:

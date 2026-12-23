@@ -44,6 +44,7 @@ What changed in each [release](https://github.com/Stonefletcher-Productions-LLC/
 
 ### Fixed
 
+- The clean-up looks up to 8 times for a complete list of running programs. On a PC where programs start all the time, two looks were often not enough and nothing was freed (#356).
 - A phone with an old cached page recovers and reloads once instead of staying on Connecting, and the backend answers dashboard requests during CPU contention (#312).
 - The merge helper merges a clean pull request that GitHub's auto-merge armed but never merged (#313).
 - A project named in the profile stays listed while it is quiet (#314).
