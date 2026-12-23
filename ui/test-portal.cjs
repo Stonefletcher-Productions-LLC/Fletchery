@@ -784,6 +784,7 @@ async function checkAlertRows() {
     assert.doesNotMatch(island, /Steps|Log|GitHub|runs/);
     assert.equal(await v2.locator('#job button').count(), 0);
     // A running check: finished steps, the stages inside the current one, what it uses, and what to do about it.
+    assert.doesNotMatch(await jobText(['pr', 'example/harbor#12']), /Last sign of|no usual time/);   // the backend's own words, never the page's older guess
     assert.match(await jobText(['pr', 'example/harbor#12']), /Running normally[\s\S]*Set up[\s\S]*44s[\s\S]*38s[\s\S]*Build app[\s\S]*Compile[\s\S]*Import pictures[\s\S]*Pack the app[\s\S]*Run tests[\s\S]*Publish[\s\S]*skipped[\s\S]*Last 12 runs of this check\s*38 min typical[\s\S]*Why there\s*GitHub chose a free runner[\s\S]*Memory\s*9\.4 GB/);
     assert.match(await v2.locator('.steps li.in.now').innerText(), /Pack the app/, 'the running stage is marked');
     await v2.click('#job button:has-text("Cancel run")');

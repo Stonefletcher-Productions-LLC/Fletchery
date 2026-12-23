@@ -80,6 +80,10 @@ class Remembered(Folder):
         rows = s.of("a")
         self.assertEqual([(r["name"], r["state"]) for r in rows], [("Scan", "done"), ("Import Sails", "done"), ("Hulls", "running")])
         self.assertEqual((rows[-1]["done"], rows[-1]["total"]), (3, 8))
+        # Its newest known output is an older stage's, and it keeps saying so.
+        s.see("a", "log", [{"name": "Scan", "state": "done", "ended": 5}, {"name": "Import Sails", "state": "done", "started": 5, "ended": 9},
+                           {"name": "Sails data", "started": 9}])
+        self.assertEqual([(r["name"], r["state"]) for r in s.of("a")], [("Scan", "done"), ("Import Sails", "done"), ("Hulls", "running")])
 
     def test_wrong_numbers_are_not_kept(self):
         s = workhist.Stats()
