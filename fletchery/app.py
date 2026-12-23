@@ -46,17 +46,27 @@ def _age(ts: str) -> float:
         return 0.0
 
 
-JOB_KIND = {"package": "builds", "checkout-only": "builds"}   # machines.KIND, without importing the worker API here
+JOB_KIND = {"package": "builds", "build": "builds", "checkout-only": "builds"}   # machines.KIND, without importing the worker API here
+
+
+def job_words(job: dict) -> str:
+    """A machine job in words: which game, what kind and which version."""
+    p = job.get("params") or {}
+    if job.get("recipe") == "build":
+        return "Fletchery build " + " ".join(x for x in (p.get("project"), p.get("kind"), p.get("version")) if x)
+    return f"Fletchery build {p.get('version')}" if job.get("recipe") == "package" else f"Fletchery job: {job.get('recipe')}"
 
 
 def job_waits_for(job: dict, machines: list) -> list[tuple[str, str]]:
     """Each registered machine that could run a queued node job (it has every label and the RAM), with why it has not
     taken it yet, in plain words. Empty when no machine has the labels."""
     out = []
-    want = set(job.get("labels") or [])
+    want, params = set(job.get("labels") or []), job.get("params") or {}
     for m in machines:
         if m.get("revoked") or not want <= set(m.get("labels") or []):
             continue
+        if job.get("recipe") == "build" and not any(b.get("project") == params.get("project") and b.get("kind") == params.get("kind") for b in m.get("builds") or []):
+            continue        # its own settings do not list this game
         st = m.get("stats") or {}
         if not m.get("online"):
             why = "its build worker is not calling in"
@@ -429,8 +439,7 @@ class App:
         out = []
         view = self.machines.machines.view(jobs=60)
         for j in sorted((j for j in view["jobs"] if j.get("state") == "queued"), key=lambda j: j.get("id") or 0):
-            params = j.get("params") or {}
-            what = f"Fletchery build {params.get('version')}" if j.get("recipe") == "package" else f"Fletchery job: {j.get('recipe')}"
+            what = job_words(j)
             where = job_waits_for(j, view["machines"])
             online = {m["name"] for m in view["machines"] if m.get("online")}
             where = [w for w in where if w[0] in online] or where   # an offline machine only when no online one fits
@@ -442,8 +451,7 @@ class App:
             j = m.get("job")
             if m.get("revoked") or not j or j.get("state") != "running" or not j.get("machine"):
                 continue
-            params = j.get("params") or {}
-            what = f"Fletchery build {params.get('version')}" if j.get("recipe") == "package" else f"Fletchery job: {j.get('recipe')}"
+            what = job_words(j)
             step = next((x.get("name") for x in reversed(j.get("steps") or []) if x.get("state") == "running"), "")
             out.append({"machine": j["machine"], "kind": "building", "since": j.get("started") or "",
                         "title": f"{what} (job #{j.get('id')})",
@@ -593,6 +601,11 @@ class App:
         def add(d):
             return self.builds.add({k: v for k, v in d.items() if k != "_from"})
 
+        def build_folder(d):
+            if src(d) != "the window":
+                raise ValueError("Open the folder in the Fletchery window on the PC.")
+            return self.builds.open_folder(str(d.get("id") or ""))
+
         def merge_set(d):
             out = self.merge.set({k: v for k, v in d.items() if k != "_from"})
             if out["changed"]:
@@ -631,7 +644,7 @@ class App:
 
         return {"/api/builds/add": add, "/api/builds/cancel": build(self.builds.cancel, "stop or cancel"),
                 "/api/builds/now": build(self.builds.run_now, "start now"),
-                "/api/builds/retry": build(self.builds.retry, "build again"),
+                "/api/builds/retry": build(self.builds.retry, "build again"), "/api/builds/folder": build_folder,
                 "/api/jobs/cancel": job_cancel, "/api/jobs/retry": job_retry,
                 "/api/machines/pause": machine_pause, "/api/machines/hold": hold,
                 "/api/machines/restart": machine_restart,

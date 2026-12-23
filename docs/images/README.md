@@ -7,6 +7,7 @@ from a real project, machine, address or account.
 | File | Where it comes from |
 |---|---|
 | `desktop-work.png`, `desktop-machines.png` | `desktop-light-work.png` and `desktop-light-machines.png` from the checks |
+| `desktop-builds.png` | `desktop-light-builds.png` |
 | `phone-work.png`, `phone-machines.png` | `phone-light-work.png` and `phone-light-machines.png` |
 | `phone-work-dark.png` | `phone-dark-work.png` |
 | `icon.png` | The app icon |

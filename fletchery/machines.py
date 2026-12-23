@@ -20,7 +20,8 @@ A machine also reports what it is doing between jobs (reporter.py, POST /v1/repo
 shows it.
 
 The worker API (all POST, JSON, `Authorization: Bearer <key>` and `X-Fletchery-Machine: <name>`):
-    /v1/hello      {labels, ram_gb, disk_free_gb, version}          -> {poll_seconds}
+    /v1/hello      {labels, ram_gb, version, builds, stats}         -> {poll_seconds}: `builds` lists the games and
+                   kinds the machine's own settings can build ([{project, kind, heavy, tests}]; workers from version 12)
     /v1/claim      {stats}                                          -> {job} or {job: null}
     /v1/heartbeat  {job_id, stats, waiting}                         -> {cancel}
     /v1/log        {job_id, text}                                   -> {ok}
@@ -68,8 +69,9 @@ LOST_SECONDS = 180           # a running job without a heartbeat for this long i
 MAX_ATTEMPTS = 2             # a lost job is queued again once, then fails
 MAX_JOB_BODY = 1024 * 1024  # log batches and structured build results
 MAX_UPLOAD_BODY = 8 * 1024 * 1024   # /v1/upload chunks (base64 of up to 4 MiB)
-MAX_REPORT_BODY = 64 * 1024  # a busy machine: 40 agent sessions, its jobs, queue and disks
-JOB_BODY_LIMITS = {"/v1/report": MAX_REPORT_BODY, "/v1/log": MAX_JOB_BODY, "/v1/result": MAX_JOB_BODY, "/v1/upload": MAX_UPLOAD_BODY}
+MAX_REPORT_BODY = 64 * 1024  # a busy machine: 40 agent sessions, its jobs, queue and disks; or every game it can build
+JOB_BODY_LIMITS = {"/v1/hello": MAX_REPORT_BODY, "/v1/report": MAX_REPORT_BODY, "/v1/log": MAX_JOB_BODY, "/v1/result": MAX_JOB_BODY,
+                   "/v1/upload": MAX_UPLOAD_BODY}
 TAILSCALE = ("100.64.0.0/10", "fd7a:115c:a1e0::/48")   # the addresses Tailscale gives out
 MAX_UPLOAD_GB = 50           # the largest build zip a node may send (workers.machines.maxUploadGb)
 UNPACK_FACTOR = 4            # and it may unpack to at most this many times that size
@@ -99,12 +101,18 @@ RECIPES = {
     # A packaged build scheduled on Builds (builds.py). The retired recipes (node-checks, nightly-full, pr-check,
     # checkout-only) belonged to merge rounds and PR checks, which GitHub's self-hosted runners do now.
     "package": {"context": "", "labels": ["os:windows", "role:cook"], "min_ram_gb": 16, "timeout_minutes": 300},
+    # One kind of build of one game (builds.py, docs/BUILDS.md). The job names the game and the kind; what runs is in the
+    # machine's own settings. Only a machine that says it builds that pair is given one.
+    "build": {"context": "", "labels": [], "min_ram_gb": 0, "timeout_minutes": 120},
     # Fetch the commit and show it: a quick way to check that a new machine's worker works end to end.
     "checkout-only": {"context": "", "labels": [], "min_ram_gb": 0, "timeout_minutes": 30},
 }
 # Each recipe is one kind of work. A person can pause a single machine from a single kind (Building -> Machines).
-KIND = {"package": "builds", "checkout-only": "builds"}
+KIND = {"package": "builds", "build": "builds", "checkout-only": "builds"}
 NODE_KINDS = ("builds",)
+BUILD_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._'&+()-]{0,59}$")
+MAX_BUILDS = 200             # games times kinds one machine may report
+ANY_VERSION = re.compile(r"^(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){0,3}$")
 BUILD_VERSION = re.compile(r"^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$")
 
 SCHEMA = """
@@ -216,6 +224,8 @@ class Machines:
             for col, decl in (("pr", "INTEGER NOT NULL DEFAULT 0"), ("handled", "INTEGER NOT NULL DEFAULT 0")):  # columns added after the first release
                 if col not in have:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
+            if "builds" not in {r[1] for r in db.execute("PRAGMA table_info(machines)")}:   # what it can build (worker 12)
+                db.execute("ALTER TABLE machines ADD COLUMN builds TEXT NOT NULL DEFAULT '[]'")
 
     def _db(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=15, isolation_level=None)
@@ -251,7 +261,7 @@ class Machines:
         good = hmac.compare_digest(row["key_hash"] if row else hash_key("none"), hash_key(key))
         return bool(row) and good and not row["revoked"]
 
-    def seen(self, name: str, address: str = "", labels=None, ram_gb=None, version=None, stats=None) -> None:
+    def seen(self, name: str, address: str = "", labels=None, ram_gb=None, version=None, stats=None, builds=None) -> None:
         sets, args = ["last_seen=?"], [now()]
         if address:
             sets.append("address=?"); args.append(address)
@@ -262,6 +272,8 @@ class Machines:
             sets.append("ram_gb=?"); args.append(float(ram_gb))
         if version is not None:
             sets.append("version=?"); args.append(str(version)[:40])
+        if builds is not None:
+            sets.append("builds=?"); args.append(json.dumps(clean_builds(builds)))
         if stats is not None:
             sets.append("stats=?"); args.append(json.dumps(_clean_stats(stats)))
         with self._lock, self._db() as db:
@@ -269,7 +281,8 @@ class Machines:
 
     # ---- the queue ----
     def enqueue(self, recipe: str, sha: str, params: dict | None = None, ref: str = "", requested_by: str = "",
-                labels: list | None = None, context: str | None = None, pr: int = 0) -> int:
+                labels: list | None = None, context: str | None = None, pr: int = 0, repo: str = "",
+                min_ram_gb: float | None = None, timeout_minutes: float | None = None) -> int:
         if recipe not in RECIPES:
             raise ValueError(f"Unknown recipe {recipe!r}; known: {', '.join(RECIPES)}")
         sha = (sha or "").lower()
@@ -283,8 +296,9 @@ class Machines:
         with self._lock, self._db() as db:
             cur = db.execute("INSERT INTO jobs(recipe, repo, sha, ref, params, labels, min_ram_gb, timeout_minutes, context, "
                              "created, requested_by, pr) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                             (recipe, self.repo, sha, ref[:200], json.dumps(params), json.dumps(need), spec["min_ram_gb"],
-                              spec["timeout_minutes"], spec["context"] if context is None else context, now(),
+                             (recipe, repo or self.repo, sha, ref[:200], json.dumps(params), json.dumps(need),
+                              spec["min_ram_gb"] if min_ram_gb is None else float(min_ram_gb),
+                              spec["timeout_minutes"] if timeout_minutes is None else float(timeout_minutes), spec["context"] if context is None else context, now(),
                               requested_by[:100], max(0, int(pr or 0))))
             return int(cur.lastrowid)
 
@@ -311,7 +325,7 @@ class Machines:
         if not UPLOAD_NAME.match(name or ""):
             raise ValueError("bad build name")
         job = self.job(job_id)
-        if not job or job["machine"] != machine or job["recipe"] != "package":
+        if not job or job["machine"] != machine or job["recipe"] not in ("package", "build"):
             raise PermissionError("only the node that packaged a build can send it")
         have = self.received(job_id)
         if have:   # its last answer got lost on the way: the build is here
@@ -488,9 +502,10 @@ class Machines:
         if row["state"] not in DONE:
             raise ValueError(f"Job {job_id} is still {row['state']}; cancel it first")
         with self._db() as db:
-            labels = json.loads(db.execute("SELECT labels FROM jobs WHERE id=?", (int(job_id),)).fetchone()["labels"] or "[]")
+            old = db.execute("SELECT labels, repo, min_ram_gb, timeout_minutes FROM jobs WHERE id=?", (int(job_id),)).fetchone()
         return self.enqueue(row["recipe"], row["sha"], row["params"], ref=row["ref"],
-                            requested_by=(requested_by or row["requested_by"] or f"retry of {job_id}"), labels=labels)
+                            requested_by=(requested_by or row["requested_by"] or f"retry of {job_id}"), labels=json.loads(old["labels"] or "[]"),
+                            repo=old["repo"], min_ram_gb=old["min_ram_gb"], timeout_minutes=old["timeout_minutes"])
 
     def claim(self, machine: str, rounds_only: bool = False) -> dict | None:
         """The first queued job this node can run: every label it needs is one of the node's, and the node has the
@@ -499,25 +514,25 @@ class Machines:
         with self._lock, self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
-                m = db.execute("SELECT labels, ram_gb FROM machines WHERE name=? AND revoked IS NULL", (machine,)).fetchone()
+                m = db.execute("SELECT labels, ram_gb, builds FROM machines WHERE name=? AND revoked IS NULL", (machine,)).fetchone()
                 busy = db.execute("SELECT id FROM jobs WHERE machine=? AND state='running'", (machine,)).fetchone()
                 hold = db.execute("SELECT value FROM meta WHERE key='hold'").fetchone()
                 if not m or busy or (hold and hold["value"] == "1"):
                     db.execute("COMMIT")
                     return None
-                have = set(json.loads(m["labels"] or "[]"))
                 off = set(self._paused(db, machine))
                 rows = db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY id").fetchall()
                 for row in sorted(rows, key=lambda r: (claim_rank(r["requested_by"]), r["id"])):
                     if KIND.get(row["recipe"]) in off:
                         continue
-                    if rounds_only and claim_rank(row["requested_by"]) != 0:
+                    light = is_light(m, row)      # it never waits for the machine's queue, so neither does handing it out
+                    if rounds_only and claim_rank(row["requested_by"]) != 0 and not light:
                         # The node is busy with a local run: only a merge round's job waits for it (#208). A build is
                         # not handed out yet: an older worker stops waiting after 30 min and runs beside the local run.
                         # round_waiting keeps the priority marker up instead, so the build is claimed the moment the
                         # machine is free.
                         continue
-                    if set(json.loads(row["labels"])) <= have and float(row["min_ram_gb"] or 0) <= float(m["ram_gb"] or 0):
+                    if fits(m, row):
                         t = now()
                         db.execute("UPDATE jobs SET state='running', machine=?, started=?, heartbeat=?, attempts=attempts+1 "
                                    "WHERE id=?", (machine, t, t, row["id"]))
@@ -525,7 +540,7 @@ class Machines:
                         return {"id": row["id"], "recipe": row["recipe"], "repo": row["repo"], "sha": row["sha"],
                                 "ref": row["ref"], "params": json.loads(row["params"]),
                                 "timeout_minutes": row["timeout_minutes"],
-                                "round": goes_first(row["requested_by"])}
+                                "round": goes_first(row["requested_by"]) and not light}
                 db.execute("COMMIT")
                 return None
             except Exception:
@@ -538,14 +553,14 @@ class Machines:
         Fletchery queue's priority marker, so the next ordinary run waits its turn: back-to-back local runs would
         otherwise starve it."""
         with self._db() as db:
-            m = db.execute("SELECT labels, ram_gb FROM machines WHERE name=? AND revoked IS NULL", (machine,)).fetchone()
+            m = db.execute("SELECT labels, ram_gb, builds FROM machines WHERE name=? AND revoked IS NULL", (machine,)).fetchone()
             if not m:
                 return False
-            have, off = set(json.loads(m["labels"] or "[]")), set(self._paused(db, machine))
+            off = set(self._paused(db, machine))
             for row in db.execute("SELECT * FROM jobs WHERE state='queued'").fetchall():
                 if not goes_first(row["requested_by"]) or KIND.get(row["recipe"]) in off:
                     continue
-                if set(json.loads(row["labels"])) <= have and float(row["min_ram_gb"] or 0) <= float(m["ram_gb"] or 0):
+                if fits(m, row) and not is_light(m, row):
                     return True
             return False
 
@@ -691,6 +706,23 @@ class Machines:
                     out.append(m["name"])
         return out
 
+    def lines(self) -> list[dict]:
+        """Each registered machine as Builds needs it to say where a build would run: what it can do, whether it takes
+        work now, and the jobs it would do first."""
+        at = datetime.now(timezone.utc)
+        out = []
+        with self._db() as db:
+            queued = [r for r in db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY id").fetchall()]
+            busy = {r[0] for r in db.execute("SELECT machine FROM jobs WHERE state='running'").fetchall()}
+            for m in db.execute("SELECT * FROM machines WHERE revoked IS NULL ORDER BY name").fetchall():
+                stats = json.loads(m["stats"] or "{}")
+                out.append({"name": m["name"], "labels": set(json.loads(m["labels"] or "[]")), "ram_gb": float(m["ram_gb"] or 0),
+                            "builds": json.loads(m["builds"] or "[]"), "online": _age(m["last_seen"], at) <= ONLINE_SECONDS,
+                            "paused": "builds" in self._paused(db, m["name"]) or bool(stats.get("pause_file")) or bool(stats.get("checkout_failing")),
+                            "in_use": bool(stats.get("lease")) and m["name"] not in busy,
+                            "ahead": (m["name"] in busy) + sum(1 for r in queued if claim_rank(r["requested_by"]) <= 1 and fits(m, r))})
+        return out
+
     # ---- GitHub commit statuses ----
     # ---- the dashboard ----
     def job(self, job_id: int) -> dict | None:
@@ -773,7 +805,7 @@ class Machines:
             prev = last.get(m["name"])
             out.append({"name": m["name"], "revoked": bool(m["revoked"]), "online": _age(m["last_seen"], at) <= ONLINE_SECONDS,
                         "last_seen": m["last_seen"] or "", "labels": json.loads(m["labels"] or "[]"), "ram_gb": m["ram_gb"],
-                        "version": m["version"], "stats": json.loads(m["stats"] or "{}"),
+                        "version": m["version"], "builds": json.loads(m["builds"] or "[]"), "stats": json.loads(m["stats"] or "{}"),
                         "job": dict(_job(job), **self.job_steps(job["id"])) if job else None, "last": _job(prev) if prev else None,
                         "paused_work": paused.get(m["name"], [])})
         return {"machines": out, "jobs": [_job(r) for r in recent], "queued": queued, "shadow": self.shadow, "held": self.held(),
@@ -791,6 +823,46 @@ class _Closing:
 
     def __exit__(self, *exc):
         self.db.close()
+
+
+def clean_builds(builds) -> list[dict]:
+    """The game and kind pairs a machine says it can build. Names only: what it runs for them never leaves it."""
+    out, seen = [], set()
+    for b in builds if isinstance(builds, list) else []:
+        if not isinstance(b, dict):
+            continue
+        project, kind = b.get("project"), b.get("kind")
+        if not all(isinstance(x, str) and BUILD_NAME.match(x) for x in (project, kind)) or (project, kind) in seen:
+            continue
+        seen.add((project, kind))
+        out.append({"project": project, "kind": kind, "heavy": b.get("heavy") is not False, "tests": b.get("tests") is True})
+    return out[:MAX_BUILDS]
+
+
+def pair(m, params: dict) -> dict | None:
+    """A machine's own entry for the game and kind a job names, or None."""
+    builds = m["builds"] if isinstance(m["builds"], list) else json.loads(m["builds"] or "[]")
+    return next((b for b in builds if b["project"] == params.get("project") and b["kind"] == params.get("kind")), None)
+
+
+def fits(m, row) -> bool:
+    """Can this machine run this job? Every label, the memory, and for a game's build its own entry for it (a worker
+    before version 12 has none, so it is never given one)."""
+    if not set(json.loads(row["labels"] or "[]")) <= set(json.loads(m["labels"] or "[]")) or float(row["min_ram_gb"] or 0) > float(m["ram_gb"] or 0):
+        return False
+    if row["recipe"] != "build":
+        return True
+    params = json.loads(row["params"] or "{}")
+    mine = pair(m, params)
+    return mine is not None and (mine["tests"] or not params.get("tests"))
+
+
+def is_light(m, row) -> bool:
+    """A build that the machine's own settings call light: it does not take the Fletchery queue."""
+    if row["recipe"] != "build":
+        return False
+    mine = pair(m, json.loads(row["params"] or "{}"))
+    return mine is not None and not mine["heavy"]
 
 
 def parse_steps(marks: list[tuple[str, str]]) -> list[dict]:
@@ -847,7 +919,7 @@ def _job(r) -> dict:
             "state": r["state"], "machine": r["machine"], "created": r["created"], "started": r["started"] or "",
             "finished": r["finished"] or "", "exit_code": r["exit_code"], "summary": r["summary"], "context": r["context"],
             "attempts": r["attempts"], "requested_by": r["requested_by"], "cancel": bool(r["cancel"]),
-            "log_bytes": r["log_bytes"], "pr": r["pr"], "labels": json.loads(r["labels"] or "[]")}
+            "log_bytes": r["log_bytes"], "pr": r["pr"], "labels": json.loads(r["labels"] or "[]"), "repo": r["repo"]}
 
 
 def _desc(text: str) -> str:
@@ -881,6 +953,13 @@ def check_params(recipe: str, params: dict) -> dict:
         if not BUILD_VERSION.match(version):
             raise ValueError("A build's version looks like 0.3.9")
         out = {"version": version, "tests": "full" if params.get("tests") == "full" else ""}
+    if recipe == "build":
+        project, kind, version = (str(params.get(k) or "").strip() for k in ("project", "kind", "version"))
+        if not BUILD_NAME.match(project) or not BUILD_NAME.match(kind):
+            raise ValueError("A build names a game and a kind")
+        if version and not ANY_VERSION.match(version):
+            raise ValueError("A version is one to four numbers, such as 0.3.9")
+        out = {"project": project, "kind": kind, "version": version, "tests": "full" if params.get("tests") == "full" else ""}
     return out
 
 
@@ -932,7 +1011,7 @@ class WorkerApi:
                 except presence.TooMany as e:      # over 60 heartbeats a minute, or 50 live sessions
                     return 429, {"error": str(e)}
             if path == "/v1/hello":
-                m.seen(machine, ip, data.get("labels") or [], data.get("ram_gb") or 0, data.get("version") or "", stats)
+                m.seen(machine, ip, data.get("labels") or [], data.get("ram_gb") or 0, data.get("version") or "", stats, data.get("builds") or [])
                 self.log(f"machines: {machine} connected from {ip}")
                 return 200, {"poll_seconds": 15}
             if path == "/v1/claim":
@@ -1082,13 +1161,13 @@ class Coordinator:
         if self.api and self._api_up:
             self.api.stop()
 
-    def resolve(self, ref: str) -> str:
+    def resolve(self, ref: str, repo: str = "") -> str:
         ref = (ref or "").strip()
         if SHA.match(ref.lower()):
             return ref.lower()
         if not ref or not re.match(r"^[A-Za-z0-9._/-]{1,200}$", ref) or ".." in ref:
             raise ValueError("Give a branch name or a full commit SHA")
-        data = self.gh.api(f"repos/{self.machines.repo}/commits/{ref}", fresh=True)
+        data = self.gh.api(f"repos/{repo or self.machines.repo}/commits/{ref}", fresh=True)
         return str((data or {}).get("sha") or "")
 
     def tick(self, at: datetime | None = None) -> None:

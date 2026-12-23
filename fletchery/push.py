@@ -162,7 +162,7 @@ def marks(view: dict) -> dict:
         ready = b.get("state") == "done"
         out[f"build:{b.get('id')}:{'links' if b.get('links') else b.get('state')}"] = {
             "event": "build", "tab": "builds", "job": str(b.get("work") or ""),
-            "title": f"Build {b.get('version')} " + ("is ready to download" if ready and b.get("links") else "finished" if ready else str(b.get("state"))),
+            "title": " ".join(str(x) for x in (b.get("project") or "Build", b.get("kind"), b.get("version")) if x) + " " + ("is ready to download" if ready and b.get("links") else "finished" if ready else str(b.get("state"))),
             "body": ("Open Fletchery for the download link." if ready and b.get("links") else str(b.get("reason") or ""))[:160]}
     for b in view.get("live_alerts") or []:
         out[f"stuck:{b.get('key') or b.get('title')}"] = {"event": "stuck", "tab": "live", "group": str(b.get("group") or ""), "job": str(b.get("work") or ""),

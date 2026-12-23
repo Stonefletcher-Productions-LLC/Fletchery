@@ -111,11 +111,13 @@ const server = http.createServer((req, res) => {
       if (url === '/api/automation') data.automation[parsed.name].enabled = parsed.enabled;
       if (url === '/api/merge/settings') Object.assign(data.merge, parsed, {chosen: parsed.backend, fix_checks: parsed.fixChecks});
       if (parsed.id === 'nope') return json({error: 'Build not found.'}, 400);
+      if (parsed.version === '9.9.9') return json({error: 'GitHub has no branch ' + hostile.tag}, 400);
       json(url === '/api/builds/add' ? {...parsed, id: 'b9'} : {ok: true});
     });
     return;
   }
-  if (url === '/api/summary') return down ? req.socket.destroy() : json({...data, desktop: mode === 'desktop', controls: mode !== 'readonly'});
+  // An older backend builds one project: it sends no `games`, and its builds name none.
+  if (url === '/api/summary') return down ? req.socket.destroy() : json({...data, ...(newer ? {} : {games: undefined, builds: data.builds.filter(b => !b.project)}), desktop: mode === 'desktop', controls: mode !== 'readonly'});
   if (url === '/api/live') return down ? req.socket.destroy() : json({...live, ...(newer ? {work, routing: routes} : {}), at: liveAt || ago(0), fresh: {...live.fresh, github: live.fresh.github && (liveAt || ago(0))}});
   if (url.startsWith('/api/v2/job/')) {
     if (down) return req.socket.destroy();
@@ -513,17 +515,22 @@ async function checkAlertRows() {
     await page.waitForSelector('#buildsOpen a');
     assert.match(await page.textContent('#b-builds'), /^3/);
     assert.match(await text(page, '#buildsOpen'), /0\.4\.6[\s\S]*Building · Package 0\.4\.6[\s\S]*0\.5\.0[\s\S]*Queued[\s\S]*0\.4\.7[\s\S]*Scheduled · planned for[\s\S]*every day/);
-    assert.equal(await page.isVisible('#newBuildCard'), true);
-    assert.equal(await page.isVisible('#bAt'), false, 'later, daily and tests fold away');
+    // This backend is older than the list of games: its one project is the one game, and a build is asked for as it always was.
+    assert.match(await text(page, '#games'), /^\s*Harbor\s*0\.4\.5 ready · 13 h 2\d min ago\s*0\.4\.6 is building on Build box\s*GitHub download\s*Google Drive\s*Build\s*Harbor\s*$/);
+    assert.equal(await page.isVisible('#buildGame'), false, 'nothing to choose between');
     assert.deepEqual(await page.$$eval('#buildsDone .button', l => l.map(a => a.textContent + ' ' + a.href)),
       ['GitHub download ' + gh + '/releases/tag/build-0.4.5', 'Google Drive https://drive.google.com/file/d/example'], 'a link that is not https is left out');
     assert.ok((await page.textContent('#buildsDone')).includes(hostile.tag), 'text comes out as text');
     const buttons = sel => page.$$eval(sel + ' button', l => l.map(b => b.textContent));
     assert.deepEqual((await buttons('#buildsOpen')).sort(), ['Cancel', 'Run once now', 'Stop', 'Stop repeating']);
+    await page.click('#games button');
+    assert.deepEqual([await page.textContent('#buildTitle'), await page.inputValue('#bRef'), await page.isVisible('#bKindRow'), await page.isVisible('#bAtRow'), await page.isVisible('#bTestsRow')], ['Build Harbor', 'main', false, false, true]);
+    assert.match(await text(page, '#bWhere'), /Runs on: Build box/);
     await page.fill('#bVersion', '0.4.9');
-    await page.click('#newBuild button[type=submit]');
-    await page.waitForFunction(() => /0\.4\.9 started/.test(document.getElementById('bMsg').textContent));
-    assert.deepEqual(lastPost(), ['/api/builds/add', {version: '0.4.9', ref: '', at: '', repeat: '', tests: ''}]);
+    await page.click('#bStart');
+    await page.waitForFunction(() => !document.getElementById('buildDialog').open);
+    assert.match(await page.textContent('#toast'), /Harbor 0\.4\.9 started/);
+    assert.deepEqual(lastPost(), ['/api/builds/add', {version: '0.4.9', ref: 'main', at: '', repeat: '', tests: ''}]);
     await page.click('#buildsDone button:has-text("Build again")');
     await until(() => lastPost()[0] === '/api/builds/retry', 'build again');
     answer = false; count = posts.length;
@@ -701,7 +708,7 @@ async function checkAlertRows() {
       watch(ro);
       await ro.goto(base + '/#builds');
       await ro.waitForSelector('#buildsOpen a');
-      assert.equal(await ro.isVisible('#newBuildCard'), false);
+      assert.match(await text(ro, '#games'), /Harbor/);
       for (const tab of ['builds', 'machines']) { await ro.click('#tab-' + tab); assert.deepEqual(await ro.$$eval('#view-' + tab + ' button', l => l.filter(b => b.offsetParent).map(b => b.textContent)), [], tab); }
       await ro.click('#tab-settings');
       assert.equal(await ro.isVisible('#restart'), false);
@@ -1004,18 +1011,135 @@ async function checkAlertRows() {
     assert.deepEqual(await win.evaluate(() => { window.eye.disconnect(); return window.seen; }), [], 'an unchanged feed writes nothing but the time');
     // The same in a form: a value being typed.
     await win.click('#tab-builds');
+    await win.click('#games button:has-text("Build Harbor")');
+    assert.equal(await win.inputValue('#bVersion'), '0.5.1', 'the next version is filled in');
     await win.fill('#bVersion', '0.9');
     data.builds.unshift({...data.builds[1], id: 'b8', version: '0.4.8'});
     await redraw(win);
     assert.match(await text(win, '#buildsOpen'), /Build 0\.4\.8/);
     assert.deepEqual(await win.evaluate(() => [document.activeElement.id, document.activeElement.value]), ['bVersion', '0.9']);
     data.builds.shift();
-    await win.click('#newBuild summary');
-    await win.check('#bDaily');
+    // Where it would run follows the machines while the form is open.
+    const [harborGame, , orchardGame] = data.games, was = harborGame.kinds[0];
+    harborGame.kinds[0] = {...was, can: false, text: 'No machine can build this now: needs Unreal 5.8.'};
+    await redraw(win);
+    assert.match(await text(win, '#bWhere'), /^\s*No machine can build this now: needs Unreal 5\.8\.\s*$/);
+    assert.equal(await win.isDisabled('#bStart'), true);
+    harborGame.kinds[0] = was;
+    await redraw(win);
+    assert.match(await text(win, '#bWhere'), /Runs on: Build box, after 2 jobs/);
+    await win.selectOption('#bWhen', 'later');
+    assert.match(await text(win, '#bWhere'), /Runs on: Build box, at the time you pick/);
+    let sent = posts.length;
     await win.fill('#bVersion', '0.4.8');
-    await win.click('#newBuild button[type=submit]');
-    await win.waitForFunction(() => /0\.4\.8 started/.test(document.getElementById('bMsg').textContent));
-    assert.deepEqual(lastPost(), ['/api/builds/add', {version: '0.4.8', ref: '', at: '', repeat: 'daily', tests: ''}]);
+    await win.click('#bStart');
+    assert.equal(posts.length, sent, 'later needs a time');
+    await win.selectOption('#bWhen', 'daily');
+    await win.check('#bTests');
+    await win.click('#bStart');
+    await win.waitForFunction(() => !document.getElementById('buildDialog').open);
+    assert.deepEqual(lastPost(), ['/api/builds/add', {project: 'Harbor', kind: 'Release', version: '0.4.8', ref: 'main', at: '', repeat: 'daily', tests: 'full'}]);
+
+    // ---- Builds: every game, on one page ----
+    assert.deepEqual(await win.$$eval('#games h3', l => l.map(n => n.textContent)), ['Harbor', 'Orchard', 'Lantern', 'Compass'], 'the ones that cannot be built come last');
+    const gameText = name => win.locator('.game', {has: win.locator('h3', {hasText: name})}).innerText().then(t => t.replace(/\s+/g, ' '));
+    assert.match(await gameText('Orchard'), /Orchard Electron Test 0\.7 ready · 2 h [34]\d min ago Open folder Build/);
+    assert.match(await gameText('Lantern'), /Java Installer 1\.2\.0 ready · 2 days ago Installer 1\.2\.1 is building on GitHub Lantern installer Build/);
+    assert.match(await gameText('Compass'), /Unreal 5\.9 Not built yet Cannot be built\. No machine can build this now: needs Unreal 5\.9, 64 GB of memory\.$/);
+    assert.equal(await win.locator('#games button:has-text("Build")').count(), 3);
+    assert.match(await text(win, '#buildsOpen'), /Lantern Installer 1\.2\.1[\s\S]*See it on GitHub/);
+    assert.match(await text(win, '#buildsDone'), /Orchard Test 0\.7[\s\S]*from photo-import/);
+    assert.match(await text(win, '#buildsDone'), /Build 0\.4\.5\s*Harbor · Ready/, 'a build from before there were games says whose it is');
+    await win.click('#buildsDone button:has-text("Open folder")');
+    await until(() => lastPost()[0] === '/api/builds/folder' && lastPost()[1].id === 'o1', 'the window opens the folder');
+    await win.selectOption('#buildGame', 'Lantern');
+    assert.deepEqual([await win.locator('#buildsOpen > li').count(), await win.locator('#buildsDone > li').count()], [1, 1]);
+    assert.match(await win.textContent('#b-builds'), /^4/, 'the number on the tab counts every game');
+    await win.selectOption('#buildGame', 'Compass');
+    assert.match(await text(win, '#buildsDone'), /No finished builds for Compass yet/);
+    await win.selectOption('#buildGame', '');
+    await win.click('#buildsOpen a:has-text("Lantern Installer 1.2.1")');
+    await win.waitForFunction(() => document.getElementById('jobTitle')?.textContent === 'Lantern Installer 1.2.1');
+    await win.click('#tab-builds');
+    // The form, with the keyboard: two kinds, one that cannot be built and says why, and branches of open pull requests.
+    await win.locator('#games button:has-text("Build Orchard")').focus();
+    await win.keyboard.press('Enter');
+    assert.deepEqual(await win.$$eval('#bKind option', l => l.map(n => n.textContent)), ['Test', 'Installer (not now)']);
+    assert.equal(await win.evaluate(() => document.activeElement.id), 'bKind');
+    assert.equal(await win.isVisible('#bTestsRow'), false, 'no extra tests for this kind');
+    assert.deepEqual((await win.$$eval('#bRefs option', l => l.map(n => n.value))).sort(), ['main', 'photo-import', 'photo-sizes']);
+    await win.selectOption('#bKind', 'Installer');
+    assert.match(await text(win, '#bWhere'), /The installer script is not written yet/);
+    assert.equal(await win.isDisabled('#bStart'), true);
+    await win.selectOption('#bKind', 'Test');
+    assert.equal(await win.inputValue('#bVersion'), '0.8');
+    sent = posts.length;
+    await win.fill('#bVersion', '1.x');
+    await win.keyboard.press('Enter');
+    assert.equal(posts.length, sent, 'a wrong version is not sent');
+    await win.fill('#bVersion', '9.9.9');
+    await win.keyboard.press('Enter');
+    await win.waitForFunction(t => document.getElementById('bMsg').textContent.includes(t), hostile.tag);
+    assert.equal(await win.isDisabled('#bStart'), false, 'after an error it can be sent again');
+    await win.fill('#bRef', 'photo-sizes');
+    await win.fill('#bVersion', '1.2.3.4');
+    await win.keyboard.press('Enter');
+    await win.waitForFunction(() => !document.getElementById('buildDialog').open);
+    assert.deepEqual(lastPost(), ['/api/builds/add', {project: 'Orchard', kind: 'Test', version: '1.2.3.4', ref: 'photo-sizes', at: '', repeat: '', tests: ''}]);
+    assert.match(await text(win, '#toast'), /Orchard Test 1\.2\.3\.4 started/);
+    assert.match(await focused(), /Build Orchard/, 'the focus goes back to the button');
+    await win.click('#games button:has-text("Build Lantern")');
+    assert.deepEqual([await win.getAttribute('#bRef', 'readonly') !== null, await win.isVisible('#bKindRow')], [true, false], 'only from its own branch');
+    await win.fill('#bVersion', '');
+    await win.click('#bStart');
+    await win.waitForFunction(() => !document.getElementById('buildDialog').open);
+    assert.deepEqual(lastPost()[1], {project: 'Lantern', kind: 'Installer', version: '', ref: 'main', at: '', repeat: '', tests: ''});
+    // A game that shows only a summary: its name and nothing more; and one that may be built from here all the same.
+    const allGames = data.games, allBuilds = data.builds;
+    data.games = [...allGames, {name: 'Private 1', repo: '', engine: '', branch: '', can: false, private: true, why: 'It shows only a summary here, so it is not built from this page.', kinds: []},
+      {name: 'Private 2', repo: '', engine: '', branch: '', can: true, private: true, why: '', kinds: [{...orchardGame.kinds[0], next: '3.1'}]}];
+    data.builds = [{id: 'p1', project: 'Private 2', kind: 'Test', version: '3.0', state: 'queued', at: ago(1), private: true}, ...allBuilds];
+    await redraw(win);
+    assert.match(await gameText('Private 1'), /^Private 1 It shows only a summary here, so it is not built from this page\.$/);
+    assert.equal(await win.locator('#buildsOpen a:has-text("Private 2")').count(), 0, 'there is no job to open');
+    await win.locator('#buildsOpen li', {hasText: 'Private 2 Test 3.0'}).getByRole('button', {name: 'Cancel'}).click();
+    await until(() => lastPost()[1].id === 'p1', 'but it can be cancelled');
+    assert.match(asked, /Cancel Private 2 Test 3\.0\?/);
+    await win.click('#games button:has-text("Build Private 2")');
+    assert.deepEqual(await win.$$eval('#bRefs option', l => l.length), 0);
+    await win.keyboard.press('Escape');
+    // A game built from its last release: no version or branch to pick, and none is sent.
+    data.games = [{...orchardGame, released: true, release: '1.4', kinds: [{...orchardGame.kinds[0], name: 'Build (does not publish)', version: 'none', next: '', note: 'For looking at only.'}]}];
+    await redraw(win);
+    await win.click('#games button:has-text("Build Orchard")');
+    assert.deepEqual([await win.isVisible('#bRef'), await win.isVisible('#bVersion'), await win.textContent('#bRelease'), await win.textContent('#bNote')],
+      [false, false, 'Builds the last release, 1.4.', 'For looking at only.']);
+    await win.selectOption('#bWhen', 'daily');
+    await win.fill('#bAt', '2030-01-01T08:00');
+    assert.match(await win.textContent('#bRelease'), /or a newer one if there is one by then/);
+    await win.selectOption('#bWhen', 'now');
+    await win.click('#bStart');
+    await win.waitForFunction(() => !document.getElementById('buildDialog').open);
+    assert.deepEqual([lastPost()[1].project, lastPost()[1].version, lastPost()[1].ref], ['Orchard', '', '']);
+    data.games = allGames;
+    await redraw(win);
+    await win.click('#games button:has-text("Build Orchard")');
+    assert.deepEqual([await win.isVisible('#bRef'), await win.isVisible('#bRelease'), await win.isVisible('#bNote')], [true, false, false]);
+    await win.keyboard.press('Escape');
+    // Names and reasons that try to be markup, and no games at all.
+    data.games = [{...allGames[1], name: hostile.markup, engine: hostile.text, why: hostile.markup}];
+    data.builds = [];
+    await redraw(win);
+    assert.ok((await win.textContent('#games')).includes(hostile.markup));
+    assert.equal(await win.evaluate(() => window.hacked), undefined);
+    assert.match(await text(win, '#buildsOpen'), /Nothing is building or scheduled\./);
+    data.games = [];
+    await redraw(win);
+    assert.match(await text(win, '#games'), /No games are set up/);
+    assert.match(await text(win, '#buildsDone'), /No finished builds yet/);
+    Object.assign(data, {games: allGames, builds: allBuilds});
+    await redraw(win);
+    console.log('builds of every game passed');
     await win.click('#tab-settings');
     assert.match(await text(win, '#notifyText'), /Notifications go to your phone/);
     assert.equal(await win.isVisible('#mKeyBox'), true, 'the API key is entered on the PC only');
@@ -1077,6 +1201,12 @@ async function checkAlertRows() {
           assert.deepEqual(await look.evaluate(audit.small), [], v + ': text under 12px');
           if (mode === 'phone') assert.deepEqual(await look.evaluate(audit.targets), [], v + ': touch targets under 44px');
         });
+        await go(look, '#builds');
+        await look.click('#games button:has-text("Build Orchard")');
+        assert.deepEqual((await look.evaluate(audit.contrast)).bad, [], theme + ' build form: contrast');
+        if (mode === 'phone') assert.deepEqual(await look.evaluate(audit.targets), [], 'build form: touch targets under 44px');
+        await shot(look, [mode, theme, 'builds-form'].join('-'));
+        await look.keyboard.press('Escape');
         if (shots) for (const t of TABS) { await go(look, '#' + t); await look.waitForTimeout(250); await shot(look, [mode, theme, t].join('-')); }
         await eye.close();
       }
@@ -1091,6 +1221,11 @@ async function checkAlertRows() {
       await thin.waitForSelector('.j');
       await thin.evaluate(s => { document.documentElement.style.fontSize = s; }, size);
       await eachView(thin, async v => assert.deepEqual(await thin.evaluate(audit.overflow), [], what + ', ' + v + ': nothing sticks out sideways'));
+      await go(thin, '#builds');
+      await thin.locator('#games button:has-text("Build Orchard")').click();
+      await thin.selectOption('#bWhen', 'later');
+      assert.deepEqual(await thin.evaluate(audit.overflow), [], what + ', build form: nothing sticks out sideways');
+      assert.ok(await thin.evaluate(() => { const d = document.getElementById('buildDialog'); return d.scrollWidth <= d.clientWidth; }), what + ', build form: it does not scroll sideways');
       await narrow.close();
     }
     console.log('contrast, text size, touch target and reflow checks passed');

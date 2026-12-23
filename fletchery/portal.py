@@ -117,6 +117,9 @@ def _links(row: dict) -> list:
     out = []
     if _web(row.get("download")):
         out.append({"label": "GitHub download", "url": _web(row["download"])})
+    for f in (row.get("files") or [])[:6]:       # what a build made by GitHub kept
+        if isinstance(f, dict) and _web(f.get("url")):
+            out.append({"label": _text(f.get("name"), 80) or "Download", "url": _web(f["url"])})
     for i, u in enumerate(x for x in str(row.get("drive") or "").split() if _web(x)):
         out.append({"label": "Google Drive" + (f" part {i + 1}" if i else ""), "url": u})
     return out
@@ -126,6 +129,7 @@ def _job(j: dict) -> dict:
     params = j.get("params") or {}
     return {"id": j.get("id"), "recipe": _text(j.get("recipe"), 30), "state": _text(j.get("state"), 20),
             "machine": _text(j.get("machine"), 60), "ref": _text(j.get("ref"), 80), "sha": _text(j.get("sha"), 10),
+            "project": _text(params.get("project"), 60), "kind": _text(params.get("kind"), 60),
             "version": _text(params.get("version"), 20), "requested_by": _text(_scrub(j.get("requested_by")), 120),
             "created": _text(j.get("created"), 40), "started": _text(j.get("started"), 40),
             "finished": _text(j.get("finished"), 40), "summary": _text(_scrub(j.get("summary")), 300),
@@ -135,19 +139,34 @@ def _job(j: dict) -> dict:
                       for x in (j.get("steps") or [])[:40] if isinstance(x, dict)]}
 
 
+def _build(x: dict) -> dict:
+    return {"id": _text(x.get("id"), 40), "version": _text(x.get("version"), 40), "state": _text(x.get("state"), 20),
+            "project": _text(x.get("project"), 60), "kind": _text(x.get("kind"), 60), "repo": _text(x.get("repo"), 140),
+            "ref": _text(x.get("ref"), 80), "sha": _text(x.get("sha"), 10), "at": _text(x.get("at"), 40),
+            "repeat": _text(x.get("repeat"), 10), "tests": _text(x.get("tests"), 10),
+            "started": _text(x.get("started"), 40), "finished": _text(x.get("finished"), 40),
+            "machine": _text(x.get("machine"), 60), "job": int(x.get("job") or 0), "folder": x.get("folder") is True,
+            "reason": _text(_scrub(x.get("reason"))), "publish": _text(x.get("publish"), 20), "run_url": _web(x.get("run_url")),
+            "publish_reason": _text(_scrub(x.get("publish_reason")), 200), "links": _links(x)}
+
+
+def _game(p: dict) -> dict:
+    """One game on Builds, without its repository's settings: how it is built stays on the PC."""
+    return {"name": _text(p.get("name"), 80), "repo": _text(p.get("repo"), 140), "engine": _text(p.get("engine"), 40), "branch": _text(p.get("branch"), 80),
+            "can": p.get("can") is True, "why": _text(_scrub(p.get("why")), 400), "off": _text(_scrub(p.get("off")), 300),
+            "released": p.get("released") is True, "release": _text(p.get("release"), 30),
+            "kinds": [{"name": _text(k.get("name"), 60), "how": _text(k.get("how"), 10), "version": _text(k.get("version"), 10), "next": _text(k.get("next"), 20),
+                       "tests": k.get("tests") is True, "default_branch_only": k.get("default_branch_only") is True, "can": k.get("can") is True,
+                       "note": _text(_scrub(k.get("note")), 200),
+                       "text": _text(_scrub(k.get("text")), 300)} for k in (p.get("kinds") or [])[:12]]}
+
+
 def summary(status: dict) -> dict:
     """The backend's status, cut down to what the page shows. Built field by field so that nothing new in the status
     (keys, settings, paths) reaches the phone unless it is added here on purpose."""
     s = status or {}
     b = s.get("builds") or {}
-    builds = [{"id": _text(x.get("id"), 40), "version": _text(x.get("version"), 40), "state": _text(x.get("state"), 20),
-               "ref": _text(x.get("ref"), 80), "sha": _text(x.get("sha"), 10), "at": _text(x.get("at"), 40),
-               "repeat": _text(x.get("repeat"), 10), "tests": _text(x.get("tests"), 10),
-               "started": _text(x.get("started"), 40), "finished": _text(x.get("finished"), 40),
-               "machine": _text(x.get("machine"), 60), "job": int(x.get("job") or 0),
-               "reason": _text(_scrub(x.get("reason"))), "publish": _text(x.get("publish"), 20),
-               "publish_reason": _text(_scrub(x.get("publish_reason")), 200), "links": _links(x)}
-              for x in (b.get("builds") or [])[-40:]]
+    builds = [_build(x) for x in (b.get("builds") or [])[-300:]]
     builds.sort(key=lambda r: r["finished"] or r["started"] or r["at"], reverse=True)
     m = s.get("machines") or {}
     machines = []
@@ -164,6 +183,7 @@ def summary(status: dict) -> dict:
             "at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), "started": _text(s.get("started"), 40),
             "version": _text(s.get("version"), 20),
             "base": _text(b.get("base"), 80), "build_machines": [_text(n, 60) for n in (b.get("nodes") or [])[:20]],
+            "games": [_game(p) for p in b.get("projects") or [] if isinstance(p, dict)],
             "machines_on": bool(s.get("machines")), "held": bool(m.get("held")),
             "errors": [_text(_scrub(v), 300) for v in (s.get("errors") or {}).values()][:10],
             "restarting": _text(s.get("restarting"), 200),
@@ -295,19 +315,52 @@ class Portal:
             self.push = push.Push(Path(state_dir) / "portal-push.json", conf["push"], self.notices, self.log, repo)
 
     def main_hidden(self, status: dict | None = None) -> bool:
-        """Does this backend's own project show only a summary? Its builds and machine jobs name no project themselves."""
+        """Does this backend's own project show only a summary? A build or job that names no game is that project's."""
         if not self.privacy:
             return False
         s = status if status is not None else self.status_fn() or {}
         return bool(self.privacy.of(s.get("project"), s.get("repo")))
 
-    def summary(self) -> dict:
-        status = self.status_fn()
-        out = summary(status)
-        if self.main_hidden(status or {}):      # the Work list still says that something builds, and where
-            out.update(project="", repo="", base="", builds=[], jobs=[], log=[], errors=[], merge=None, automation=None)
-            for m in out["machines"]:
+    def _game(self, project, repo, status: dict) -> tuple[bool, bool]:
+        """(does this game show only a summary, may it be built from here anyway). No project is the profile's own."""
+        games = (status.get("builds") or {}).get("projects") or []
+        p = next((p for p in games if project and p.get("name") == project), None)
+        if not project:
+            return self.main_hidden(status), False
+        return bool(self.privacy.of(project, repo, (p or {}).get("repo"))), bool(p and p.get("private_ok"))
+
+    def _private_builds(self, out: dict, status: dict) -> tuple[list, list]:
+        """Take every build, job and game that shows only a summary out of the answer. Returns what may stand in their
+        place: a game's name with no detail, and, only for one the profile lets be built from here, its builds' states."""
+        was = {x.get("id"): x for x in (status.get("builds") or {}).get("builds") or []}
+        hides = lambda x: self._game(x.get("project"), x.get("repo") or (was.get(x.get("id")) or {}).get("repo"), status)   # noqa: E731
+        rows, games = [], []
+        for x in out["builds"]:
+            if hides(x)[0] and hides(x)[1]:
+                rows.append({**_build({}), **{k: x[k] for k in ("id", "project", "kind", "version", "state", "at", "repeat", "started", "finished", "machine")},
+                             "private": True})
+        for p in out["games"]:
+            hidden, allowed = self._game(p["name"], p["repo"], status)
+            if hidden:
+                off = p["off"] or "It cannot be built right now."       # the profile's own words, or that no release is known
+                games.append({**_game({}), "name": self.privacy.of(p["name"], p["repo"]) if not allowed else p["name"], "private": True,
+                              **({"can": p["can"], "why": "" if p["can"] else off, "released": p["released"], "release": p["release"],
+                                  "kinds": [{**k, "text": k["text"] if k["can"] else off} for k in p["kinds"]]} if allowed else
+                                 {"why": "It shows only a summary here, so it is not built from this page."})})
+        out["builds"] = [x for x in out["builds"] if not hides(x)[0]]
+        out["jobs"] = [j for j in out["jobs"] if not self._game(j["project"], "", status)[0]]
+        out["games"] = [p for p in out["games"] if not self._game(p["name"], p["repo"], status)[0]]
+        for m in out["machines"]:
+            if m["job"] and self._game(m["job"]["project"], "", status)[0]:
                 m["job"] = None
+        return rows, games
+
+    def summary(self) -> dict:
+        status = self.status_fn() or {}
+        out = summary(status)
+        rows, hidden_games = self._private_builds(out, status) if self.privacy else ([], [])
+        if self.main_hidden(status):      # the Work list still says that something builds, and where
+            out.update(project="", repo="", base="", log=[], errors=[], merge=None, automation=None)
         if self.live is not None:   # for notifications (push.py): the alerts that fired (alerts.py), and those that cleared
             fields = ("kind", "key", "group", "title", "detail", "since", "repo", "fired")
             try:
@@ -318,7 +371,10 @@ class Portal:
                                        if x.get("notify") and not x.get("snoozed_until")]
             except Exception:
                 out["live_alerts"], out["live_cleared"] = [], []
-        return self.privacy.prune(out)
+        out = self.privacy.prune(out)
+        out["builds"] += rows           # made above from nothing but their state: they carry the names prune() looks for
+        out["games"] += hidden_games
+        return out
 
     def notices(self) -> dict:
         """The summary for notifications (push.py): each alert and build also names its job (`work`), so a tap opens it."""
@@ -386,11 +442,40 @@ class Portal:
         except work.Unknown as e:
             return 404, {"error": str(e.args[0])}
 
+    @staticmethod
+    def _jobs(status: dict) -> list:
+        m = status.get("machines") or {}
+        return list(m.get("jobs") or []) + [x["job"] for x in m.get("machines") or [] if x.get("job")]
+
+    def log_hidden(self, job_id: int) -> bool:
+        """Is this machine job of a project that shows only a summary? One that is no longer listed counts as the profile's own
+        project's when only the profile's project can have jobs here, and as hidden otherwise."""
+        if not self.privacy:
+            return False
+        status = self.status_fn() or {}
+        job = next((j for j in self._jobs(status) if j.get("id") == job_id), None)
+        if job is None:
+            games = (status.get("builds") or {}).get("projects") or []
+            return self.main_hidden(status) or any(self._game(p.get("name"), p.get("repo"), status)[0] for p in games if not p.get("legacy"))
+        return self._game((job.get("params") or {}).get("project"), job.get("repo") if (job.get("params") or {}).get("project") else "", status)[0]
+
     def off_limits(self, path: str, data: dict) -> bool:
         """Is this control for a project that shows only a summary? Such a project is never controlled from here."""
         if not self.privacy or path == "/api/github/account":
             return False
-        if path.startswith(("/api/builds/", "/api/jobs/", "/api/merge/", "/api/automation")) and self.main_hidden():
+        if path.startswith(("/api/builds/", "/api/jobs/")):
+            status = self.status_fn() or {}
+            if path == "/api/builds/add":
+                project, repo = data.get("project"), ""
+            else:
+                rows = (status.get("builds") or {}).get("builds") if path.startswith("/api/builds/") else self._jobs(status)
+                row = next((x for x in rows or [] if str(x.get("id")) == str(data.get("id"))), {})
+                project, repo = row.get("project") or (row.get("params") or {}).get("project"), row.get("repo")
+            hidden, allowed = self._game(str(project or ""), str(repo or ""), status)
+            if hidden:
+                # Only what the profile allows, and nothing else that names a private project with it.
+                return not allowed or self.privacy.mentions({k: v for k, v in data.items() if k not in ("_from", "project")})
+        elif path.startswith(("/api/merge/", "/api/automation")) and self.main_hidden():
             return True
         return self.privacy.mentions({k: v for k, v in data.items() if k != "_from"})
 
@@ -582,11 +667,13 @@ class Portal:
                         return self._json(400, {"error": str(e)})
                     except Exception as e:
                         return self._json(503, {"error": f"Fletchery could not answer ({type(e).__name__})."})
-                if path == "/api/jobs/log" and (desktop or portal.controls) and portal.job_log is not None and not portal.main_hidden():
+                if path == "/api/jobs/log" and (desktop or portal.controls) and portal.job_log is not None:
                     try:
                         job = int((parse_qs(parts.query).get("id") or ["0"])[0])
                     except ValueError:
                         return self._json(400, {"error": "id is a number"})
+                    if portal.log_hidden(job):
+                        return self._json(404, {"error": "not found"})
                     text = portal.job_log(job) or ""
                     if not desktop:
                         text = _scrub(text)   # folder paths stay on this PC

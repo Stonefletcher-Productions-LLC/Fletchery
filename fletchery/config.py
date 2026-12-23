@@ -53,7 +53,7 @@ class Config:
     base_branch: str = "main"                # what a build packages when no branch is named
     state_dir: str = ""                      # "" = %LOCALAPPDATA%\Fletchery\<name>
     dashboard_port: int = 8770               # the desktop window's page, on 127.0.0.1 only
-    builds: dict = None                      # builds.py: {"outDir", "nodeLabels", "timeoutMinutes", "publish"}
+    builds: dict = None                      # builds.py: {"outDir", "nodeLabels", "publish", "projects"}
     machines: dict = None                    # machines.py: {"listen": "<Tailscale IP>:8771", "assetRoots": [...]}
     portal: dict = None                      # portal.py: {"port": 8772, "users": [...], "push": {...}, "live": {...}}
     merge_helper: dict = None                # mergehelp.py: Claude keeps PRs landable (conflicts, quick-check fixes)

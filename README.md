@@ -60,7 +60,7 @@ from then on. To update, pull and run the installer again without `-Profile`.
 | **Work** | One row for each pull request, run, build, coding agent and local job, in five groups: Needs attention, Running, Waiting, Coding, Finished today. A row opens its steps, log, last runs, the reason for its state, and its buttons (cancel, re-run, snooze) |
 | **Machines** | What each machine does now and next, its processor, memory and disks, its runners, and which machines can take which kind of job |
 | **Issues** | GitHub issues of all your repositories, with search |
-| **Builds** | Start a build now, later or every day; finished builds with their downloads |
+| **Builds** | Every game with its last build and a Build button: on your own machines or with GitHub Actions, now, later or every day |
 | **Settings** | GitHub account, merge helper, automatic repairs, notifications, colours |
 
 "Stuck" needs evidence, such as no new log line and almost no processor use, or a process that is gone. A job that only
@@ -68,6 +68,8 @@ takes long is shown as slow, and what Fletchery cannot see is shown as unknown. 
 [API.md](docs/API.md#stuck-starved-slow).
 
 ![The Machines screen: what each machine runs, what comes next, and its processor, memory and disks (made-up data)](docs/images/fletchery/desktop-machines.png)
+
+![The Builds screen: each game with its last build and a Build button, then what runs and what finished (made-up data)](docs/images/fletchery/desktop-builds.png)
 
 **On your phone** it is the same page, added to the Home Screen, with notifications. It is reached over Tailscale only,
 by the accounts you list. [Set it up](docs/PORTAL.md).
@@ -103,8 +105,9 @@ of using `-New`. If the queue cannot tell whether the machine is free, it starts
   runners. GitHub decides; Fletchery does not move a job from one to the other. The Machines screen shows which machines
   can take each kind of job and why the last one ran where it did. Routing cannot be edited there.
 - **Fletchery's own builds** go to the first online machine that has the labels a build needs and asks for work. Each
-  build machine runs a small worker that connects out to your PC and only runs recipes from its own list:
-  [MACHINES.md](docs/MACHINES.md). The `package` recipe expects an Unreal project with the build scripts named there.
+  build machine runs a small worker that connects out to your PC and only runs commands from its own settings. Add a
+  game: [BUILDS.md](docs/BUILDS.md). Add a machine:
+  [MACHINES.md](docs/MACHINES.md).
 - **What a machine is doing** comes from a small reporter you install on it: [PORTAL.md](docs/PORTAL.md#each-machine-reports).
 - **A local runner** in [`runner/`](runner/README.md) can run a repository's workflows on your PC without GitHub's
   runners. Those jobs run as you, so read its warning first.
@@ -135,7 +138,7 @@ Read [MERGE-HELPER.md](docs/MERGE-HELPER.md) and [SCRATCH.md](docs/SCRATCH.md) b
 
 | | |
 |---|---|
-| Set up | [Settings](docs/SETTINGS.md) ([full example profile](examples/Full.profile.json)) · [Phone](docs/PORTAL.md) · [Build machines](docs/MACHINES.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) |
+| Set up | [Settings](docs/SETTINGS.md) ([full example profile](examples/Full.profile.json)) · [Phone](docs/PORTAL.md) · [Builds](docs/BUILDS.md) · [Build machines](docs/MACHINES.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) |
 | Use | [Queue](docs/QUEUE.md) · [Reservations](docs/RESERVATIONS.md) · [Local jobs](docs/LOCAL-JOBS.md) · [Merge helper](docs/MERGE-HELPER.md) · [Scratch folders](docs/SCRATCH.md) · [Machine clean-up](docs/Collection.md) · [Cancelled builds](docs/CANCELLATION.md) |
 | Build on it | [Read API](docs/API.md) · [Design](docs/DESIGN.md) · [Agent presence](docs/AGENT-PRESENCE.md) · [Contributing](CONTRIBUTING.md) |
 

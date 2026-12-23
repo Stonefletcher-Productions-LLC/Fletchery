@@ -650,45 +650,157 @@
   const BUILD = {scheduled: 'Scheduled', waiting: 'Waiting', queued: 'Queued', running: 'Building', done: 'Ready', failed: 'Failed', cancelled: 'Cancelled',
     passed: 'Passed', lost: 'Lost'};
   const BUILD_SHAPE = {scheduled: 'waiting', queued: 'waiting', passed: 'done', lost: 'failed'};
+  const ENDED = ['done', 'failed', 'cancelled'];
+  let onlyGame = '';      // the lists below show this game's builds; '' shows every game's
+  // What can be built. An older backend builds one project and does not say so: this makes the same entry from what it does send.
+  function gamesOf(s) {
+    if (Array.isArray(s.games)) return s.games;
+    if (!s.repo) return [];
+    const why = s.machines_on ? '' : 'No build machines are set up yet. Add one under workers.machines in the project’s settings file; docs/MACHINES.md shows how.';
+    return [{name: s.project || s.repo.split('/')[1], repo: s.repo, engine: '', branch: s.base || 'main', can: !why, why, older: true,
+      kinds: [{name: '', how: 'package', version: 'required', next: '', tests: true, can: !why, text: why || list(s.build_machines).join(' or ') || 'No machine can take it now: it waits until one is back.'}]}];
+  }
+  // A build from before there were several games names none: it is the project this Fletchery was set up for.
+  const mainGame = s => gamesOf(s).find(g => g.repo && g.repo === s.repo);
+  const gameOf = (s, b) => b.project || mainGame(s)?.name || s.project || '';
+  const isOpen = b => !ENDED.includes(b.state);
+  // Its row in the Work model, so it opens the job view. One that shows only a summary has no job to open.
+  function buildItem(b) {
+    const r = b.private ? null : model.find('build:' + b.id);
+    return r?.build ? r : {id: 'build:' + b.id, title: work.buildTitle(b), build: b, machine: b.machine, closed: true};
+  }
+  const filesOf = b => list(b.links).filter(l => /^https:\/\//.test(l.url));
+  function fileButtons(b) {
+    const files = filesOf(b).map(l => link(l.url, 'button small', l.label));
+    if (desktop && can && b.folder) files.push(el('button', {type: 'button', class: 'small', key: 'folder', text: 'Open folder', on: {click: e => hold(e.currentTarget, () => act('/api/builds/folder', {id: b.id}, 'The folder is open.'))}}));
+    return files;
+  }
+  // Where the files of a finished build are, when this screen has no button for them.
+  const elsewhere = b => (b.state !== 'done' || b.private || filesOf(b).length || (desktop && can && b.folder) ? '' : b.machine === 'GitHub' ? 'it kept no files' : 'files on ' + (b.folder ? 'the PC' : b.machine || 'its machine'));
   function buildRow(r) {
-    const b = r.build, x = b || r.job, open = b && !['done', 'failed', 'cancelled'].includes(b.state);
+    const s = sum.data, b = r.build, x = b || r.job, open = b && isOpen(b), game = b && gameOf(s, b), g = b && gamesOf(s).find(y => y.name === game);
     const upload = b && {zipping: 'zipping the download', uploading: 'uploading the download', failed: 'upload failed', skipped: 'not uploaded'}[b.publish];
     const word = b ? BUILD[b.state] || b.state : x.state === 'running' ? (x.cancel ? 'Stopping' : 'Running') : BUILD[x.state] || x.state;
     const when = x.finished ? clock(x.finished) : x.started ? ['since ', clock(x.started)] : x.at ? (b.state === 'scheduled' ? 'planned for ' : 'asked ') + clock(x.at) : x.created ? 'asked ' + clock(x.created) : '';
-    const step = list(r.job?.steps).find(s => s.state === 'running'), acts = work.detail(r, null).actions.filter(a => a.path);
-    return el('li', {key: r.id}, el('div', {class: 'line'}, shape(BUILD_SHAPE[x.state] || x.state), el('div', {class: 'grow'}, jobRef(r),
-      el('p', {class: 'sub'}, ...sep(join(b ? '' : '#' + x.id, word, x.state === 'running' && step ? step.name : '', upload, when, r.machine, b?.repeat === 'daily' ? 'every day' : '', b?.tests === 'full' ? 'full tests first' : ''))),
-      x.state !== 'done' && (b ? b.reason : x.summary) ? el('p', {class: 'sub', text: b ? b.reason : x.summary}) : null),
-    el('div', {class: 'toolbar', key: 'tools'}, list(b?.links).filter(l => /^https:\/\//.test(l.url)).map(l => link(l.url, 'button small', l.label)), open || !b || b.state !== 'done' ? acts.map(a => actionButton({...a, small: true}, r.id)) : null)));
+    const step = list(r.job?.steps).find(y => y.state === 'running'), acts = (b ? work.buildActions(b) : work.detail(r, null).actions).filter(a => a.path);
+    return el('li', {key: r.id}, el('div', {class: 'line'}, shape(BUILD_SHAPE[x.state] || x.state), el('div', {class: 'grow'}, r.closed ? el('b', {text: r.title}) : jobRef(r),
+      el('p', {class: 'sub'}, ...sep(join(b ? (b.project ? '' : gamesOf(s).length > 1 && game) : '#' + x.id, word, x.state === 'running' && step ? step.name : '', upload, when, r.machine,
+        b?.ref && b.ref !== (g?.branch || s.base) ? 'from ' + (/^[0-9a-f]{40}$/.test(b.ref) ? b.ref.slice(0, 10) : b.ref) : '', b?.repeat === 'daily' ? 'every day' : '', b?.tests === 'full' ? 'full tests first' : ''))),
+      x.state !== 'done' && (b ? b.reason : x.summary) && !(b?.state === 'running' && /^Building on /.test(b.reason)) ? el('p', {class: 'sub', text: b ? b.reason : x.summary}) : null),
+    el('div', {class: 'toolbar', key: 'tools'}, b ? fileButtons(b) : null, open && b.run_url ? link(b.run_url, 'button small', 'See it on GitHub') : null, open || !b || b.state !== 'done' ? acts.map(a => actionButton({...a, small: true}, r.id)) : null)));
+  }
+  // One row for each game: what it is, its last build, and Build. The ones that cannot be built come last and say why.
+  function gameRow(s, g) {
+    const mine = list(s.builds).filter(b => gameOf(s, b) === g.name), newest = (rows, key) => rows.sort((a, b) => Date.parse(b[key] || 0) - Date.parse(a[key] || 0))[0];
+    const last = newest(mine.filter(b => ['done', 'failed'].includes(b.state)), 'finished'), now = mine.find(b => b.state === 'running') || newest(mine.filter(b => ['queued', 'waiting'].includes(b.state)), 'at');
+    const name = b => [b.kind, b.version].filter(Boolean).join(' ') || 'Build', to = b => (buildItem(b).closed ? el('span', {text: name(b)}) : el('a', {href: jobLink('build:' + b.id), text: name(b)}));
+    return el('li', {key: g.name, class: 'game'},
+      el('div', {class: 'g-name'}, el('h3', {text: g.name}), g.engine ? el('p', {class: 'sub', text: g.engine}) : null),
+      el('div', {class: 'g-last'},
+        last ? el('p', {class: 'g-build'}, shape(last.state), el('span', null, ...sep([[to(last), ' ' + BUILD[last.state].toLowerCase()], ago(last.finished), elsewhere(last)].filter(x => x)))) : g.private && !g.can ? null : el('p', {class: 'sub', text: 'Not built yet'}),
+        now ? el('p', {class: 'g-build'}, shape(BUILD_SHAPE[now.state] || now.state), el('span', null, to(now), now.state === 'running' ? ' is building' + (now.machine ? ' on ' + now.machine : '') : ' is waiting to start')) : null,
+        g.can ? null : el('p', {class: g.private ? 'sub' : 'sub warn', text: (g.private ? '' : 'Cannot be built. ') + g.why})),
+      el('div', {class: 'toolbar', key: 'tools'}, last?.state === 'done' ? fileButtons(last) : null),
+      el('div', {class: 'g-go', key: 'go'}, can && g.can ? el('button', {type: 'button', class: 'primary', key: 'build', 'aria-haspopup': 'dialog', on: {click: () => askBuild(g.name)}}, 'Build', el('span', {class: 'sr-only', text: ' ' + g.name})) : null));
   }
   function drawBuilds() {
     const s = sum.data;
     if (!s) return;
-    const all = list(s.builds).map(b => model.find('build:' + b.id)).filter(Boolean), isOpen = r => !['done', 'failed', 'cancelled'].includes(r.build.state);
-    const now = all.filter(isOpen).sort((a, b) => (a.build.state === 'scheduled') - (b.build.state === 'scheduled') || Date.parse(a.build.at || 0) - Date.parse(b.build.at || 0)), then = all.filter(r => !isOpen(r));
+    const games = gamesOf(s), rows = list(s.builds), names = [...new Set([...games.map(g => g.name), ...rows.map(b => gameOf(s, b))])].filter(Boolean);
+    if (onlyGame && !names.includes(onlyGame)) onlyGame = '';
     const empty = text => [el('li', {class: 'empty', key: 'empty', text})];
-    patch($('buildsOpen'), now.length ? now.map(buildRow) : empty(s.machines_on ? 'Nothing building or scheduled.' : 'No build machines are set up yet. Add one under workers.machines in the project’s settings file; docs/MACHINES.md shows how.'));
-    patch($('buildsDone'), then.length ? capped('builds', then.map(buildRow), 12, draw) : empty('No finished builds yet.'));
-    const jobs = [...list(s.jobs)].filter(j => j.recipe !== 'package').slice(0, 15).map(j => model.find('job:' + j.id)).filter(Boolean);
+    patch($('games'), games.length ? [...games.filter(g => g.can), ...games.filter(g => !g.can)].map(g => gameRow(s, g)) : empty('No games are set up. docs/BUILDS.md shows how to add one.'));
+    options($('buildGame'), 'All games', names, onlyGame);
+    $('buildGame').hidden = names.length < 2;
+    const shown = rows.filter(b => !onlyGame || gameOf(s, b) === onlyGame), of = onlyGame ? ' for ' + onlyGame : '', all = rows.filter(isOpen).length;
+    const now = shown.filter(isOpen).sort((a, b) => (a.state === 'scheduled') - (b.state === 'scheduled') || Date.parse(a.at || 0) - Date.parse(b.at || 0));
+    const then = shown.filter(b => !isOpen(b)).sort((a, b) => Date.parse(b.finished || 0) - Date.parse(a.finished || 0));
+    patch($('buildsOpen'), now.length ? now.map(buildItem).map(buildRow) : empty('Nothing is building or scheduled' + of + '.'));
+    patch($('buildsDone'), then.length ? capped('builds', then.map(buildItem).map(buildRow), 12, draw) : empty('No finished builds' + of + ' yet.'));
+    const jobs = list(s.jobs).filter(j => !['package', 'build'].includes(j.recipe)).slice(0, 15).map(j => model.find('job:' + j.id)).filter(Boolean);
     $('otherJobsCard').hidden = !jobs.length;
     patch($('jobs'), jobs.map(buildRow));
-    $('newBuildCard').hidden = !can || !s.machines_on;
-    if (!$('bRef').value && !$('bRef').dataset.touched) $('bRef').placeholder = s.base || 'main';
     const b = $('b-builds');
-    b.hidden = !now.length;
-    patch(b, now.length ? [String(now.length), el('span', {class: 'sr-only', text: ' running or coming up'})] : []);
+    b.hidden = !all;
+    patch(b, all ? [String(all), el('span', {class: 'sr-only', text: ' running or coming up'})] : []);
+    if ($('buildDialog').open) drawAsk();
   }
-  $('bRef').addEventListener('input', () => { $('bRef').dataset.touched = '1'; });
+  $('buildGame').addEventListener('change', () => { onlyGame = $('buildGame').value; draw(); });
+
+  // The form of one game. It stays as the person left it while the page behind it is drawn again; only where the build
+  // would run, and what is ahead of it, follow.
+  const ask = {game: '', typed: false, sending: false};
+  const askGame = () => gamesOf(sum.data || {}).find(g => g.name === ask.game);
+  const askKind = g => list(g?.kinds).find(k => k.name === $('bKind').value) || list(g?.kinds)[0];
+  function askBuild(name) {
+    Object.assign(ask, {game: name, typed: false, sending: false});
+    const g = askGame();
+    if (!g) return;
+    $('newBuild').reset();
+    $('bMsg').textContent = '';
+    $('buildTitle').textContent = 'Build ' + g.name;
+    patch($('bKind'), g.kinds.map(k => el('option', {value: k.name, key: k.name, text: k.name + (k.can ? '' : ' (not now)')})));
+    $('bKind').value = (g.kinds.find(k => k.can) || g.kinds[0]).name;
+    $('bRef').value = g.branch;
+    askFields();
+    $('buildDialog').showModal();
+    drawAsk();
+  }
+  function askFields() {      // after another kind or time was picked
+    const g = askGame(), k = askKind(g), when = $('bWhen').value, three = k.how === 'package';
+    $('bKindRow').hidden = g.kinds.length < 2;
+    const fixed = g.released || k.version === 'none';      // a released game: its version, branch and commit are the release's
+    $('bRefRow').hidden = $('bRef').disabled = !!g.released;
+    $('bVersionRow').hidden = $('bVersion').disabled = fixed;
+    $('bVersion').required = !fixed && k.version === 'required';
+    $('bNote').hidden = !k.note;
+    $('bNote').textContent = k.note || '';
+    $('bVersion').pattern = three ? '\\d+\\.\\d+\\.\\d+' : '\\d+(\\.\\d+){0,3}';
+    $('bVersion').title = three ? 'Three numbers, such as 0.4.5' : 'One to four numbers, such as 0.4';
+    $('bVersion').placeholder = three ? '0.4.5' : '0.4';
+    $('bVersionText').textContent = k.version === 'optional' ? 'Version (optional)' : 'Version';
+    if (!ask.typed) $('bVersion').value = fixed ? '' : k.next || '';
+    $('bRefText').textContent = k.default_branch_only ? 'Branch (this one only)' : k.how === 'github' ? 'Branch' : 'Branch or commit';
+    $('bRef').readOnly = !!k.default_branch_only;
+    if (k.default_branch_only) $('bRef').value = g.branch;
+    $('bRef').placeholder = g.branch || 'its default branch';
+    $('bTestsRow').hidden = $('bTests').disabled = !k.tests;
+    $('bAtRow').hidden = when === 'now';
+    $('bAt').required = when === 'later';
+    $('bAtText').textContent = when === 'daily' ? 'First time (empty = now)' : 'Time';
+    $('bStart').textContent = when === 'later' ? 'Schedule build' : 'Start build';
+  }
+  function drawAsk() {
+    const g = askGame(), k = askKind(g), now = $('bWhen').value === 'now' || ($('bWhen').value === 'daily' && !$('bAt').value);
+    const text = !k ? 'This game is no longer in the settings.' : !k.can ? k.text : now ? k.text : k.text.replace(/, (starts now|after .+)$/, '') + ', at the time you pick';
+    patch($('bWhere'), [shape(k?.can ? 'waiting' : 'stuck'), el('span', {text: (k?.can ? 'Runs on: ' : '') + text})]);
+    $('bRelease').hidden = !g?.released || !g.release;
+    $('bRelease').textContent = 'Builds the last release' + (g?.release ? ', ' + g.release : '') + (now ? '.' : ', or a newer one if there is one by then.');
+    $('bStart').disabled = !k?.can || ask.sending;
+    patch($('bRefs'), !g?.repo ? [] : [el('option', {value: g.branch, key: 'base', text: 'The default branch'}),
+      ...list((live.data || {}).prs).filter(p => p.repo === g.repo && p.branch).map(p => el('option', {value: p.branch, key: p.number, text: '#' + p.number + ' ' + plain(p.title)}))]);
+  }
+  for (const id of ['bKind', 'bWhen']) $(id).addEventListener('change', () => { if (askGame()) askFields(); $('bMsg').textContent = ''; drawAsk(); });
+  $('bAt').addEventListener('input', drawAsk);
+  $('bVersion').addEventListener('input', () => { ask.typed = true; });
+  $('bRef').addEventListener('focus', () => $('bRef').select());      // the suggestions show for an empty or replaced value
+  $('bClose').addEventListener('click', () => $('buildDialog').close());
   $('newBuild').addEventListener('submit', async e => {
     e.preventDefault();
-    const msg = $('bMsg'), at = $('bAt').value ? new Date($('bAt').value).toISOString() : '';
-    msg.textContent = ''; msg.className = 'msg';
+    const g = askGame(), k = askKind(g), when = $('bWhen').value, at = when !== 'now' && $('bAt').value ? new Date($('bAt').value).toISOString() : '';
+    if (!k?.can || ask.sending) return;
+    $('bMsg').textContent = '';
+    ask.sending = true;
+    drawAsk();
     try {
-      const row = await post('/api/builds/add', {version: $('bVersion').value.trim(), ref: $('bRef').value.trim(), at, repeat: $('bDaily').checked ? 'daily' : '', tests: $('bTests').checked ? 'full' : ''});
-      msg.textContent = 'Build ' + row.version + (at ? ' scheduled.' : ' started.');
-      $('newBuild').reset(); delete $('bRef').dataset.touched;
+      const row = await post('/api/builds/add', {...(g.older ? {} : {project: g.name, kind: k.name}), version: g.released || k.version === 'none' ? '' : $('bVersion').value.trim(), ref: g.released ? '' : $('bRef').value.trim(), at,
+        repeat: when === 'daily' ? 'daily' : '', tests: k.tests && $('bTests').checked ? 'full' : ''});
+      $('buildDialog').close();
+      toast([g.name, g.kinds.length > 1 ? k.name : '', row.version].filter(Boolean).join(' ') + (at ? ' scheduled.' : ' started.'));
       refresh(sum);
-    } catch (err) { msg.textContent = String(err.message || err); msg.className = 'msg bad'; }
+    } catch (err) { $('bMsg').textContent = String(err.message || err); }
+    ask.sending = false;
+    drawAsk();
   });
 
   // ---- Activity: is work moving, what was cancelled, how Fletchery itself is ----

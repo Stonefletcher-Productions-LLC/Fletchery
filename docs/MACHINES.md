@@ -30,7 +30,8 @@ every build on every machine.
 
 | Recipe | What the machine runs |
 |---|---|
-| `package` | a build from Builds: Stop-JobProcesses, ResetContentWorkspace, `Build.ps1` and `BuildContent.ps1` (or `NodeTests.ps1` Full when Full tests is ticked), `Package.ps1 -Version <v> -Out <buildsDir>\<Name>-<v>`, then the same clean-up |
+| `package` | a build of the profile's own Unreal project: Stop-JobProcesses, ResetContentWorkspace, `Build.ps1` and `BuildContent.ps1` (or `NodeTests.ps1` Full when Full tests is ticked), `Package.ps1 -Version <v> -Out <buildsDir>\<Name>-<v>`, then the same clean-up |
+| `build` | a build of one game and kind from the machine's own `projects`, with the commands written there: [BUILDS.md](BUILDS.md) |
 | `checkout-only` | fetch and check out the commit, print it (a connection test) |
 
 A `package` job needs the labels `os:windows` and `role:cook`, any in `workers.builds.nodeLabels` (for example
@@ -44,9 +45,10 @@ but does not run them.
 
 ## Builds
 
-**Builds > Start a build**: a version (`0.4.5`) and a branch (the base branch if left empty). Under **Later, daily or
-with Full tests**: a time, every day at that time, and Full tests first. At its time Fletchery reads the branch once
-and builds that commit, whatever lands after, on the first machine that can take it.
+Which games there are and how to add one is in [BUILDS.md](BUILDS.md). This section is about what happens to a build.
+
+**Build** on a game's row asks for a version, a branch or commit, and when: now, later or every day. At its time
+Fletchery reads the branch once and builds that commit, whatever lands after, on the first machine that can take it.
 
 A folder that already exists is never overwritten: the commit is added to the name. A daily build starts a one-off
 copy each day; **Stop repeating** ends it. Builds are kept in `builds.json` in the state folder, so a restart keeps
@@ -56,7 +58,7 @@ Profile (optional, `workers` block): `"builds": {"outDir": "D:\\Builds", "engine
 300, "nodeLabels": ["unreal:5.8.4"], "publish": {"to": "github", "keep": 3, "driveRemote": "gdrive:Builds",
 "driveKeep": 2}}`. `publish` uploads each finished build to a pre-release on the project repository (keeping the newest
 `keep`) and, with `driveRemote`, to Google Drive with `rclone` (keeping `driveKeep`). The download instructions name `Windows\<profile name>.exe`; `"executable"` in `publish` names
-another program.
+another program. With `projects`, each game has its own `publish` and the one above is not used.
 
 ## Pausing machines
 
@@ -96,8 +98,8 @@ same per-node keys. There is no SMB share or firewall rule.
 
 ## Builds come back to the PC
 
-After a `package` job passes, the node zips the build and sends it to Fletchery in 4 MiB chunks over the worker API
-(`/v1/upload`, only for the node's own package job). Fletchery checks the SHA-256, keeps `<Name>-<version>.zip` in `builds.outDir`
+After a `package` or `build` job passes, the node zips the build and sends it to Fletchery in 4 MiB chunks over the worker API
+(`/v1/upload`, only for the node's own job). Fletchery checks the SHA-256, keeps `<Name>-<version>.zip` in `builds.outDir`
 (default `<state>\\builds`) and unpacks it beside it. When that name is taken the job's number is added, so no build
 replaces another. A zip over `workers.machines.maxUploadGb` (50), or one the PC's disk has no room for, is refused. The Builds tab points at that folder. If the copy fails, the build stays on the node and
 the job still passes. `"uploadBuilds": false` in a node's config turns it off. For a build packaged before this existed:
@@ -210,17 +212,17 @@ python machines.py --state-dir <state> cancel <id>
 
 Send a JSON object by POST with `Authorization: Bearer <key>` and `X-Fletchery-Machine: <name>`.
 The worker checks the machine key before reading the body. Machine reports and control requests share the portal's
-8 KiB body limit and 30-second socket inactivity timeout. Log batches and structured job results allow up to 1 MiB
+8 KiB body limit and 30-second socket inactivity timeout. `/v1/hello` allows 64 KiB. Log batches and structured job results allow up to 1 MiB
 per request. Build upload requests allow 8 MiB for the encoded chunk. Limits apply to the request body in bytes.
 
 | Path | Body | Answer |
 |---|---|---|
-| `/v1/hello` | `labels, ram_gb, version, stats` | `poll_seconds` |
-| `/v1/claim` | `stats, paused` | `job` (`id, recipe, sha, ref, params, timeout_minutes`) or `null` |
+| `/v1/hello` | `labels, ram_gb, version, stats, builds` (the games and kinds it can build) | `poll_seconds` |
+| `/v1/claim` | `stats, paused` | `job` (`id, recipe, repo, sha, ref, params, timeout_minutes`) or `null` |
 | `/v1/heartbeat` | `job_id, stats, waiting` (every 30 s; `waiting`: not its turn yet) | `cancel` |
 | `/v1/log` | `job_id, text` (every 5 s) | `ok` |
 | `/v1/result` | `job_id, exit_code, summary, result` (the result JSON) | `ok` |
-| `/v1/upload` | a finished build, in 4 MiB chunks (only for the machine's own `package` job) | `ok` |
+| `/v1/upload` | a finished build, in 4 MiB chunks (only for the machine's own `package` or `build` job) | `ok` |
 | `/v1/assets/list`, `/v1/assets/read` | the shared asset folders (above) | files, or one chunk |
 | `/v1/report` | what the machine is doing, from `reporter.py` | `ok` |
 

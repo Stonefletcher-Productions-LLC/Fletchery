@@ -33,8 +33,20 @@ const job = (id, state, extra) => ({id, recipe: 'package', state, machine: 'Buil
   log_bytes: 2048, steps: [{name: 'Build the app', state: 'passed', start: ago(25), end: ago(12)}, {name: 'Package 0.4.6', state: 'running', start: ago(12), end: ''}], ...extra});
 const day = days => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
 
+const other = {reason: '', publish: '', publish_reason: '', tests: '', repeat: '', links: [], started: '', finished: '', job: 0, folder: false, run_url: ''};
+const kindOf = (name, how, extra) => ({name, how, version: 'required', next: '', tests: false, default_branch_only: false, can: true, text: '', ...extra});
+// What can be built (docs/API.md, `games`): on a machine here, by a workflow on GitHub, and one nobody can build now.
+const games = () => [
+  {name: 'Harbor', repo: 'example/harbor', engine: 'Unreal 5.8', branch: 'main', can: true, why: '', kinds: [kindOf('Release', 'package', {next: '0.5.1', tests: true, text: 'Build box, after 2 jobs'})]},
+  {name: 'Compass', repo: 'example/compass', engine: 'Unreal 5.9', branch: 'main', can: false, why: 'No machine can build this now: needs Unreal 5.9, 64 GB of memory.', kinds: [kindOf('Test', 'machine', {can: false, text: 'No machine can build this now: needs Unreal 5.9, 64 GB of memory.'})]},
+  {name: 'Orchard', repo: 'example/orchard', engine: 'Electron', branch: 'main', can: true, why: '', kinds: [
+    kindOf('Test', 'machine', {next: '0.8', text: 'Desk PC, starts now'}), kindOf('Installer', 'off', {can: false, text: 'The installer script is not written yet.'})]},
+  {name: 'Lantern', repo: 'example/lantern', engine: 'Java', branch: 'main', can: true, why: '', kinds: [kindOf('Installer', 'github', {version: 'optional', next: '1.2.2', default_branch_only: true, text: 'GitHub, starts now'})]},
+];
+
 function summary() {
   return {
+    games: games(),
     github_login: 'demo-user', project: 'Harbor', repo: 'example/harbor', at: ago(0), started: ago(185), version: 'abc12345', base: 'main',
     build_machines: ['Build box'], machines_on: true, held: false, errors: [], restarting: '',
     builds: [
@@ -43,6 +55,11 @@ function summary() {
       {id: 'b5', version: '0.5.0', state: 'queued', ref: 'main', sha: '', at: ago(3), started: '', finished: '', machine: '', job: 0, reason: 'Waiting for Build box to finish 0.4.6.', publish: '', publish_reason: '', tests: '', repeat: '', links: []},
       {id: 'b2', version: '0.4.5', state: 'done', ref: 'main', sha: '326ed7bfd3', at: ago(900), started: ago(890), finished: ago(800), machine: 'Build box', job: 5, reason: 'Download ready', publish: 'published', publish_reason: '', tests: '', repeat: '',
         links: [{label: 'GitHub download', url: harbor + '/releases/tag/build-0.4.5'}, {label: 'Google Drive', url: 'https://drive.google.com/file/d/example'}]},
+      // Other games: one a machine built here, one GitHub is building (docs/BUILDS.md).
+      {...other, id: 'o1', project: 'Orchard', kind: 'Test', repo: 'example/orchard', version: '0.7', state: 'done', ref: 'photo-import', sha: '77ab12cd34', at: ago(200), started: ago(198), finished: ago(150), machine: 'Desk PC', job: 4, folder: true},
+      {...other, id: 'l1', project: 'Lantern', kind: 'Installer', repo: 'example/lantern', version: '1.2.0', state: 'done', ref: 'main', sha: '5566aa77bb', at: ago(3000), started: ago(2999), finished: ago(2990), machine: 'GitHub',
+        run_url: 'https://github.com/example/lantern/actions/runs/71', links: [{label: 'Lantern installer', url: 'https://github.com/example/lantern/actions/runs/71/artifacts/8'}]},
+      {...other, id: 'l2', project: 'Lantern', kind: 'Installer', repo: 'example/lantern', version: '1.2.1', state: 'running', ref: 'main', sha: '99aa77bb11', at: ago(6), started: ago(5), machine: 'GitHub', reason: 'Building on GitHub.', run_url: 'https://github.com/example/lantern/actions/runs/72'},
       {id: 'b1', version: '0.4.4', state: 'failed', ref: 'main', sha: '99887766aa', at: ago(2000), started: ago(1990), finished: ago(1950), machine: 'Build box', job: 3, reason: 'Compile failed in Tides', publish: '', publish_reason: '', tests: '', repeat: '', links: []},
     ],
     machines: [{name: 'Build box', online: true, last_seen: ago(0), labels: ['windows'], builds: true, paused: [], job: job(7, 'running')},
