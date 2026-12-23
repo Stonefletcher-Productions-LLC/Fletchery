@@ -187,9 +187,10 @@
     // Fletchery's own builds and machine jobs (the summary feed).
     const jobs = new Map(list(summary?.jobs).map(j => [j.id, j]));
     for (const m of list(summary?.machines)) if (m.job) jobs.set(m.job.id, {...jobs.get(m.job.id), ...m.job});
-    for (const b of list(summary?.builds)) Object.assign(item('build:' + b.id, 'build', {title: 'Build ' + b.version, repo: summary.repo, project: projectOf(summary.repo) || summary.project,
-      branch: b.ref, machine: b.machine, url: (list(b.links).find(l => /^https:\/\//.test(l.url)) || {}).url}), {build: b, job: jobs.get(b.job) || null, commit: b.sha || null});
-    for (const j of jobs.values()) if (j.recipe !== 'package') Object.assign(item('job:' + j.id, 'local', {title: kindName(j.recipe), repo: summary.repo,
+    // One marked `private` has only a state to show, and Builds shows it: it is no job to open.
+    for (const b of list(summary?.builds)) if (!b.private) Object.assign(item('build:' + b.id, 'build', {title: buildTitle(b), repo: b.repo || summary.repo, project: projectOf(b.repo || summary.repo) || b.project || summary.project,
+      branch: b.ref, machine: b.machine, url: (list(b.links).find(l => /^https:\/\//.test(l.url)) || {}).url || b.run_url}), {build: b, job: jobs.get(b.job) || null, commit: b.sha || null});
+    for (const j of jobs.values()) if (!['package', 'build'].includes(j.recipe)) Object.assign(item('job:' + j.id, 'local', {title: kindName(j.recipe), repo: summary.repo,
       project: projectOf(summary.repo) || summary.project, branch: j.ref, machine: j.machine}), {jobKind: j.recipe, job: j, commit: j.sha || null});
     for (const r of list(summary?.merge?.runs)) if (r.pr && r.repo) { const it = items.get('pr:' + r.repo + '#' + r.pr); if (it) it.helper.push(r); }
     return {items, projectOf};
@@ -278,6 +279,9 @@
     out.progress = row.progress || row.evidence?.progress || null;
     return out;
   }
+  // Two builds can have one name (the same version again, or a kind without versions): the one in the same state, of the
+  // same commit, is the row's. A Stop button must never land on the other.
+  const buildOf = (all, row) => all.find(i => i.state === row.state && i.commit && String(row.commit || '').startsWith(i.commit)) || all.find(i => i.state === row.state) || all[0];
   function build(live, summary) {
     live = live || {};
     const {items, projectOf} = gather(live, summary);
@@ -294,7 +298,7 @@
           (row.kind === 'base' && byId.get('base:' + row.repo + ':' + row.branch)) || (row.kind === 'flow' && byId.get('flow:' + row.repo)) || (row.kind === 'feed' && byId.get('feed')) ||
           (run && local.find(i => i.kind !== 'base' && i.runs.some(r => r.repo === run[1] && r.id === Number(run[2])))) ||
           ([...ALERTS, 'machine'].includes(row.kind) && local.find(i => !taken.has(i) && (ALERTS.includes(i.kind) || i.kind === 'machine' || i.id.startsWith('alert:')) && i.alerts.some(a => same(a, row)))) ||
-          (row.kind === 'build' && local.find(i => !taken.has(i) && ((i.build && i.title === row.title) || (i.job && !i.build && row.title.endsWith('#' + i.job.id))))) ||
+          (row.kind === 'build' && buildOf(local.filter(i => !taken.has(i) && ((i.build && i.title === row.title) || (i.job && !i.build && row.title.endsWith('#' + i.job.id)))), row)) ||
           (row.kind === 'machine' && local.find(i => i.machine === row.machine && (i.title === row.title || (i.kind === 'machine' && row.state === 'offline')))) || null;
         if (it && taken.has(it)) it = null;
         if (it && row.detail !== 'summary') taken.add(it);
@@ -464,16 +468,25 @@
     }
     const b = it.build, j = it.job;
     if (b) {
-      if (b.state === 'scheduled') add('now', b.repeat ? 'Run once now' : 'Start now', '/api/builds/now', {id: b.id}, {done: 'Starting ' + b.version + ' now.'});
-      if (!['done', 'failed', 'cancelled'].includes(b.state)) add('cancel', b.repeat ? 'Stop repeating' : b.state === 'running' ? 'Stop' : 'Cancel', '/api/builds/cancel', {id: b.id}, {done: 'Done.',
-        confirm: b.state === 'running' ? 'Stop build ' + b.version + '? The machine stops it and the work so far is lost.' : b.repeat ? 'Stop the daily ' + b.version + ' build?' : 'Cancel build ' + b.version + '? It has not started yet, and will not start.'});
-      if (['failed', 'cancelled'].includes(b.state)) add('retry', 'Build again', '/api/builds/retry', {id: b.id}, {done: 'Build ' + b.version + ' queued again.'});
+      for (const {id: name, label, path: to, body, ...rest} of buildActions(b)) add(name, label, to, body, rest);
     } else if (j) {
       if (['queued', 'running'].includes(j.state) && !j.cancel) add('cancel', j.state === 'running' ? 'Stop' : 'Cancel', '/api/jobs/cancel', {id: j.id}, {done: j.state === 'running' ? 'The machine stops job #' + j.id + ' at its next check-in (within a minute).' : 'Job #' + j.id + ' cancelled.',
         confirm: j.state === 'running' ? 'Stop job #' + j.id + ' now? Its processes on ' + (j.machine || 'the machine') + ' are ended.' : 'Cancel job #' + j.id + '? It has not started yet, and will not start.'});
       if (['failed', 'cancelled', 'lost'].includes(j.state)) add('retry', 'Run again', '/api/jobs/retry', {id: j.id}, {done: 'Queued again.'});
     }
     if (['machine', 'runner'].includes(it.kind) || (it.state === 'stuck' && it.machine)) add('machine', 'View machine', '', null, {href: '#machines'});
+    return out;
+  }
+
+  // The game, the kind and the version; only the version for a build that names no game. work.py names it the same.
+  const buildTitle = b => [b.project || 'Build', b.kind, b.version].filter(Boolean).join(' ');
+  function buildActions(b) {
+    const out = [], what = b.project ? buildTitle(b) : 'build ' + b.version, start = what[0].toUpperCase() + what.slice(1);
+    const add = (id, label, path, more) => out.push({id, label, path, body: {id: b.id}, ...more});
+    if (b.state === 'scheduled') add('now', b.repeat ? 'Run once now' : 'Start now', '/api/builds/now', {done: 'Starting ' + what + ' now.'});
+    if (!['done', 'failed', 'cancelled'].includes(b.state)) add('cancel', b.repeat ? 'Stop repeating' : b.state === 'running' ? 'Stop' : 'Cancel', '/api/builds/cancel', {done: 'Done.',
+      confirm: b.state === 'running' ? 'Stop ' + what + '? The machine stops it and the work so far is lost.' : b.repeat ? 'Stop the daily ' + what + '?' : 'Cancel ' + what + '? It has not started yet, and will not start.'});
+    if (['failed', 'cancelled'].includes(b.state)) add('retry', 'Build again', '/api/builds/retry', {done: start + ' queued again.'});
     return out;
   }
 
@@ -606,5 +619,5 @@
     return {rows: rows.filter(r => !away.has(r)), under};
   }
 
-  root.fletcheryWork = {build, fold, detail, row: clean, words, plain, progressText, waitText, kindName, sentence, count, HOW, list};
+  root.fletcheryWork = {build, buildTitle, buildActions, fold, detail, row: clean, words, plain, progressText, waitText, kindName, sentence, count, HOW, list};
 })(typeof module === 'object' && module.exports ? module.exports : window);

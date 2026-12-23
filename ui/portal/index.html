@@ -91,24 +91,9 @@
 
   <section class="view page" id="view-builds" aria-labelledby="h-builds" hidden>
     <h1 id="h-builds">Builds</h1>
-    <p class="sub">Each build opens the same job view as everything else, with its steps and log.</p>
-    <section class="ctrl" id="newBuildCard" aria-labelledby="h-newbuild" hidden>
-      <h2 id="h-newbuild">Start a build</h2>
-      <form id="newBuild" class="form box pad">
-        <div class="form-row">
-          <label>Version <input name="version" id="bVersion" required pattern="\d+\.\d+\.\d+" placeholder="0.4.5" autocomplete="off" inputmode="decimal"></label>
-          <label>Branch or commit <input name="ref" id="bRef" autocomplete="off" spellcheck="false"></label>
-          <button type="submit" class="primary">Start build</button>
-        </div>
-        <details class="more"><summary>Later, daily or with Full tests</summary>
-          <label>When (empty = now) <input name="at" id="bAt" type="datetime-local"></label>
-          <label class="check"><input type="checkbox" name="daily" id="bDaily"> Every day</label>
-          <label class="check"><input type="checkbox" name="tests" id="bTests"> Run the Full tests first</label>
-        </details>
-        <span class="msg" id="bMsg" role="status" aria-live="polite"></span>
-      </form>
-    </section>
-    <h2>Running and coming up</h2><ul class="box rows" id="buildsOpen"></ul>
+    <h2 id="h-games">Games</h2>
+    <ul class="box games" id="games" aria-labelledby="h-games"><li class="empty">Reading the builds…</li></ul>
+    <div class="line builds-head"><h2 class="grow">Running and coming up</h2><select id="buildGame" aria-label="Show builds of" hidden></select></div><ul class="box rows" id="buildsOpen"></ul>
     <h2>Finished</h2><ul class="box rows" id="buildsDone"></ul>
     <section id="otherJobsCard" hidden><h2>Other machine jobs</h2><ul class="box rows" id="jobs"></ul></section>
   </section>
@@ -184,6 +169,21 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
+<dialog id="buildDialog" aria-labelledby="buildTitle">
+  <h2 id="buildTitle">Build</h2>
+  <form id="newBuild" class="form">
+    <label id="bKindRow">What to build <select id="bKind"></select></label>
+    <label id="bVersionRow"><span id="bVersionText">Version</span> <input id="bVersion" autocomplete="off" inputmode="decimal"></label>
+    <label><span id="bRefText">Branch or commit</span> <input id="bRef" list="bRefs" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200"></label>
+    <datalist id="bRefs"></datalist>
+    <label>When <select id="bWhen"><option value="now">Now</option><option value="later">Later</option><option value="daily">Every day</option></select></label>
+    <label id="bAtRow" hidden><span id="bAtText">Time</span> <input id="bAt" type="datetime-local"></label>
+    <label class="check" id="bTestsRow"><input type="checkbox" id="bTests"> Run the full tests first</label>
+    <p class="where-line" id="bWhere" role="status"></p>
+    <p class="msg bad" id="bMsg" role="alert"></p>
+    <div class="actions row"><button type="button" id="bClose">Cancel</button><button type="submit" class="primary" id="bStart">Start build</button></div>
+  </form>
+</dialog>
 <dialog id="accountDialog" aria-labelledby="accountTitle">
   <h2 id="accountTitle">Switch GitHub account</h2>
   <p class="sub">Every screen that shows this Fletchery changes to the account you pick.</p>
