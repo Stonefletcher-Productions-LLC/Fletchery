@@ -445,7 +445,7 @@ async function checkAlertRows() {
     await again();
     await page.click('#tab-machines');
     const lanes = await text(page, '#machineBody');
-    assert.match(lanes, /that is the Fletchery queue[\s\S]*Desk PC[\s\S]*Tide tables\s*Harbor · holds the Fletchery queue[\s\S]*Build box[\s\S]*Under 50 GB free[\s\S]*holds the Fletchery queue[\s\S]*Next:[\s\S]*Photo import\s*Orchard · starts in about 25 min · waiting 1[23]m/);
+    assert.match(lanes, /that is the Fletchery queue[\s\S]*Desk PC[\s\S]*Tide tables\s*Harbor · holds the Fletchery queue[\s\S]*Build box[\s\S]*Low disk: 31 GB free[\s\S]*holds the Fletchery queue[\s\S]*Next:[\s\S]*Photo import\s*Orchard · starts in about 25 min · waiting 1[23]m/);
     assert.match(lanes, /E: 31 of 250 GB free \(full in about 2 h 30 min\)[\s\S]*C: 88 of 230 GB free/);
     assert.match(lanes, /Kinds of runner[\s\S]*windows-build[\s\S]*2 of 2[\s\S]*7 min; 9 in 10 start within 55 min[\s\S]*71%[\s\S]*windows-light[\s\S]*none online/);
     assert.ok(await fits(), 'Machines fits the phone');
