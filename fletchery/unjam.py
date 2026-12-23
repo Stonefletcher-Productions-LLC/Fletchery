@@ -2,8 +2,8 @@
 
 Why: a cancelled PR check can leave an editor that Windows accepts the kill for but that never exits. It keeps the
 checkout's DLLs locked, so every later check on that machine fails at cleanup within a minute, or waits. Nothing said
-so: the machine looked busy with "PR check #2399" for nine hours after that check had ended (2026-11-21, Gaming PC),
-and the only cure was a person at the keyboard. A restart clears it (SF-NODE-01, same night, back in six minutes).
+so: the machine looked busy with "PR check #2399" for nine hours after that check had ended,
+and the only cure was a person at the keyboard. A restart clears it (back in six minutes).
 
 What it does, every EVERY seconds, from the Live snapshot:
 
@@ -17,30 +17,31 @@ What it does, every EVERY seconds, from the Live snapshot:
     AGAIN seconds (a restart that did not help must not loop), and on two rounds in a row the jam was there and
     nothing was working on the machine (`_working`): none of its GitHub runners busy, no Runner.Worker, no compiler.
 
-A re-run keeps the run's id, so what GitHub said about a run is never kept from one round to the next. 2026-11-22:
+A re-run keeps the run's id, so what GitHub said about a run is never kept from one round to the next:
 attempt 16 of a run ended on one machine and was remembered as "the run is finished"; two hours later attempt 17 was
-compiling on the Gaming PC under the same id, was taken for a jam "finished 125 min ago", and the PC was restarted
+compiling on another PC under the same id, was taken for a jam "finished 125 min ago", and the PC was restarted
 in the middle of that build (#284). Whatever cannot be read or proven counts as "not a jam" or "do not restart".
 
-A second jam, LifeShare #2530 (2026-11-23, Gaming PC): a killed UnrealEditor-Cmd became unkillable, kept the PR checkout's
-Binaries/Win64/UnrealEditor-LSBoot.dll mapped, and the next check sat 25 minutes in its checkout step. The rule above never
-saw it: that check was running, so its run was not finished. LifeShare's job now moves such files to
-<checkout>/Saved/StuckFiles and goes on; a file there that still cannot be opened for writing means the process that
+A second jam: a killed UnrealEditor-Cmd became unkillable, kept the PR checkout's
+module DLLs mapped, and the next check sat 25 minutes in its checkout step. The rule above never
+saw it: that check was running, so its run was not finished. A job can move such files to
+<checkout>/Saved/StuckFiles and go on; a file there that still cannot be opened for writing means the process that
 cannot be ended is alive. The reporter counts those files (reporter.py stuck_files). When a machine has shown any for
 QUIET seconds it is a jam too ("stuck-files"), handled by the same rules.
 
-A third, 2026-12-19, Gaming PC: a branch check ended and left only its reservation file behind. A restart cannot remove
+A third: a branch check ended and left only its reservation file behind. A restart cannot remove
 a file, so the PC was held again after every boot and was restarted three times in one day, each time the two hours of
 AGAIN had passed and nobody was at it. A machine that has started since the check took it (the reporter's boot time is
 later than the reservation's) has had its restart: it is flagged as a leftover reservation and never restarted for it.
 
 A restart is always asked for "when idle": it never ends a running build. A machine whose reporter says it is someone's
-PC (presence "attended", the Gaming PC) is restarted only while nobody uses it: no keyboard or mouse input for AWAY
-seconds and none of the games LifeShare's game throttle watches running. Otherwise the jam is flagged and the card says
+PC (presence "attended") is restarted only while nobody uses it: no keyboard or mouse input for AWAY
+seconds and none of the games the reporter watches for running. Otherwise the jam is flagged and the card says
 it waits until they are away.
 
 A machine that does not sign in by itself is never restarted from here: it is flagged, and the text says what a person
-must do. Turn the restart off with `"autoUnjam": false` in the profile's workers.portal.live block; the flag stays.
+must do. The restart is off unless the profile sets `"autoUnjam": true` in its workers.portal.live block; the jam is flagged
+either way.
 Standard library only."""
 from __future__ import annotations
 
@@ -68,7 +69,7 @@ def _ts(text) -> float:
 
 
 class Unjam:
-    def __init__(self, gh, log, state_dir=None, snapshot=None, restart=None, repos=None, clock=time.time, enabled=True):
+    def __init__(self, gh, log, state_dir=None, snapshot=None, restart=None, repos=None, clock=time.time, enabled=False):
         """`restart(machine_name, reason)` restarts a machine now and returns its message; `repos()` lists the
         "owner/name" repositories a run may belong to."""
         self.gh, self.log, self.snapshot, self.restart, self.repos, self.clock = gh, log, snapshot, restart, repos, clock
@@ -219,7 +220,7 @@ class Unjam:
 
     @staticmethod
     def _in_use(jam: dict) -> str:
-        """Why an attended PC (the Gaming PC) must not be restarted now, as words for its card; "" when nobody uses it.
+        """Why an attended PC must not be restarted now, as words for its card; "" when nobody uses it.
         What cannot be read counts as "in use"."""
         p = jam.get("presence")
         if not isinstance(p, dict) or not p.get("attended"):

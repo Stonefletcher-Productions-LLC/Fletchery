@@ -98,7 +98,7 @@ class RestartsTest(unittest.TestCase):
     def test_survives_a_backend_restart(self):
         with tempfile.TemporaryDirectory() as d:
             a = restart.Restarts(Path(d) / "restarts.json", clock=self.clock)
-            rec = a.request("PC", "the phone (alex)")
+            rec = a.request("PC", "the phone (you)")
             b = restart.Restarts(Path(d) / "restarts.json", clock=self.clock)
             self.assertEqual(b.poll("PC", self.boot)["id"], rec["id"])
             self.clock.at += 200
@@ -178,13 +178,118 @@ class MachineSideTest(unittest.TestCase):
             self.assertIn("the hard way", (Path(d) / "fletchery-restart-guard.log").read_text())
 
 
+ADMIN = "O:BAG:SYD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+
+
+class GuardInstallTest(unittest.TestCase):
+    """The guard runs as SYSTEM, so nothing it runs may be writable by anyone else. No test makes a real task."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.dir = Path(self.tmp.name)
+        self.key = self.dir / "node.key"
+        self.key.write_text("a-machine-key-123\n", encoding="utf-8")
+        self.cfg = self.dir / "reporter.json"
+        self.cfg.write_text(json.dumps({"coordinator": "http://x:1", "machine": "NODE", "keyFile": str(self.key), "other": "y"}), encoding="utf-8")
+        self.python = self.dir / "py"
+        self.python.mkdir()
+        (self.python / "pythonw.exe").write_text("")
+        self.home = self.dir / "pf" / "RestartGuard"
+        self.ran, self.fail_on = [], ""
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def install(self, check=lambda path: "", admin=True):
+        def run(argv):
+            self.ran.append(argv)
+            return SimpleNamespace(returncode=int(bool(self.fail_on) and self.fail_on in argv), stdout="", stderr="")
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = restart.install_guard(str(self.cfg), run=run, root=self.dir / "pf", python=self.python, admin=lambda: admin, check=check)
+        self.said = out.getvalue()
+        return code
+
+    def tasks(self):
+        return [a for a in self.ran if "/Create" in a]
+
+    def test_who_can_change_a_file(self):
+        self.assertEqual(restart.outsiders(ADMIN), [])
+        self.assertEqual(restart.outsiders(ADMIN + "(A;OICI;0x1200a9;;;BU)"), [])                 # read and run
+        self.assertEqual(restart.outsiders(ADMIN + "(D;;FA;;;WD)"), [])
+        self.assertEqual(restart.outsiders("O:S-1-5-21-1-2-3-1001" + ADMIN[4:]), ["owner S-1-5-21-1-2-3-1001"])
+        for who in ("BU", "AU", "WD", "IU", "S-1-5-21-1-2-3-1001"):
+            for right in ("FA", "FW", "0x1301bf", "GA", "GW", "SD", "WD", "WO"):
+                self.assertEqual(restart.outsiders(f"{ADMIN}(A;OICI;{right};;;{who})"), [who], right)
+        self.assertTrue(restart.outsiders("O:BAG:SYD:NO_ACCESS_CONTROL"))
+        self.assertTrue(restart.outsiders("O:BA"))
+        self.assertTrue(restart.outsiders(""))
+
+    def test_one_writable_file_or_a_replaceable_folder_above_is_enough(self):
+        (self.python / "Lib").mkdir()
+        (self.python / "Lib" / "json.py").write_text("")
+        top = Path(self.python).resolve()
+        bad = lambda which: lambda p: ADMIN + ("(A;;FA;;;BU)" if Path(p) == which else "")   # noqa: E731
+        self.assertEqual(restart.why_not_admin_only(top, sddl=lambda p: ADMIN), "")
+        self.assertIn("json.py", restart.why_not_admin_only(top, sddl=bad(top / "Lib" / "json.py")))
+        self.assertIn("can be replaced", restart.why_not_admin_only(top, sddl=bad(top.parent)))
+
+        def unread(p):
+            raise OSError("no answer")
+        self.assertIn("no answer", restart.why_not_admin_only(top, sddl=unread))
+
+    @unittest.skipUnless(restart.WINDOWS, "Windows permissions")
+    def test_a_folder_of_this_users_is_refused_for_real(self):
+        self.assertNotEqual(restart.why_not_admin_only(self.python), "")
+        self.assertEqual(self.install(check=restart.why_not_admin_only), 1)
+        self.assertIn("for all users", self.said)
+        self.assertEqual((self.ran, self.home.exists()), ([], False))
+
+    @unittest.skipUnless(restart.WINDOWS, "Windows task")
+    def test_refusals_leave_no_task_and_no_key(self):
+        self.assertEqual(self.install(admin=False), 1)
+        self.assertEqual(self.ran, [])
+        for step in ("/setowner", "/inheritance:r"):
+            self.fail_on = step
+            self.assertEqual(self.install(), 1)
+        self.fail_on = ""
+        self.assertEqual(self.install(check=lambda p: "BU can change it" if Path(p) == self.home else ""), 1)
+        self.assertIn("not limited to administrators", self.said)
+        answers = ["", "", "BU can change it"]                    # Python, the empty folder, the folder with its files
+        self.assertEqual(self.install(check=lambda p: answers.pop(0)), 1)
+        self.assertEqual([x.name for x in self.home.iterdir()], [])
+        self.key.write_text("two words", encoding="utf-8")
+        self.assertEqual(self.install(), 1)
+        self.assertEqual(self.tasks(), [])
+
+    @unittest.skipUnless(restart.WINDOWS, "Windows task")
+    def test_everything_the_task_runs_is_in_the_protected_folder(self):
+        self.assertEqual(self.install(), 0, self.said if hasattr(self, "said") else "")
+        conf = json.loads((self.home / "guard.json").read_text(encoding="utf-8"))
+        self.assertEqual(conf, {"coordinator": "http://x:1", "machine": "NODE", "keyFile": str(self.home / "guard.key"),
+                                "guardLog": str(self.home / "guard.log")})
+        self.assertEqual((self.home / "guard.key").read_text(encoding="utf-8"), "a-machine-key-123")
+        self.assertEqual((self.home / "restart.py").read_text(encoding="utf-8"), Path(restart.__file__).read_text(encoding="utf-8"))
+        task = self.tasks()[0]
+        self.assertEqual(task[task.index("/TR") + 1],
+                         f'"{self.python / "pythonw.exe"}" -I -S -B "{self.home / "restart.py"}" guard --config "{self.home / "guard.json"}"')
+        self.assertEqual(restart.load_guard_config(str(self.home / "guard.json"))["machine"], "NODE")
+        self.assertNotIn("a-machine-key-123", json.dumps(self.ran) + self.said)
+        # The copy starts by itself: no import from Fletchery's own folder, no site packages.
+        import subprocess
+        p = subprocess.run([sys.executable, "-I", "-S", "-B", str(self.home / "restart.py"), "--help"], capture_output=True, text=True,
+                           cwd=self.dir, creationflags=restart.NO_WINDOW)
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+
 class WiringTest(unittest.TestCase):
     def watch(self):
-        w = devwatch.DevWatch({"names": {"ALEX-PC": "Gaming PC"}}, github=None)
+        w = devwatch.DevWatch({"names": {"MY-PC": "Desk PC"}}, github=None)
         return w
 
-    def report(self, w, name="GAMING-PC", **over):
-        data = {"version": "6", "host": "ALEX-PC", "at": iso(datetime.now(timezone.utc).timestamp()), "lease": None, "queue": [],
+    def report(self, w, name="DESK-PC", **over):
+        data = {"version": "6", "host": "MY-PC", "at": iso(datetime.now(timezone.utc).timestamp()), "lease": None, "queue": [],
                 "activities": [], "procs": {}, "stats": {}, "busy": False, "boot": iso(datetime.now(timezone.utc).timestamp() - 3600),
                 "restart_ack": "", "after_restart": {"signs_in": False, "guard": True}}
         data.update(over)
@@ -193,41 +298,41 @@ class WiringTest(unittest.TestCase):
     def test_button_to_reporter_round_trip(self):
         w = self.watch()
         self.assertNotIn("restart", self.report(w))
-        out = w.restart_machine("Gaming PC", "the window")          # by display name
+        out = w.restart_machine("Desk PC", "the window")          # by display name
         self.assertIn("does not sign in by itself", out["message"])
         answer = self.report(w)
         self.assertEqual(answer["restart"]["id"], out["id"])
         self.report(w, restart_ack=out["id"])
         machines = w._machines(datetime.now(timezone.utc).timestamp(), [], lambda *a, **k: None)
         m = machines[0]
-        self.assertEqual((m["key"], m["can_restart"], m["restart"]["state"]), ("GAMING-PC", True, "sent"))
+        self.assertEqual((m["key"], m["can_restart"], m["restart"]["state"]), ("DESK-PC", True, "sent"))
         self.assertEqual(m["after_restart"], {"signs_in": False, "guard": True})
         self.report(w, boot=iso(datetime.now(timezone.utc).timestamp() + 60))
-        self.assertEqual(w.restarts.view("GAMING-PC")["state"], "back")
+        self.assertEqual(w.restarts.view("DESK-PC")["state"], "back")
 
     def test_restart_when_idle_waits_for_the_build_and_can_be_withdrawn(self):
         w = self.watch()
         lease = {"purpose": "PR check #12 (GitHub run 5)", "since": iso(datetime.now(timezone.utc).timestamp() - 60), "alive": True}
         self.report(w, lease=lease, busy=True)
-        out = w.restart_machine("GAMING-PC", "claude", when_idle=True)
+        out = w.restart_machine("DESK-PC", "claude", when_idle=True)
         self.assertTrue(out["waiting"])
         self.assertNotIn("restart", self.report(w, lease=lease, busy=True))      # the build is still running
         self.assertNotIn("restart", self.report(w, busy=True))                   # a runner job with no lease counts too
         self.assertEqual(self.report(w)["restart"]["id"], out["id"])             # idle: now it is told
-        w.restart_machine("GAMING-PC", "claude", force=True)
+        w.restart_machine("DESK-PC", "claude", force=True)
         self.report(w, lease=lease, busy=True)
-        w.restart_machine("GAMING-PC", "claude", when_idle=True)
-        self.assertTrue(w.restart_machine("GAMING-PC", "claude", cancel=True)["ok"])
+        w.restart_machine("DESK-PC", "claude", when_idle=True)
+        self.assertTrue(w.restart_machine("DESK-PC", "claude", cancel=True)["ok"])
         self.assertNotIn("restart", self.report(w))
         with self.assertRaisesRegex(ValueError, "no restart request"):
-            w.restart_machine("GAMING-PC", "claude", cancel=True)
+            w.restart_machine("DESK-PC", "claude", cancel=True)
 
     def test_a_lease_whose_process_is_gone_does_not_hold_back_a_restart_when_idle(self):
         # unjam.py asks "when idle" for a machine a finished check still holds: that lease's process is gone.
         w = self.watch()
         dead = {"purpose": "PR check #12 (GitHub run 5)", "since": iso(datetime.now(timezone.utc).timestamp() - 3600), "alive": False}
         self.report(w, lease=dead, busy=True)
-        out = w.restart_machine("GAMING-PC", "Fletchery", when_idle=True)
+        out = w.restart_machine("DESK-PC", "Fletchery", when_idle=True)
         self.assertTrue(out["waiting"])
         self.assertNotIn("restart", self.report(w, lease=dead, busy=True, procs={"runner": 1}))   # a job runs: wait
         self.assertEqual(self.report(w, lease=dead, busy=True)["restart"]["id"], out["id"])
@@ -237,30 +342,30 @@ class WiringTest(unittest.TestCase):
         lease = {"purpose": "PR check #12 (GitHub run 5)", "since": iso(datetime.now(timezone.utc).timestamp() - 60), "alive": True}
         self.report(w, lease=lease)
         with self.assertRaisesRegex(ValueError, "A restart ends it"):
-            w.restart_machine("GAMING-PC", "claude")
-        self.assertTrue(w.restart_machine("GAMING-PC", "claude", force=True)["ok"])
+            w.restart_machine("DESK-PC", "claude")
+        self.assertTrue(w.restart_machine("DESK-PC", "claude", force=True)["ok"])
         # a hold whose process is gone is exactly when a restart is wanted: no force needed
         w2 = self.watch()
         self.report(w2, lease={**lease, "alive": False})
-        self.assertTrue(w2.restart_machine("alex-pc", "claude")["ok"])
+        self.assertTrue(w2.restart_machine("my-pc", "claude")["ok"])
         with self.assertRaisesRegex(ValueError, "No reporting machine"):
             w2.restart_machine("NOPE")
         w3 = self.watch()
         self.report(w3, boot="")
         with self.assertRaisesRegex(ValueError, "older reporter"):
-            w3.restart_machine("GAMING-PC")
+            w3.restart_machine("DESK-PC")
 
     def test_overdue_restart_is_flagged(self):
         w = self.watch()
         self.report(w)
-        out = w.restart_machine("GAMING-PC", "the window")
-        w.restarts.records["GAMING-PC"]["requested"] -= restart.OVERDUE + 60
-        w.restarts.records["GAMING-PC"]["state"] = "sent"
+        out = w.restart_machine("DESK-PC", "the window")
+        w.restarts.records["DESK-PC"]["requested"] -= restart.OVERDUE + 60
+        w.restarts.records["DESK-PC"]["state"] = "sent"
         blocks = []
         w._machines(datetime.now(timezone.utc).timestamp(), [], lambda kind, title, detail="", **k: blocks.append((kind, title, k.get("key"))))
         hit = [b for b in blocks if str(b[2]).startswith("restart:")]
         self.assertEqual(len(hit), 1)
-        self.assertRegex(hit[0][1], "Gaming PC was told to restart .* and is not back")
+        self.assertRegex(hit[0][1], "Desk PC was told to restart .* and is not back")
 
     def test_guard_endpoint(self):
         import machines

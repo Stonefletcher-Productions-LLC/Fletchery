@@ -13,6 +13,9 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+os.environ["ProgramData"] = tempfile.mkdtemp(prefix="fletchery-test-")   # never this machine's own queue setting
+for _name in [n for n in os.environ if n.startswith(("FLETCHERY_QUEUE_", "LS_"))]:
+    del os.environ[_name]
 sys.path.insert(0, str(Path(__file__).parent))
 import devwatch  # noqa: E402
 import pipeline  # noqa: E402
@@ -55,7 +58,7 @@ def world(**over):
             {"full_name": REPO, "owner": {"login": ORG, "type": "Organization"}, "pushed_at": ago(30), "html_url": "https://github.com/Acme/Game"},
             {"full_name": OLD, "owner": {"login": ORG, "type": "Organization"}, "pushed_at": ago(60 * 24 * 90)},
             {"full_name": "Acme/Gone", "owner": {"login": ORG, "type": "Organization"}, "pushed_at": ago(5), "archived": True}],
-        f"repos/{REPO}/actions/runs/7/jobs": {"jobs": [{"name": "Compile and test", "status": "in_progress", "runner_name": "ALEX-PC-unreal-pr",
+        f"repos/{REPO}/actions/runs/7/jobs": {"jobs": [{"name": "Compile and test", "status": "in_progress", "runner_name": "MAIN-PC-unreal-pr",
                                                          "steps": [{"name": "Checkout", "status": "completed"},
                                                                    {"name": "Build editor", "status": "in_progress", "started_at": ago(160)},
                                                                    {"name": "Specs", "status": "queued"}]}]},
@@ -68,17 +71,17 @@ def world(**over):
             {"number": 12, "title": "Bus lines", "html_url": "https://github.com/Acme/Game/pull/12", "head": {"sha": sha_ok, "ref": "bus"}, "base": {"ref": "main"},
              "user": {"login": "dev"}, "updated_at": ago(2), "labels": []},
             {"number": 13, "title": "Weather", "html_url": "https://github.com/Acme/Game/pull/13", "head": {"sha": sha_bad, "ref": "wx"}, "base": {"ref": "main"},
-             "user": {"login": "dev"}, "updated_at": ago(5), "labels": [{"name": "status:needs-alex"}]}],
+             "user": {"login": "dev"}, "updated_at": ago(5), "labels": [{"name": "status:needs-sam"}]}],
         f"repos/{REPO}/commits/{sha_ok}/check-runs": {"check_runs": [{"name": "Compile and test", "status": "in_progress", "started_at": ago(20)}]},
         f"repos/{REPO}/commits/{sha_bad}/check-runs": {"check_runs": [{"name": "Compile and test", "status": "completed", "conclusion": "failure",
                                                                        "completed_at": ago(4), "html_url": "https://github.com/Acme/Game/runs/1"}]},
         f"repos/{REPO}/issues": [{"number": 40, "title": "Bench clipping", "html_url": "https://github.com/Acme/Game/issues/40", "labels": [{"name": "foreman:blocked"}],
                                   "created_at": ago(3), "updated_at": ago(2)},
-                                 {"number": 41, "title": "Pick a pack", "html_url": "https://github.com/Acme/Game/issues/41", "labels": [{"name": "needs-alex"}],
+                                 {"number": 41, "title": "Pick a pack", "html_url": "https://github.com/Acme/Game/issues/41", "labels": [{"name": "needs-sam"}],
                                   "created_at": ago(3), "updated_at": ago(2)},
                                  {"number": 13, "title": "Weather", "pull_request": {}, "labels": []}],
         f"orgs/{ORG}/actions/runners": {"runners": [
-            {"id": 1, "name": "ALEX-PC-unreal-pr", "status": "online", "busy": True, "labels": [{"name": "self-hosted", "type": "read-only"}, {"name": "unreal-pr", "type": "custom"}]},
+            {"id": 1, "name": "MAIN-PC-unreal-pr", "status": "online", "busy": True, "labels": [{"name": "self-hosted", "type": "read-only"}, {"name": "unreal-pr", "type": "custom"}]},
             {"id": 2, "name": "NODE-unreal-light", "status": "offline", "busy": False, "labels": [{"name": "unreal-light", "type": "custom"}]}]},
     }
     answers.update(over)
@@ -92,7 +95,7 @@ def base_branch(sha, *, required=None):
 
 class Feed(unittest.TestCase):
     def watch(self, **over):
-        w = devwatch.DevWatch({"names": {"ALEX-PC": "Gaming PC"}}, github=FakeGitHub(world(**over)))
+        w = devwatch.DevWatch({"names": {"MAIN-PC": "Main PC"}, "people": ["sam"]}, github=FakeGitHub(world(**over)))
         w.poll()
         return w
 
@@ -102,18 +105,18 @@ class Feed(unittest.TestCase):
         self.assertEqual(w.interval, w.fast)                             # something runs: ask often
 
     def test_a_project_the_profile_names_stays_listed_while_it_is_quiet(self):
-        # Polis, 2026-12-10: a configured project with no open PR, issue or run vanished from the chips row.
-        w = devwatch.DevWatch({"projects": {"Polis": ["Owner/Polis"]}}, github=FakeGitHub(world()))
-        rows = w.projects_now([{"full_name": "Owner/LifeShare"}, {"full_name": "Owner/Polis"}])
-        self.assertEqual([(p["name"], p["configured"]) for p in rows], [("Polis", True), ("LifeShare", False)])
+        # 2026-12-10: a configured project with no open PR, issue or run vanished from the chips row.
+        w = devwatch.DevWatch({"projects": {"Quarry": ["Owner/Quarry"]}}, github=FakeGitHub(world()))
+        rows = w.projects_now([{"full_name": "Owner/Harbor"}, {"full_name": "Owner/Quarry"}])
+        self.assertEqual([(p["name"], p["configured"]) for p in rows], [("Quarry", True), ("Harbor", False)])
 
     def test_snapshot(self):
         s = self.watch().snapshot()
         run = s["runs"][0]
-        self.assertEqual((run["id"], run["runner"], run["step"], run["steps_done"], run["steps_total"]), (7, "ALEX-PC-unreal-pr", "Build editor", 1, 3))
+        self.assertEqual((run["id"], run["runner"], run["step"], run["steps_done"], run["steps_total"]), (7, "MAIN-PC-unreal-pr", "Build editor", 1, 3))
         self.assertEqual(sorted(i["number"] for i in s["issues"]), [40, 41])      # PRs are not issues
         self.assertEqual(s["prs"][0]["checks"]["state"], "failed")
-        pc = next(m for m in s["machines"] if m["name"] == "Gaming PC")
+        pc = next(m for m in s["machines"] if m["name"] == "Main PC")
         self.assertTrue(pc["busy"])
         self.assertIn("PR check · PR #12", pc["activities"][0]["title"])
         node = next(r for r in s["runners"] if r["name"] == "NODE-unreal-light")
@@ -170,14 +173,14 @@ class Feed(unittest.TestCase):
 
     def test_inner_phase_is_for_the_current_run_attempt_and_machine(self):
         run = world()[f"repos/{REPO}/actions/runs"]["workflow_runs"][0]
-        job = {"id": 80, "name": "Compile and test", "runner_name": "ALEX-PC-unreal-pr", "status": "in_progress",
+        job = {"id": 80, "name": "Compile and test", "runner_name": "MAIN-PC-unreal-pr", "status": "in_progress",
                "created_at": ago(80), "started_at": ago(20), "steps": [{"name": "Build and test", "status": "in_progress", "started_at": ago(15)}]}
         w = self.watch_first({f"repos/{REPO}/actions/runs/7/jobs": {"jobs": [job]},
                               f"repos/{REPO}/actions/runs?": {"workflow_runs": [{**run, "run_attempt": 2}]}})
         phase = {"kind": "pr-phase", "title": REPO + "@7/2", "detail": "Running specs", "since": ago(4)}
         for title, since, expect in ((REPO + "@7/1", ago(4), False), (OLD + "@7/2", ago(4), False),
                                      (phase["title"], ago(25), False), (phase["title"], ago(4), True)):
-            w.report("pc", {"host": "ALEX-PC", "activities": [{**phase, "title": title, "since": since}]})
+            w.report("pc", {"host": "MAIN-PC", "activities": [{**phase, "title": title, "since": since}]})
             s = w.snapshot()
             self.assertEqual(s["building"][0]["clock"], {"started": job["started_at"], "queued_seconds": 3600})
             self.assertEqual("phase" in s["runs"][0]["progress"], expect)
@@ -187,13 +190,13 @@ class Feed(unittest.TestCase):
         self.assertNotIn("phase", w.snapshot()["building"][0]["progress"])
         for age, within_phase in ((8, False), (2, True)):
             output = {"label": "Testing a four-player game", "at": ago(age)}
-            w.report("pc", {"host": "ALEX-PC", "activities": [phase],
+            w.report("pc", {"host": "MAIN-PC", "activities": [phase],
                             "lease": {"purpose": "PR check #12 (GitHub run 7)", "since": ago(12),
                                       "alive": True, "last_output": output}})
             progress = w.snapshot()["building"][0]["progress"]
             self.assertEqual(progress["phase"]["label"], "Running specs")
             self.assertEqual("last_output" in progress, within_phase)
-        w.report("pc", {"host": "ALEX-PC", "queue": [{"purpose": "PR check #12 (GitHub run 7)", "since": ago(2)}]})
+        w.report("pc", {"host": "MAIN-PC", "queue": [{"purpose": "PR check #12 (GitHub run 7)", "since": ago(2)}]})
         waiting = w.snapshot()["building"][0]["progress"]
         self.assertTrue(waiting["waiting_machine"])
         self.assertEqual(waiting["phase"]["label"], "Waiting for the machine reservation")
@@ -202,7 +205,7 @@ class Feed(unittest.TestCase):
         w = self.watch()
         dispatch = {"id": 91, "workflow_id": 56, "event": "workflow_dispatch", "status": "in_progress",
                     "display_title": "Node checks " + "a"*40 + " LakePictures"}
-        job = {"name": "Capture", "runner_name": "ALEX-PC", "status": "in_progress",
+        job = {"name": "Capture", "runner_name": "MAIN-PC", "status": "in_progress",
                "steps": [{"name": "Photograph lake", "status": "in_progress", "started_at": ago(20)}]}
         past = {"id": 90, "display_title": "Node checks " + "b"*40 + " LakePictures", "conclusion": "failure"}
         old_step = {"name": "Photograph lake", "started_at": ago(100), "completed_at": ago(60), "conclusion": "failure"}
@@ -211,7 +214,7 @@ class Feed(unittest.TestCase):
                         f"repos/{REPO}/actions/runs/90/jobs": {"jobs": [{**job, "steps": [old_step]}]}}
         holder = {"purpose": "Scenery lake pictures: Photograph the lake", "alive": True, "since": ago(10)}
         ticket = {"purpose": "local run PR check #12 (GitHub run 7)", "since": ago(7)}
-        w.report("pc", {"host": "ALEX-PC", "lease": holder, "queue": [ticket]})
+        w.report("pc", {"host": "MAIN-PC", "lease": holder, "queue": [ticket]})
         w._read_holder_times(REPO, [dispatch], {91: [job]})
         w._read_holder_times(REPO, [dispatch], {91: [job]})
         self.assertEqual(sum(path.startswith(route) for path in w.gh.asked), 1)
@@ -225,15 +228,15 @@ class Feed(unittest.TestCase):
         info = reservation()
         self.assertEqual((info["holder"], info["ahead"], info["release"]["failed"]), (holder["purpose"], 0, 1))
         self.assertAlmostEqual(info["start_in"], 20*60, delta=3)
-        w.report("pc", {"host": "ALEX-PC", "lease": holder, "queue": [{"purpose": "local run Earlier"}, ticket]})
+        w.report("pc", {"host": "MAIN-PC", "lease": holder, "queue": [{"purpose": "local run Earlier"}, ticket]})
         self.assertEqual(reservation()["ahead"], 1)
         self.assertIsNone(reservation()["start_in"])
-        w.history.add(devwatch._reservation_key("ALEX-PC", "Earlier"), 360, "earlier-hold")
+        w.history.add(devwatch._reservation_key("MAIN-PC", "Earlier"), 360, "earlier-hold")
         self.assertAlmostEqual(reservation()["start_in"], 26*60, delta=3)
-        w.report("pc", {"host": "ALEX-PC", "queue": [ticket]})
+        w.report("pc", {"host": "MAIN-PC", "queue": [ticket]})
         self.assertIsNone(reservation()["start_in"])
         self.assertNotIn("holder", reservation())
-        seconds, n = w.history.remaining_exact(devwatch._reservation_key("ALEX-PC", holder["purpose"]), 60)
+        seconds, n = w.history.remaining_exact(devwatch._reservation_key("MAIN-PC", holder["purpose"]), 60)
         self.assertEqual(n, 1)
         self.assertAlmostEqual(seconds, 540, delta=3)
 
@@ -290,14 +293,14 @@ class Feed(unittest.TestCase):
             f"repos/{REPO}/commits/{main}/check-runs": {"check_runs": [
                 {"id": 70, "name": "Compile and test", "status": "completed", "conclusion": "failure", "head_sha": main,
                  "completed_at": ago(50), "output": {"annotations_count": 1}}]},
-            f"repos/{REPO}/check-runs/70/annotations": [{"annotation_level": "failure", "title": "LifeShare.Town.Fishing"}],
+            f"repos/{REPO}/check-runs/70/annotations": [{"annotation_level": "failure", "title": "Harbor.Town.Fishing"}],
             f"repos/{REPO}/rules/branches/main": [{"type": "required_status_checks", "parameters": {
                 "required_status_checks": [{"context": "Compile and test"}]}}]})
         s = w.snapshot()
         base = s["bases"][0]
         self.assertEqual((base["branch"], base["state"], base["required"]), ("main", "red", True))
-        self.assertEqual(base["failing"], [{"name": "Compile and test", "tests": ["LifeShare.Town.Fishing"]}])
-        self.assertEqual(base["held"], 1)          # PR #13 fails the same check
+        self.assertEqual(base["failing"], [{"name": "Compile and test", "tests": ["Harbor.Town.Fishing"]}])
+        self.assertEqual((base["held"], base["held_prs"]), (1, [13]))      # PR #13 fails the same check
         blk = [b for b in s["blockers"] if b["kind"] == "base"]
         self.assertEqual(len(blk), 1)
         self.assertEqual(blk[0]["key"], f"base:{REPO}:main")
@@ -457,7 +460,7 @@ class Feed(unittest.TestCase):
             f"repos/{REPO}/commits/{sha_ok}/check-runs": {"check_runs": [
                 {"id": 81, "name": "Cheap checks", "status": "completed", "conclusion": "failure", "completed_at": ago(9),
                  "details_url": "https://github.com/Acme/Game/actions/runs/1/job/81"}]},
-            f"repos/{REPO}/actions/jobs/81": {"runner_name": "ALEX-PC-unreal-light", "steps": [
+            f"repos/{REPO}/actions/jobs/81": {"runner_name": "MAIN-PC-unreal-light", "steps": [
                 {"name": "Set up job", "conclusion": "success"}, {"name": "Checkout with LFS", "conclusion": "failure"}]}})
         s = w.snapshot()
         by = {(g["cause"], g["prs"][0]["number"]) for g in s["problems"]}
@@ -466,7 +469,7 @@ class Feed(unittest.TestCase):
         self.assertNotIn("check", {b["kind"] for b in s["blockers"]})     # nothing of their own to fix
         self.assertEqual({p["number"]: p["checks"].get("cause") for p in s["prs"]}, {12: "machine", 13: "unconfirmed"})
         g = next(g for g in s["problems"] if g["cause"] == "machine")
-        self.assertEqual(g["runner"], "ALEX-PC-unreal-light")
+        self.assertEqual(g["runner"], "MAIN-PC-unreal-light")
 
     def test_queue_pools_waiting_and_who_cancelled(self):
         runs = world()[f"repos/{REPO}/actions/runs"]["workflow_runs"] + [
@@ -494,7 +497,7 @@ class Feed(unittest.TestCase):
         answers = dict(first)
         for k, v in world(**over).items():
             answers.setdefault(k, v)
-        w = devwatch.DevWatch({"names": {"ALEX-PC": "Gaming PC"}}, github=FakeGitHub(answers))
+        w = devwatch.DevWatch({"names": {"MAIN-PC": "Main PC"}, "people": ["sam"]}, github=FakeGitHub(answers))
         w.poll()
         return w
 
@@ -618,17 +621,17 @@ class Feed(unittest.TestCase):
             {"type": "PushEvent", "created_at": ago(6), "payload": {"ref": "refs/heads/codex/shy"}}]}
         w = self.watch_first(first)
         w.prs[REPO][0]["head"]["ref"] = "claude/bus"                 # PR #12, pushed 4 min ago
-        w.presence.beat("ALEX-PC", {"agent": "claude", "session": "wt-1", "work": "Acme/Game#12", "branch": "claude/bus",
+        w.presence.beat("MAIN-PC", {"agent": "claude", "session": "wt-1", "work": "Acme/Game#12", "branch": "claude/bus",
                                     "step": "Fixing the importer", "state": "working"})
-        w.presence.beat("ALEX-PC", {"agent": "codex", "session": "wt-2", "work": "Acme/Game#40", "step": "Reading the issue",
+        w.presence.beat("MAIN-PC", {"agent": "codex", "session": "wt-2", "work": "Acme/Game#40", "step": "Reading the issue",
                                     "state": "waiting"})
-        w.presence.beat("ALEX-PC", {"agent": "claude", "session": "wt-3", "work": "Other/Repo#5", "step": "Elsewhere"})
+        w.presence.beat("MAIN-PC", {"agent": "claude", "session": "wt-3", "work": "Other/Repo#5", "step": "Elsewhere"})
         s = w.snapshot()
         rows = {(a["source"], a["number"] or a["title"]): a for a in s["agents"]}
         self.assertEqual(set(rows), {("heartbeat", 12), ("heartbeat", 40), ("heartbeat", 5), ("github", "codex/shy")})
         pr = rows[("heartbeat", 12)]                                  # linked to the PR, its title and checks
         self.assertEqual((pr["title"], pr["url"], pr["step"], pr["where"], pr["state"], pr["checks"]),
-                         ("Bus lines", "https://github.com/Acme/Game/pull/12", "Fixing the importer", "Gaming PC", "Working", "running"))
+                         ("Bus lines", "https://github.com/Acme/Game/pull/12", "Fixing the importer", "Main PC", "Working", "running"))
         issue = rows[("heartbeat", 40)]
         self.assertEqual((issue["state"], issue["tone"], issue["url"]), ("Waiting", "wait", "https://github.com/Acme/Game/issues/40"))
         self.assertEqual(rows[("heartbeat", 5)]["url"], "")           # not a watched repository: never linked
@@ -641,7 +644,7 @@ class Feed(unittest.TestCase):
             f"repos/{REPO}/events": [{"type": "PushEvent", "created_at": ago(8), "payload": {"ref": "refs/heads/claude/bus"}}]}
         w = self.watch_first(first)
         w.prs[REPO][0]["head"]["ref"] = "claude/bus"                 # pushed 8 min ago, then the agent said done (5 min)
-        beat = lambda **kw: w.presence.beat("ALEX-PC", {"agent": "claude", "step": "x", **kw})   # noqa: E731
+        beat = lambda **kw: w.presence.beat("MAIN-PC", {"agent": "claude", "step": "x", **kw})   # noqa: E731
         beat(session="done", work="Acme/Game#12", branch="claude/bus", state="done")   # said done: gone, and covers #12
         beat(session="landed", work="Acme/Game#21")                                    # its PR merged after: gone
         beat(session="quiet", work="Acme/Game#40")
@@ -675,25 +678,25 @@ class Feed(unittest.TestCase):
     def test_open_claude_sessions_on_a_machine_are_listed(self):
         """Running Claude Code sessions show while they run, with no GitHub trace (reporter.py `sessions`)."""
         w = self.watch_first({})
-        w.report("ALEX-PC", {"host": "ALEX-PC", "sessions": [
-            {"id": "a1", "name": "LifeShare cross-town travel", "folder": "wt-travel", "kind": "interactive", "status": "busy",
+        w.report("MAIN-PC", {"host": "MAIN-PC", "sessions": [
+            {"id": "a1", "name": "Harbor cross-town travel", "folder": "wt-travel", "kind": "interactive", "status": "busy",
              "since": ago(30)},
             {"id": "a2", "name": "", "folder": "wt-marina", "kind": "background", "status": "idle", "since": ago(90)},
             "junk", {"name": "no id"}]})
         w.report("OLD-NODE", {"host": "OLD-NODE", "sessions": [{"id": "z", "name": "stale", "status": "busy"}]})
         w.reports["OLD-NODE"]["at"] = ago(10)                         # its list is old: not shown
-        w.presence.beat("ALEX-PC", {"agent": "claude", "session": "t", "title": "Cloud thread", "step": "Planning"})
+        w.presence.beat("MAIN-PC", {"agent": "claude", "session": "t", "title": "Cloud thread", "step": "Planning"})
         rows = [a for a in w.snapshot()["agents"] if a["source"] in ("session", "heartbeat")]
         self.assertEqual([(a["source"], a["title"], a["state"]) for a in rows],
-                         [("heartbeat", "Cloud thread", "Working"), ("session", "LifeShare cross-town travel", "Working"),
+                         [("heartbeat", "Cloud thread", "Working"), ("session", "Harbor cross-town travel", "Working"),
                           ("session", "wt-marina", "Idle")])
-        self.assertEqual((rows[1]["where"], rows[1]["step"], rows[1]["active"]), ("Gaming PC", "Open session in wt-travel", True))
+        self.assertEqual((rows[1]["where"], rows[1]["step"], rows[1]["active"]), ("Main PC", "Open session in wt-travel", True))
         self.assertEqual(rows[2]["step"], "Background session")
 
     def test_reporter_reads_claude_sessions(self):
         class Out:
             returncode = 0
-            stdout = json.dumps([{"pid": 9, "cwd": "E:\\lifeshare-scratch\\wt-bus", "kind": "interactive", "startedAt": 1795064263245,
+            stdout = json.dumps([{"pid": 9, "cwd": "E:\\scratch-area\\wt-bus", "kind": "interactive", "startedAt": 1795064263245,
                                   "sessionId": "41a99d28-f571", "name": "bus lines", "status": "busy"},
                                  {"sessionId": "bad id!/..", "cwd": "/home/me/repo/", "status": "idle"}, 7]).encode()
         got = reporter.claude_sessions("claude", run=lambda *a, **k: Out())
@@ -709,16 +712,18 @@ class Feed(unittest.TestCase):
     def test_agent_presence_is_kept_in_the_state_folder(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:     # Windows: the history file stays open
             w = devwatch.DevWatch({}, github=FakeGitHub(world()), state_dir=d)
-            w.agent("ALEX-PC", {"agent": "codex", "session": "s", "step": "Building"})
+            w.agent("MAIN-PC", {"agent": "codex", "session": "s", "step": "Building"})
             again = devwatch.DevWatch({}, github=FakeGitHub(world()), state_dir=d)
             self.assertEqual([r["session"] for r in again.presence.current()], ["s"])
 
     def test_blocked_labels_match_the_whole_name(self):
-        m = devwatch.BLOCKED_LABEL.match
-        for yes in ("blocked", "foreman:blocked", "status:needs-alex", "needs-you", "Blocked: upstream", "waiting-on-art"):
+        m = devwatch.person_labels(["sam"])[0].match
+        for yes in ("blocked", "foreman:blocked", "status:needs-sam", "needs-you", "Blocked: upstream", "waiting-on-art"):
             self.assertTrue(m(yes), yes)
         for no in ("sev: blocker", "blocker", "unblocks-2263", "needs-tests"):
             self.assertFalse(m(no), no)
+        self.assertFalse(devwatch.person_labels()[0].match("needs-sam"))   # only names the profile lists
+        self.assertTrue(devwatch.person_labels()[1].match("waiting on: owner"))
 
     def test_one_bad_repo_keeps_the_rest(self):
         w = self.watch()
@@ -841,22 +846,22 @@ class Feed(unittest.TestCase):
         w = self.watch(**{f"orgs/{ORG}/actions/runners": devwatch.GitHubError(403, "Must have admin rights")})
         s = w.snapshot()
         self.assertIn("admin:org", s["fresh"]["runner_note"])
-        self.assertEqual([r["name"] for r in s["runners"]], ["ALEX-PC-unreal-pr"])
+        self.assertEqual([r["name"] for r in s["runners"]], ["MAIN-PC-unreal-pr"])
 
     def test_runners_added_to_a_repository_are_listed_without_admin_org(self):
-        """LifeShare's four runners are registered on the repository, not the organisation (2026-11-18: Live showed one)."""
+        """Harbor's four runners are registered on the repository, not the organisation (2026-11-18: Live showed one)."""
         repo_runners = {"runners": [
-            {"id": 11, "name": f"{pc}-{lab}", "status": "online", "busy": pc == "ALEX-PC" and lab == "unreal-pr",
+            {"id": 11, "name": f"{pc}-{lab}", "status": "online", "busy": pc == "MAIN-PC" and lab == "unreal-pr",
              "labels": [{"name": "self-hosted", "type": "read-only"}, {"name": lab, "type": "custom"}]}
-            for pc in ("ALEX-PC", "SF-NODE-01") for lab in ("unreal-light", "unreal-pr")]}
+            for pc in ("MAIN-PC", "WORK-NODE-01") for lab in ("unreal-light", "unreal-pr")]}
         for i, r in enumerate(repo_runners["runners"]):
             r["id"] = 100 + i
         w = self.watch(**{f"orgs/{ORG}/actions/runners": devwatch.GitHubError(403, "Must have admin rights"),
                           f"repos/{REPO}/actions/runners": repo_runners})
         s = w.snapshot()
         self.assertEqual(sorted(r["name"] for r in s["runners"]),
-                         ["ALEX-PC-unreal-light", "ALEX-PC-unreal-pr", "SF-NODE-01-unreal-light", "SF-NODE-01-unreal-pr"])
-        busy = next(r for r in s["runners"] if r["name"] == "ALEX-PC-unreal-pr")
+                         ["MAIN-PC-unreal-light", "MAIN-PC-unreal-pr", "WORK-NODE-01-unreal-light", "WORK-NODE-01-unreal-pr"])
+        busy = next(r for r in s["runners"] if r["name"] == "MAIN-PC-unreal-pr")
         self.assertEqual((busy["job"]["id"], busy["job"]["step"]), (7, "Build editor"))
 
     def test_a_refused_runner_list_is_asked_again_after_an_hour(self):
@@ -872,19 +877,19 @@ class Feed(unittest.TestCase):
         s = w.snapshot()
         self.assertTrue(next(r for r in s["runs"] if r["id"] == 7)["pr_closed"])
         self.assertIn("PR check · PR #12 is still running, but its pull request is closed", [b["title"] for b in s["blockers"]])
-        pc = next(r for r in s["runners"] if r["name"] == "ALEX-PC-unreal-pr")
+        pc = next(r for r in s["runners"] if r["name"] == "MAIN-PC-unreal-pr")
         self.assertTrue(pc["job"]["pr_closed"])
         self.assertFalse(next(r for r in self.watch().snapshot()["runs"] if r["id"] == 7)["pr_closed"])
 
     def test_building_now_lists_every_build_on_every_machine(self):
         w = self.watch()
-        w.own_builds = lambda: [{"machine": "SF-NODE-01", "kind": "building", "title": "Fletchery build 0.4.6 (job #9)", "since": ago(20),
+        w.own_builds = lambda: [{"machine": "WORK-NODE-01", "kind": "building", "title": "Fletchery build 0.4.6 (job #9)", "since": ago(20),
                            "detail": "step: Package 0.4.6"}]
         s = w.snapshot()
-        node = next(m for m in s["machines"] if m["name"] == "SF-NODE-01")
+        node = next(m for m in s["machines"] if m["name"] == "WORK-NODE-01")
         self.assertTrue(node["busy"])
         self.assertEqual(node["activities"][0]["title"], "Fletchery build 0.4.6 (job #9)")
-        self.assertEqual([(b["machine"], b["kind"]) for b in s["building"]], [("Gaming PC", "check"), ("SF-NODE-01", "building")])
+        self.assertEqual([(b["machine"], b["kind"]) for b in s["building"]], [("Main PC", "check"), ("WORK-NODE-01", "building")])
         self.assertEqual(s["counts"]["building"], 2)
         w.own_builds = lambda: 1 / 0   # a broken hook never loses the feed
         self.assertEqual(len(w.snapshot()["building"]), 1)
@@ -949,7 +954,7 @@ class Feed(unittest.TestCase):
         self.assertIsNone(row["progress"]["reservation"]["start_in"])
 
     def test_upload_count_survives_sync_and_quiet_periods_without_a_stale_eta(self):
-        job = {"name": "Compile and test", "runner_name": "ALEX-PC-unreal-pr", "status": "in_progress",
+        job = {"name": "Compile and test", "runner_name": "MAIN-PC-unreal-pr", "status": "in_progress",
                "steps": [{"name": "Build and test", "status": "in_progress", "started_at": ago(15)}]}
         w = self.watch_first({f"repos/{REPO}/actions/runs/7/jobs": {"jobs": [job]}})
         upload = {"done": 2160, "total": 11391, "eta_seconds": 1080}
@@ -958,7 +963,7 @@ class Feed(unittest.TestCase):
                                    (4, upload, {**upload, "eta_seconds": None}),
                                    (0, {**upload, "done": 11500}, None)):
             out = {"label": "Uploading generated assets", "at": ago(age), "upload": raw}
-            w.report("pc", {"host": "ALEX-PC", "lease": {**lease, "last_output": out}})
+            w.report("pc", {"host": "MAIN-PC", "lease": {**lease, "last_output": out}})
             state = w.snapshot()
             row = next(x for x in state["building"] if x.get("reservation_holder"))
             self.assertEqual(row["last_output"].get("upload"), expected)
@@ -967,65 +972,65 @@ class Feed(unittest.TestCase):
 
     def test_machine_reports(self):
         w = self.watch()
-        w.report("GAMING-PC", {"host": "ALEX-PC", "busy": True, "idle_seconds": 900, "procs": {"claude": 2, "unreal": 1},
+        w.report("HOST-PC", {"host": "MAIN-PC", "busy": True, "idle_seconds": 900, "procs": {"claude": 2, "unreal": 1},
                                "lease": {"purpose": r"Hand merge batch 7: E:\scratch\Build.ps1", "since": ago(30), "alive": True},
                                "queue": [{"purpose": "local run PR check #14", "since": ago(100)}],
                                "stats": {"cpu": 2.0, "ram_used_gb": 20, "ram_total_gb": 32, "disks": [{"name": "E:", "free_gb": 140}]}})
-        w.report("NODE-01", {"host": "SF-NODE-01", "lease": {"purpose": "Proof run #2263", "since": ago(10), "alive": False}})
+        w.report("NODE-01", {"host": "WORK-NODE-01", "lease": {"purpose": "Proof run #2263", "since": ago(10), "alive": False}})
         w.reports["NODE-01"]["at"] = ago(2)
         s = w.snapshot()
-        pc = next(m for m in s["machines"] if m["name"] == "Gaming PC")
+        pc = next(m for m in s["machines"] if m["name"] == "Main PC")
         kinds = [a["kind"] for a in pc["activities"]]
         self.assertIn("merging", kinds)
         self.assertNotIn("coding", kinds)          # a count of claude.exe processes said nothing (Agents card instead)
         self.assertNotIn("E:\\scratch", json.dumps(s))                  # folder paths stay on the machine
-        self.assertIn("ALEX-PC-unreal-pr", pc["runners"])                 # runner and report land on one machine
+        self.assertIn("MAIN-PC-unreal-pr", pc["runners"])                 # runner and report land on one machine
         titles = " | ".join(b["title"] for b in s["blockers"])
-        for want in ("CPU has been idle 15 min", "waited 100 min in the queue", "SF-NODE-01 stopped reporting",
+        for want in ("CPU has been idle 15 min", "waited 100 min in the queue", "WORK-NODE-01 stopped reporting",
                      "its process is gone"):
             self.assertIn(want, titles)
 
     def test_the_disk_guard_shows_on_the_machine_and_flags_low_and_full(self):
-        guard = {"machine": "SF-NODE-01", "drive": "E:", "freeGB": 31.5, "totalGB": 250, "state": "low", "wantGB": 40, "minGB": 20,
+        guard = {"machine": "WORK-NODE-01", "drive": "E:", "freeGB": 31.5, "totalGB": 250, "state": "low", "wantGB": 40, "minGB": 20,
                  "warnGB": 50, "updatedUtc": ago(4), "runnerStopped": [],
-                 "holders": [{"path": r"E:\lifeshare-scratch\wt-bus-lines", "gb": 61.2}, {"path": r"E:\GitHubRunner\_work", "gb": 40}]}
+                 "holders": [{"path": r"E:\scratch-area\wt-bus-lines", "gb": 61.2}, {"path": r"E:\runner\_work", "gb": 40}]}
         w = self.watch()
-        w.report("NODE-01", {"host": "SF-NODE-01", "disk_guard": guard,
+        w.report("NODE-01", {"host": "WORK-NODE-01", "disk_guard": guard,
                              "stats": {"disks": [{"name": "E:", "free_gb": 12, "total_gb": 250}, {"name": "C:", "free_gb": 80, "total_gb": 230}]}})
         s = w.snapshot()
-        m = next(x for x in s["machines"] if x["host"] == "SF-NODE-01")
+        m = next(x for x in s["machines"] if x["host"] == "WORK-NODE-01")
         self.assertTrue(m["disk_guard"]["low"])
-        self.assertEqual(m["disk_guard"]["holders"][0], {"name": "lifeshare-scratch\\wt-bus-lines", "gb": 61.2})
-        self.assertNotIn("E:\\lifeshare-scratch", json.dumps(s))          # folder names, not the machine's paths
+        self.assertEqual(m["disk_guard"]["holders"][0], {"name": "scratch-area\\wt-bus-lines", "gb": 61.2})
+        self.assertNotIn("E:\\scratch-area", json.dumps(s))          # folder names, not the machine's paths
         self.assertEqual(m["disks"][0]["total_gb"], 250)
-        disk = [b for b in s["blockers"] if "SF-NODE-01" in b["title"]]
+        disk = [b for b in s["blockers"] if "WORK-NODE-01" in b["title"]]
         self.assertEqual([b["kind"] for b in disk], ["disk"])              # the guard's drive once, not again from stats
         self.assertIn("has 32 GB free", disk[0]["title"])
 
-        w.report("NODE-01", {"host": "SF-NODE-01", "disk_guard": {**guard, "freeGB": 4, "state": "full", "runnerStopped": ["actions.runner.unreal-pr"]}})
+        w.report("NODE-01", {"host": "WORK-NODE-01", "disk_guard": {**guard, "freeGB": 4, "state": "full", "runnerStopped": ["actions.runner.unreal-pr"]}})
         s = w.snapshot()
-        full = [b for b in s["blockers"] if "SF-NODE-01" in b["title"]]
-        self.assertEqual([(b["kind"], b["title"]) for b in full], [("stuck", "SF-NODE-01: PR runner offline: disk full")])
+        full = [b for b in s["blockers"] if "WORK-NODE-01" in b["title"]]
+        self.assertEqual([(b["kind"], b["title"]) for b in full], [("stuck", "WORK-NODE-01: PR runner offline: disk full")])
         self.assertIn("actions.runner.unreal-pr", full[0]["detail"])
 
-        w.report("NODE-01", {"host": "SF-NODE-01", "disk_guard": {**guard, "freeGB": 120, "state": "ok"}})
-        self.assertFalse([b for b in w.snapshot()["blockers"] if "SF-NODE-01" in b["title"]])
+        w.report("NODE-01", {"host": "WORK-NODE-01", "disk_guard": {**guard, "freeGB": 120, "state": "ok"}})
+        self.assertFalse([b for b in w.snapshot()["blockers"] if "WORK-NODE-01" in b["title"]])
 
     def test_a_filling_drive_is_forecast_and_alerts_wait_their_turn(self):
         w = self.watch()
         now = time.time()
         for i in range(8):       # losing 20 GB every 10 min: full in about 2 h
-            w.store.disk("SF-NODE-01", "E:", 300 - 20 * i, now - 4200 + 600 * i)
-        w.report("NODE-01", {"host": "SF-NODE-01", "stats": {"disks": [{"name": "E:", "free_gb": 160, "total_gb": 500}]}})
+            w.store.disk("WORK-NODE-01", "E:", 300 - 20 * i, now - 4200 + 600 * i)
+        w.report("NODE-01", {"host": "WORK-NODE-01", "stats": {"disks": [{"name": "E:", "free_gb": 160, "total_gb": 500}]}})
         s = w.snapshot()
-        m = next(x for x in s["machines"] if x["host"] == "SF-NODE-01")
+        m = next(x for x in s["machines"] if x["host"] == "WORK-NODE-01")
         self.assertTrue(3600 < m["disks"][0]["full_in"] < 3 * 3600)
-        fc = next(b for b in s["blockers"] if b["key"] == "diskfc:SF-NODE-01:E:")
+        fc = next(b for b in s["blockers"] if b["key"] == "diskfc:WORK-NODE-01:E:")
         self.assertEqual(fc["kind"], "disk")
         self.assertIn("will be full in about", fc["title"])
         self.assertEqual(fc["alert"]["state"], "pending")          # a disk waits 5 min before it alerts
-        self.assertEqual(fc["alert"]["group"], "machine:SF-NODE-01")
-        self.assertIn("diskfc:SF-NODE-01:E:", {a["key"] for a in s["alerts"]["pending"]})
+        self.assertEqual(fc["alert"]["group"], "machine:WORK-NODE-01")
+        self.assertIn("diskfc:WORK-NODE-01:E:", {a["key"] for a in s["alerts"]["pending"]})
         self.assertTrue(all(b["alert"]["state"] in ("firing", "pending", "off") for b in s["blockers"]))
 
     def test_step_times_are_learned_from_past_runs_once(self):
@@ -1035,9 +1040,9 @@ class Feed(unittest.TestCase):
              "created_at": ago(300 + i), "run_started_at": ago(300 + i), "updated_at": ago(240 + i)} for i in range(4)]
             + [{"id": 99, "name": "Docs", "event": "schedule", "status": "completed", "conclusion": "success"}]}
         answers = {f"repos/{REPO}/actions/runs/{100 + i}/jobs": {"jobs": [
-            {"id": 1000 + i, "name": "Cheap checks", "status": "completed", "conclusion": "success", "runner_name": "ALEX-PC-unreal-light",
+            {"id": 1000 + i, "name": "Cheap checks", "status": "completed", "conclusion": "success", "runner_name": "MAIN-PC-unreal-light",
              "started_at": ago(300), "completed_at": ago(296)},
-            {"id": 2000 + i, "name": "Compile and test", "status": "completed", "conclusion": "success", "runner_name": "ALEX-PC-unreal-pr",
+            {"id": 2000 + i, "name": "Compile and test", "status": "completed", "conclusion": "success", "runner_name": "MAIN-PC-unreal-pr",
              "started_at": ago(295), "completed_at": ago(255), "steps": [{"name": "Build editor", "status": "completed", "conclusion": "success",
                                                                          "started_at": ago(294), "completed_at": ago(270)}]}]} for i in range(4)}
         answers[f"repos/{REPO}/actions/runs"] = runs
@@ -1051,7 +1056,7 @@ class Feed(unittest.TestCase):
         self.assertIsNone(w.history.estimate(("build", "Acme/Other"))[0])
 
     def test_a_town_build_is_never_learned_as_two_minutes(self):
-        """Shaped like LifeShare on 2026-11-19 (job names, steps and times copied from real runs): every green
+        """Shaped like Harbor on 2026-11-19 (job names, steps and times copied from real runs): every green
         "Compile and test" was a 2-minute skip for a tooling change; the town and game builds that really built all
         ended red after 13 to 45 minutes; others were cancelled or failed in set-up. A town change's Build & test must
         come out at 10 minutes or more, and say it is for a town change."""
@@ -1068,9 +1073,9 @@ class Feed(unittest.TestCase):
                       "conclusion": conclusion if failed_step.startswith("Build") else "skipped", "started_at": ago(build_min), "completed_at": ago(0.2)}]
             return {"jobs": [
                 {"id": 4000 + i, "name": "PR check / Cheap checks", "status": "completed", "conclusion": "success",
-                 "runner_name": "SF-NODE-01-unreal-light", "started_at": ago(build_min + 20), "completed_at": ago(build_min + 10)},
+                 "runner_name": "WORK-NODE-01-unreal-light", "started_at": ago(build_min + 20), "completed_at": ago(build_min + 10)},
                 {"id": 5000 + i, "name": "PR check / Compile and test", "status": "completed", "conclusion": conclusion,
-                 "runner_name": "SF-NODE-01-unreal-pr", "created_at": ago(build_min + 60), "started_at": ago(build_min + 1),
+                 "runner_name": "WORK-NODE-01-unreal-pr", "created_at": ago(build_min + 60), "started_at": ago(build_min + 1),
                  "completed_at": ago(0), "steps": steps},
                 {"id": 6000 + i, "name": "PR check / Tip status", "status": "completed", "conclusion": "skipped",
                  "started_at": ago(0), "completed_at": ago(0)}]}
@@ -1094,7 +1099,7 @@ class Feed(unittest.TestCase):
         self.assertGreaterEqual(avg, 10 * 60, "a town Build & test is never ~2 min")
         self.assertAlmostEqual(avg, 33.5 * 60, delta=60)      # 3 (a tooling PR that says "town"), 28, 39, 46 min
         pr = {"number": 2340, "title": "Town surfaces: level car parks and park paving", "head": {"ref": "claude/town", "sha": "c" * 40},
-              "base": {"ref": "Test-Staging"}, "html_url": "", "updated_at": ago(1)}
+              "base": {"ref": "staging"}, "html_url": "", "updated_at": ago(1)}
         checks = [{"id": 1, "name": "PR check / Cheap checks", "status": "completed", "conclusion": "success",
                    "started_at": ago(90), "completed_at": ago(80)},
                   {"id": 2, "name": "PR check / Compile and test", "status": "in_progress", "started_at": ago(39)}]
@@ -1123,16 +1128,16 @@ class Feed(unittest.TestCase):
         self.assertIn("for 4 h", b["title"])
 
     def test_runner_without_labels_joins_its_machine(self):
-        w = self.watch(**{f"orgs/{ORG}/actions/runners": {"runners": [{"id": 9, "name": "ALEX_GAMING_PC-unreal-pr", "status": "online", "busy": False, "labels": []}]}})
-        w.report("GAMING-PC", {"host": "Alex_Gaming_PC"})
+        w = self.watch(**{f"orgs/{ORG}/actions/runners": {"runners": [{"id": 9, "name": "MAIN_HOST_PC-unreal-pr", "status": "online", "busy": False, "labels": []}]}})
+        w.report("HOST-PC", {"host": "Main_Host_PC"})
         s = w.snapshot()
-        pc = next(m for m in s["machines"] if m["host"] == "Alex_Gaming_PC")
-        self.assertIn("ALEX_GAMING_PC-unreal-pr", pc["runners"])
-        self.assertEqual(next(r for r in s["runners"] if r["name"] == "ALEX_GAMING_PC-unreal-pr")["machine"], "Alex_Gaming_PC")
+        pc = next(m for m in s["machines"] if m["host"] == "Main_Host_PC")
+        self.assertIn("MAIN_HOST_PC-unreal-pr", pc["runners"])
+        self.assertEqual(next(r for r in s["runners"] if r["name"] == "MAIN_HOST_PC-unreal-pr")["machine"], "Main_Host_PC")
 
     def test_runner_seen_without_reporter_or_labels_is_named_by_its_computer(self):
-        w = self.watch(**{f"orgs/{ORG}/actions/runners": {"runners": [{"id": 9, "name": "SF-NODE-01-unreal-light", "status": "online", "busy": False, "labels": []}]}})
-        self.assertEqual(next(r for r in w.snapshot()["runners"] if r["name"] == "SF-NODE-01-unreal-light")["machine"], "SF-NODE-01")
+        w = self.watch(**{f"orgs/{ORG}/actions/runners": {"runners": [{"id": 9, "name": "WORK-NODE-01-unreal-light", "status": "online", "busy": False, "labels": []}]}})
+        self.assertEqual(next(r for r in w.snapshot()["runners"] if r["name"] == "WORK-NODE-01-unreal-light")["machine"], "WORK-NODE-01")
 
     def test_bounds(self):
         w = devwatch.DevWatch({}, github=FakeGitHub({}))
@@ -1346,7 +1351,7 @@ class GhFallback(unittest.TestCase):
         self.assertEqual(gh.get("user/repos"), [{"a": 1}])
         self.assertEqual((asked, gh.calls, gh.free, gh.remaining), (["", '"e1"'], 1, 1, 4990))
 
-    def test_tries_direct_https_again_after_an_hour(self):
+    def test_tries_direct_https_again_after_five_minutes(self):
         gh = devwatch.GitHub(lambda: "t")
         direct = []
         def flaky(url, etag):
@@ -1358,9 +1363,9 @@ class GhFallback(unittest.TestCase):
             return devwatch.parse_gh_output(b'HTTP/2.0 200 OK\r\n\r\n{"via": "gh"}')
         gh._urllib, gh._gh = flaky, via_gh
         self.assertEqual(gh.get("a"), {"via": "gh"})          # the first direct call fails: gh from now on
-        self.assertEqual(gh.get("b"), {"via": "gh"})          # within the hour: no direct try
+        self.assertEqual(gh.get("b"), {"via": "gh"})          # within five minutes: no direct try
         self.assertEqual(len(direct), 1)
-        gh.via_since -= devwatch.HTTPS_RETRY                    # an hour later
+        gh.via_since -= 300                                     # five minutes later
         self.assertEqual(gh.get("c"), {"via": "https"})
         self.assertEqual((gh.via, len(direct)), ("https", 2))
 
@@ -1407,16 +1412,20 @@ class GhFallback(unittest.TestCase):
     def test_timeouts_are_told_apart_from_blocked_sockets(self):
         import http.client
         import socket
+        import ssl
         import urllib.error
         self.assertTrue(devwatch._timed_out(TimeoutError("timed out")))
         self.assertTrue(devwatch._timed_out(socket.timeout("timed out")))
         self.assertTrue(devwatch._timed_out(urllib.error.URLError(TimeoutError("timed out"))))
         self.assertTrue(devwatch._timed_out(http.client.IncompleteRead(b"")))
+        eof = ssl.SSLEOFError(8, "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol")
+        self.assertTrue(devwatch._timed_out(eof))                              # a dropped TLS connection, not a refused one
+        self.assertTrue(devwatch._timed_out(urllib.error.URLError(eof)))
         self.assertFalse(devwatch._timed_out(urllib.error.URLError(PermissionError(10013, "forbidden"))))
         self.assertFalse(devwatch._timed_out(urllib.error.URLError("[SSL: CERTIFICATE_VERIFY_FAILED] unable to get issuer")))
 
     def test_a_dropped_connection_is_retried_and_does_not_switch_to_gh(self):
-        # 2026-11-22 22:46Z, Gaming PC: "Remote end closed connection without response" flipped the feed to gh.
+        # 2026-11-22 22:46Z, Main PC: "Remote end closed connection without response" flipped the feed to gh.
         import http.client
         import unittest.mock
         self.assertTrue(devwatch._timed_out(http.client.RemoteDisconnected("Remote end closed connection without response")))
@@ -1478,6 +1487,8 @@ class Reporter(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             logs = Path(d) / "Saved" / "Logs"
             logs.mkdir(parents=True)
+            (Path(d) / ".fletchery").mkdir()
+            (Path(d) / ".fletchery" / "progress.json").write_text('{"outputs": {"Logs/ImportEnvironment.log": "Environment import"}}')
             f = logs / "ImportEnvironment.log"
             f.touch()
             now = time.time()
@@ -1493,8 +1504,8 @@ class Reporter(unittest.TestCase):
             lease = Path(d) / "heavy.json"
             lease.write_text(json.dumps({"owner": "local", "pid": os.getpid(), "purpose": "Hand merge batch 7", "acquiredUtc": ago(3)}), encoding="utf-8")
             (Path(d) / "heavy.queue").mkdir()
-            (Path(d) / "heavy.queue" / "2-20261118T000000000000Z-abc.json").write_text(json.dumps({"purpose": "local run PR check #9", "queuedUtc": ago(1)}))
-            old = Path(d) / "heavy.queue" / "2-20261118T000000000000Z-old.json"
+            (Path(d) / "heavy.queue" / "2-20261118T0000000000000Z-abc.json").write_text(json.dumps({"purpose": "local run PR check #9", "queuedUtc": ago(1)}))
+            old = Path(d) / "heavy.queue" / "2-20261118T0000000000000Z-01d.json"
             old.write_text(json.dumps({"purpose": "dead run"}))
             os.utime(old, (time.time() - 600, time.time() - 600))
             (Path(d) / "activity").mkdir()
@@ -1531,7 +1542,7 @@ class Reporter(unittest.TestCase):
             api = machines.WorkerApi(m, "127.0.0.1:0")
             self.assertEqual(api.handle("/v1/report", "NODE-01", key, "1.2.3.4", {})[0], 503)
             api.reports = devwatch.DevWatch({}, github=FakeGitHub({}))
-            self.assertEqual(api.handle("/v1/report", "NODE-01", key, "1.2.3.4", {"host": "SF-NODE-01"}), (200, {"ok": True, "every": 10}))
+            self.assertEqual(api.handle("/v1/report", "NODE-01", key, "1.2.3.4", {"host": "WORK-NODE-01"}), (200, {"ok": True, "every": 10}))
             self.assertEqual(api.handle("/v1/report", "NODE-01", "wrong", "1.2.3.4", {})[0], 401)
             self.assertIn("NODE-01", api.reports.reports)
 

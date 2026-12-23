@@ -1,104 +1,88 @@
-// Browser checks for Fletchery's page (ui/portal) against a local fixture; never talks to a real Fletchery.
+// Browser checks for Fletchery's page (ui/portal) against made-up data (demo.cjs); never talks to a real Fletchery.
 // Run with Playwright installed: node ui/test-portal.cjs   (FLETCHERY_BROWSER=<chromium> off Windows;
-// FLETCHERY_PORTAL_SHOTS=<folder> also saves screenshots)
+// FLETCHERY_PORTAL_SHOTS=<folder> also saves screenshots; FLETCHERY_SLOW=6 slows the browser six times, to find a check that races)
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { chromium, devices } = require(process.env.FLETCHERY_PLAYWRIGHT || 'playwright');
+const demo = require('./demo.cjs');
+const audit = require('./audit.cjs');
 
-const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString();
+const {ago, job} = demo;
 const gh = 'https://github.com/example/harbor';
-async function capture(page, target, path) {
-  const toast = page.locator('#toast');
-  const wasHidden = await toast.evaluate(node => {
-    const hidden = node.hidden;
-    node.hidden = true;
-    return hidden;
-  });
-  try {
-    await target.screenshot({path});
-  } finally {
-    if (!wasHidden) await toast.evaluate(node => { node.hidden = false; });
+const hostile = JSON.parse(fs.readFileSync(path.join(__dirname, 'test-hostile.json'), 'utf8'));
+
+// ---- the demo data is invented: every word in it is on the list in demo-words.json ----
+function checkDemoWords() {
+  const known = new Set(JSON.parse(fs.readFileSync(path.join(__dirname, 'demo-words.json'), 'utf8')));
+  const seen = new Set();
+  (function walk(value, key) {
+    if (value && typeof value === 'object') return Object.entries(value).forEach(([k, v]) => walk(v, Array.isArray(value) ? key : k));
+    if (typeof value === 'string' && !['sha', 'id', 'commit'].includes(key) && !/^(job|run|pr|local|build|agent|machine|base|issue|flow|runner|feed|alert)-[0-9a-f]{16}$/.test(value) && !/^\d{4}-\d\d-\d\d/.test(value)) for (const word of value.toLowerCase().match(/[a-z]{2,}/g) || []) seen.add(word);
+  })({live: demo.live(true), summary: demo.summary(), issues: demo.issues(), work: demo.work(), more: demo.moreAlerts(), routing: demo.routing(),
+    jobs: [...demo.work().jobs, ...demo.moreAlerts()].map(j => demo.detail(j.id)), logs: demo.work().jobs.map(j => demo.detail(j.id).steps.map(s => demo.log(j.id, s.id)))});
+  assert.deepEqual([...seen].filter(word => !known.has(word)).sort(), [], 'words in the demo data that are not in demo-words.json: invent a neutral one, or add it there');
+  for (const file of ['demo.cjs', 'test-live-fixture.json', 'test-portal.cjs', 'test-hostile.json']) {
+    const owners = [...fs.readFileSync(path.join(__dirname, file), 'utf8').matchAll(/github\.com\/([\w-]+)\//g)].map(m => m[1]);
+    assert.deepEqual([...new Set(owners)].filter(owner => owner !== 'example'), [], file + ' links only to the invented owner');
   }
 }
-const job = (id, state, extra) => ({id, recipe: 'package', state, machine: 'NODE-01', ref: 'main', sha: 'a1b2c3d4e5', version: '0.4.6',
-  requested_by: 'build 0.4.6', created: ago(30), started: state === 'queued' ? '' : ago(25), finished: '', summary: '', cancel: false,
-  log_bytes: 2048, steps: [{name: 'Build the editor', state: 'done', start: ago(25), end: ago(12)}, {name: 'Package 0.4.6', state: 'running', start: ago(12), end: ''}], ...extra});
-const data = {
-  github_login: 'demo-user', project: 'Harbor', repo: 'example/harbor', at: ago(0), started: ago(185), version: 'abc12345', base: 'main',
-  build_machines: ['NODE-01'], machines_on: true, held: false, errors: [], restarting: '',
-  builds: [
-    {id: 'b3', version: '0.4.6', state: 'running', ref: 'main', sha: 'a1b2c3d4e5', at: ago(30), started: ago(25), finished: '', machine: 'NODE-01', job: 7, reason: 'Building on NODE-01.', publish: '', publish_reason: '', tests: 'full', repeat: '', links: []},
-    {id: 'b4', version: '0.4.7', state: 'scheduled', ref: 'main', sha: '', at: ago(-600), started: '', finished: '', machine: '', job: 0, reason: '', publish: '', publish_reason: '', tests: '', repeat: 'daily', links: []},
-    {id: 'b2', version: '0.4.5', state: 'done', ref: 'main', sha: '326ed7bfd3', at: ago(900), started: ago(890), finished: ago(800), machine: 'NODE-01', job: 5, reason: 'Download ready', publish: 'published', publish_reason: '', tests: '', repeat: '',
-      links: [{label: 'GitHub download', url: gh + '/releases/tag/build-0.4.5'}, {label: 'Google Drive', url: 'https://drive.google.com/file/d/example'}]},
-    {id: 'b1', version: '0.4.4', state: 'failed', ref: 'main', sha: '99887766aa', at: ago(2000), started: ago(1990), finished: ago(1950), machine: 'NODE-01', job: 3, reason: 'Compile failed in <Game>', publish: '', publish_reason: '', tests: '', repeat: '', links: [{label: 'bad', url: 'javascript:alert(1)'}]},
-  ],
-  machines: [{name: 'NODE-01', online: true, last_seen: ago(0), labels: ['os:windows', 'role:cook', 'ram:24'], builds: true, paused: [], job: job(7, 'running')},
-             {name: 'MY-PC', online: true, last_seen: ago(0), labels: ['os:windows', 'role:cook'], builds: false, paused: ['builds'], job: null}],
-  jobs: [job(7, 'running'), job(6, 'failed', {recipe: 'checkout-only', finished: ago(40), summary: 'git fetch failed', steps: []})],
-  scratch: {checked_at: ago(20), mode: 'trim', freed_gb: 3.2},
-  automation: {
-    recheck: {enabled: true, every: 300, error: '', note: 'nothing failed for a machine\'s reasons', done_n: 1, waiting_n: 0},
-    unjam: {enabled: true, every: 120, error: '', note: 'no machine is jammed', jams_n: 0},
-    requeue: {enabled: true, every: 300, error: '', note: 'no waiting PR has a cancelled check', done_n: 0, waiting_n: 0},
-  },
-  log: [{at: ago(5), line: 'builds: 0.4.6: job 7 queued'}, {at: ago(1), line: '<script>window.hacked = 1</script>'}],
-  merge: {enabled: true, backend: 'api', chosen: 'api', model: 'claude-opus-5-5', models: ['opencode-go/deepseek-v4.1-flash', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'],
-    fix_checks: true, base: 'Test-Staging', key_set: true, busy: '', waiting: '', note: '#41 conflict: pushed', error: '', last_pass: ago(3),
-    spend: {api_total_usd: 12.4, api_today_usd: 3.1, budget_usd: 230, budget_left_usd: 217.6, budget_until: '2026-12-01', days_left: 11,
-      per_day_to_use_it: 19.78, daily_cap_usd: 40, per_run_cap_usd: 6, subscription_runs: 0, subscription_equiv_usd: 0, runs_today: 4},
-    runs: [{at: ago(3), pr: 41, kind: 'conflict', result: 'pushed', backend: 'api', model: 'claude-opus-5-5', cost_usd: 1.37, detail: 'resolved 2 file(s).'}]},
-};
+
+const data = demo.summary();
+let live = demo.live();
+let issues = demo.issues();
 let mode = 'phone';   // phone | readonly | desktop: what the backend tells this screen it may do
 let push = {available: true, key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U', events: [], phones: 0};
 let down = false;
-const live = JSON.parse(fs.readFileSync(path.join(__dirname, 'test-live-fixture.json'), 'utf8'));   // devwatch.py's own output
-const issues = [
-  ...Array.from({length: 33}, (_, i) => ({repo: 'Acme/Game', number: i + 100,
-    title: i ? 'Tidy build step ' + i : 'Record build queue wait', state: 'open', updated: ago(12 + i),
-    url: 'https://github.com/Acme/Game/issues/' + (i + 100), labels: ['build lane'], assignees: ['dev-demo']})),
-  {repo: 'Other/Tools', number: 8, title: 'Document Windows install', state: 'open', updated: ago(40),
-    url: 'https://github.com/Other/Tools/issues/8', labels: ['documentation'], assignees: []},
-  {repo: 'Other/Tools', number: 7, title: 'Repair screenshots', state: 'closed', updated: ago(100),
-    url: 'https://github.com/Other/Tools/issues/7', labels: ['documentation'], assignees: []},
-];
-const issueRepos = [...new Set(issues.map(i => i.repo))];
+let newer = false;     // does the backend send the Work list (live.work) and answer /api/v2/job?
+let work = demo.work(), routes = demo.routing(), jobOver = {}, logOver = null, logStatus = 0;
 function issueFixture(params) {
   const repo = params.get('repo'), state = params.get('state'), q = (params.get('q') || '').toLowerCase();
   const start = repo ? (Number(params.get('page')) - 1) * 30 : 0;
-  const groups = issueRepos.filter(name => !repo || name === repo).map(name => {
+  const repositories = [...new Set(issues.map(i => i.repo))];
+  const groups = repositories.filter(name => !repo || name === repo).map(name => {
     const matches = issues.filter(i => i.repo === name && (state === 'all' || i.state === state) &&
       [i.title, ...i.labels, ...i.assignees].join(' ').toLowerCase().includes(q));
     return {repo: name, total: matches.length, issues: matches.slice(start, start + (repo ? 30 : 5))};
   }).filter(g => g.total);
-  return {repositories: issueRepos, groups, total: groups.reduce((sum, g) => sum + g.total, 0),
-    loading: false, pending: 0, failed_sources: [], failed_repos: []};
+  return {repositories, groups, total: groups.reduce((sum, g) => sum + g.total, 0), loading: false, pending: 0, failed_sources: [], failed_repos: []};
 }
+// What a new install sends before GitHub has answered; `fresh` and `extra` say how far it got.
+const bareLive = (fresh, extra) => ({at: ago(0), schema: 2, fresh: {every: 15, remaining: -1, runner_note: '', github: '', error: '', ...fresh},
+  counts: {machines: 0, busy: 0, runs: 0, queued: 0, prs: 0, blockers: 0}, repos: [], blockers: [], machines: [], runners: [], runs: [], prs: [], issues: [], building: [],
+  agents: [], changes: [], parked: [], bases: [], problems: [], causes: {}, queue: {pools: [], holds: [], cancelled: [], waiting: 0}, alerts: {cleared: []},
+  flow: {repos: {}, all: {merges_hour: 0, merges_day: 0, hours: Array(24).fill(0), last: [], since_merge: null, lead_p50: null, wait_p50: null, wait_p90: null, red_share: null, red_n: 0, build_queues: [], verdict: {state: 'idle', why: 'No merges yet.'}}},
+  open_pr_counts: {}, pr_count_status: {partial: true, inventory_complete: false, stale: {}}, ...extra});
+const signedOut = () => bareLive({error: 'GitHub answered 401: Requires authentication'},
+  {blockers: [{kind: 'feed', key: 'feed', title: 'GitHub cannot be read', detail: '401', url: '', since: ''}], counts: {machines: 0, busy: 0, runs: 0, queued: 0, prs: 0, blockers: 1}});
+const emptyAccount = () => bareLive({github: ago(0), remaining: 4990}, {pr_count_status: {partial: false, inventory_complete: true, stale: {}}});
+
 // An older server can keep returning 99% for hours while checkout is still running.
 const overdue = live.changes.find(c => c.number === 9);
 Object.assign(overdue.overall, {pct: 99, left: 0});
 Object.assign(overdue.step, {avg: 60, elapsed: 14400, left: 0, late: true, pct: 99, part_elapsed: 1080});
-const uploadOutput = {label: 'Uploading generated assets', at: ago(0), upload: {done: 2160, total: 11391, eta_seconds: 1080}};
-Object.assign(live.building[0], {change: 'Acme/Game#12', job_name: 'Compile and test', step: 'Build editor',
-  step_started: new Date(Date.now() - 60000).toISOString(), steps_done: 2, steps_total: 5,
-  progress: {phase: {label: 'Importing environments', since: ago(1)}, last_output: uploadOutput, eta: {seconds: 720, samples: 3, same_pr: true, same_revision: true}}});
-let liveAt = new Date().toISOString();
+const uploadOutput = {label: 'Uploading generated files', at: ago(0), upload: {done: 2160, total: 11391, eta_seconds: 1080}};
+Object.assign(live.building[0], {job_name: 'Compile and test', step: 'Build app', step_started: ago(1), steps_done: 2, steps_total: 5,
+  progress: {phase: {label: 'Importing maps', since: ago(1)}, last_output: uploadOutput, eta: {seconds: 720, samples: 3, same_pr: true, same_revision: true}}});
+data.log.push({at: ago(1), line: hostile.text}, {at: ago(1), line: hostile.markup});
+Object.assign(data.builds.find(b => b.id === 'b1'), {reason: hostile.tag, links: [{label: 'bad', url: hostile.link}]});
+
+let liveAt = '';   // set: how old the feed's own data is
 let off = false;   // the whole PC is unreachable: not even the page's own files answer
 const types = {'.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.webmanifest': 'application/manifest+json', '.png': 'image/png'};
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-const posts = [];
+const posts = [], asks = [];
 let layoutFile = null;   // what the backend keeps in <Name>.layout.json
 const server = http.createServer((req, res) => {
   const url = req.url.split('?')[0];
   const send = (code, body, type) => { res.writeHead(code, {'Content-Type': type, 'Content-Security-Policy': csp, 'Cache-Control': 'no-store'}); res.end(body); };
+  const json = (body, code) => send(code || 200, JSON.stringify(body), 'application/json');
   if (off) return req.socket.destroy();
   if (url === '/seed.html') return send(200, '<!doctype html><title>Recovery fixture</title>', types['.html']);
   if (url === '/legacy-shell') {
     const html = fs.readFileSync(path.join(__dirname, 'portal/index.html'), 'utf8')
-      .replace(/<button[^>]*id="tab-issues"[\s\S]*?<\/button>/, '')
-      .replace(/<section[^>]*id="view-issues"[\s\S]*?<\/section>/, '');
+      .replace(/<section[^>]*id="view-work"[\s\S]*?(?=<section[^>]*id="view-machines")/, '');
     return send(200, html, types['.html']);
   }
   if (url === '/legacy-sw.js') return send(200, `
@@ -116,33 +100,93 @@ const server = http.createServer((req, res) => {
     req.on('data', c => { body += c; });
     req.on('end', () => {
       const parsed = JSON.parse(body || '{}');
-      if (url.startsWith('/api/push')) return send(200, '{}', 'application/json');
+      if (url.startsWith('/api/push')) return json({});
       if (url.startsWith('/api/layout')) {
-        if (mode === 'readonly') return send(403, JSON.stringify({error: 'read-only'}), 'application/json');
+        if (mode === 'readonly') return json({error: 'read-only'}, 403);
         layoutFile = url === '/api/layout/reset' ? null : parsed.layout;
-        return send(200, JSON.stringify({layout: layoutFile}), 'application/json');
+        return json({layout: layoutFile});
       }
       posts.push([url, parsed]);
-      if (mode === 'readonly') return send(403, JSON.stringify({error: 'Do this in the Fletchery window on the PC.'}), 'application/json');
+      if (mode === 'readonly') return json({error: 'Do this in the Fletchery window on the PC.'}, 403);
+      if (url === '/api/automation') data.automation[parsed.name].enabled = parsed.enabled;
       if (url === '/api/merge/settings') Object.assign(data.merge, parsed, {chosen: parsed.backend, fix_checks: parsed.fixChecks});
-      if (parsed.id === 'nope') return send(400, JSON.stringify({error: 'Build not found.'}), 'application/json');
-      send(200, JSON.stringify(url === '/api/builds/add' ? {...parsed, id: 'b9'} : {ok: true}), 'application/json');
+      if (parsed.id === 'nope') return json({error: 'Build not found.'}, 400);
+      json(url === '/api/builds/add' ? {...parsed, id: 'b9'} : {ok: true});
     });
     return;
   }
-  if (url === '/api/summary') return down ? req.socket.destroy() : send(200, JSON.stringify({...data, desktop: mode === 'desktop', controls: mode !== 'readonly'}), 'application/json');
-  if (url === '/api/live') return down ? req.socket.destroy() : send(200, JSON.stringify({...live, at: liveAt, fresh: {...live.fresh, github: liveAt}}), 'application/json');
-  if (url === '/api/issues') return send(200, JSON.stringify(issueFixture(new URL(req.url, gh).searchParams)), 'application/json');
-  if (url === '/api/github/accounts') return send(200, JSON.stringify({logins: ['demo-user', 'second-user']}), 'application/json');
-  if (url === '/api/push') return send(200, JSON.stringify(push), 'application/json');
-  if (url === '/api/layout') return send(200, JSON.stringify({layout: layoutFile, can_save: mode !== 'readonly'}), 'application/json');
+  if (url === '/api/summary') return down ? req.socket.destroy() : json({...data, desktop: mode === 'desktop', controls: mode !== 'readonly'});
+  if (url === '/api/live') return down ? req.socket.destroy() : json({...live, ...(newer ? {work, routing: routes} : {}), at: liveAt || ago(0), fresh: {...live.fresh, github: live.fresh.github && (liveAt || ago(0))}});
+  if (url.startsWith('/api/v2/job/')) {
+    if (down) return req.socket.destroy();
+    if (!newer) return json({error: 'Not found.'}, 404);
+    const [, id, isLog] = /^\/api\/v2\/job\/([^/]+)(\/log)?$/.exec(url), wanted = decodeURIComponent(id);
+    asks.push(req.url);
+    if (isLog && logStatus) return json({error: 'GitHub gives a job’s log only when the job has ended.'}, logStatus);
+    const found = isLog ? logOver || demo.log(wanted, new URL(req.url, gh).searchParams.get('step')) : demo.detail(wanted);
+    return found ? json(isLog ? found : {...found, ...jobOver}) : json({error: 'No such job.'}, 404);
+  }
+  if (url === '/api/issues') return down ? req.socket.destroy() : json(issueFixture(new URL(req.url, gh).searchParams));
+  if (url === '/api/github/accounts') return json({logins: ['demo-user', 'second-user']});
+  if (url === '/api/push') return json(push);
+  if (url === '/api/layout') return json({layout: layoutFile, can_save: mode !== 'readonly'});
   if (url === '/api/jobs/log') return send(200, 'step 1\nstep 2', 'text/plain');
   const file = path.join(__dirname, 'portal', url === '/' ? 'index.html' : path.basename(url));
-  if (!fs.existsSync(file)) return send(404, '{}', 'application/json');
+  if (!fs.existsSync(file)) return json({}, 404);
   send(200, fs.readFileSync(file), types[path.extname(file)] || 'application/octet-stream');
 });
 
+// What the phone is told when a notification arrives, and what a tap opens (sw.js, run here without a browser).
+async function checkNotifications() {
+  const on = {}, shown = [], opened = [], told = [];
+  const self = {addEventListener: (type, f) => { on[type] = f; }, registration: {showNotification: (title, more) => shown.push([title, more])},
+    clients: {matchAll: async () => self.windows, openWindow: async url => opened.push(url)}, windows: []};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'portal/sw.js'), 'utf8'), {self, caches: {}, fetch, setTimeout, clearTimeout, URL, Response, console});
+  const tap = async note => {
+    let waits;
+    const event = more => ({waitUntil: p => { waits = p; }, ...more});
+    on.push(event({data: {json: () => note}}));
+    on.notificationclick(event({notification: {close() {}, data: shown[shown.length - 1][1].data}}));
+    await waits;
+  };
+  const id = demo.id('base', 'example/harbor@main');
+  await tap({title: 'Failing', body: 'main is failing', tab: 'live', job: id});
+  await tap({title: '3 alerts: harbor', body: '', tab: 'live', job: ''});
+  await tap({title: 'Build 0.4.5 is ready to download', tab: 'builds', job: ''});
+  assert.deepEqual(opened, ['/#job/' + id, '/#work', '/#builds'], 'a notification about one job opens it, any other its tab');
+  self.windows = [{focus() {}, postMessage: m => told.push(m.hash)}];
+  await tap({title: 'Failing', tab: 'live', job: id});
+  assert.deepEqual([opened.length, told], [3, ['job/' + id]], 'and an open page goes there itself');
+}
+
+// Every alert is one row, and that row has what the live data knows about it.
+async function checkAlertRows() {
+  const root = {};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname, 'portal/live.js'), 'utf8'), {window: root, self: root, globalThis: root, Date, URL});
+  const build = (feed, jobs) => root.fletcheryWork.build({...feed, work: {v: 1, jobs, partial: []}}, demo.summary());
+  const feed = demo.live(true), more = demo.moreAlerts(), jobs = [...demo.work().jobs, ...more];
+  for (const row of more) assert.deepEqual(Object.keys(row).sort(), Object.keys(jobs[0]).sort(), row.title + ' has the fields of every row');
+  const alert = {state: 'firing', group: 'example'};
+  feed.blockers.push({kind: 'base', key: 'base:example/harbor:main', title: 'main is red', repo: 'example/harbor', alert}, {kind: 'flow', key: 'flow:example/orchard', title: more[0].title, repo: 'example/orchard', alert},
+    {kind: 'feed', key: 'feed', title: more[1].title, alert}, {kind: 'stuck', key: 'queued:example/harbor:999', title: more[2].title, repo: 'example/harbor', alert});
+  const {rows} = build(feed, jobs);
+  assert.deepEqual(Array.from(rows, r => r.id).sort(), jobs.map(j => j.id).sort(), 'the list is what the backend sent, nothing twice and nothing added');
+  for (const kind of ['base', 'issue', 'flow', 'runner', 'feed', 'alert']) {
+    const mine = rows.filter(r => r.kind === kind);
+    assert.deepEqual([kind, mine.length, mine[0].alerts.length], [kind, 1, 1], 'one row with its own alert');
+  }
+  assert.equal(rows.find(r => r.kind === 'base').branchHealth.fixes[0].number, 12);
+  // Another workflow that fails on the same branch is a row of its own, not the branch.
+  const docs = {...jobs[0], id: demo.id('run', 'example/harbor/77'), kind: 'run', title: 'Docs', step: 'Links', url: gh + '/actions/runs/77'};
+  const both = build(feed, [docs, ...jobs]).rows.filter(r => r.branch === 'main' && r.state === 'failed');
+  assert.deepEqual(Array.from(both, r => [r.kind, r.title, !!r.branchHealth].join()).sort(), ['base,main is failing,true', 'run,Docs,false']);
+}
+
 (async () => {
+  checkDemoWords();
+  await checkNotifications();
+  await checkAlertRows();
+  console.log('demo data, alert row and notification checks passed');
   await new Promise(done => server.listen(0, '127.0.0.1', done));
   const base = 'http://127.0.0.1:' + server.address().port;
   const shots = process.env.FLETCHERY_PORTAL_SHOTS;
@@ -150,14 +194,39 @@ const server = http.createServer((req, res) => {
   const executablePath = process.env.FLETCHERY_BROWSER;
   const browser = await chromium.launch(executablePath ? {executablePath} : {channel: 'msedge'});
   const errors = [];
+  let asked = '', answer = true;   // the last question the page asked, and what to say to the next one
   const watch = page => {
+    if (process.env.FLETCHERY_SLOW) page.context().newCDPSession(page).then(c => c.send('Emulation.setCPUThrottlingRate', {rate: Number(process.env.FLETCHERY_SLOW)})).catch(() => {});   // like a slow CI machine
+    const click = page.click.bind(page);   // a tab opens a moment after the click: wait for it, also on a slow machine
+    page.click = async (sel, ...more) => { await click(sel, ...more); if (/^#tab-\w+$/.test(sel)) { await page.waitForSelector(sel.replace('#tab-', '#view-') + ':not([hidden])', {state: 'attached'}); await page.waitForTimeout(50); } };
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
     page.on('pageerror', e => errors.push(String(e)));
-    page.on('dialog', d => d.accept());   // the confirms on stop, cancel, pause all and restart
+    page.on('dialog', d => { asked = d.message(); return answer ? d.accept() : d.dismiss(); });
   };
   const lastPost = () => posts[posts.length - 1];
+  const until = async (test, what) => { for (let i = 0; i < 60 && !await test(); i++) await new Promise(r => setTimeout(r, 50)); assert.ok(await test(), what); };
+  const text = (page, sel) => page.innerText(sel);
+  const redraw = async page => {   // one read of the feed, drawn
+    const answered = ['/api/live', '/api/summary'].map(end => page.waitForResponse(r => r.url().endsWith(end)));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    for (const a of answered) await (await a).finished();
+    await page.waitForTimeout(120);
+  };
+  const fitsOf = page => () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+  const shot = async (target, name) => { if (shots) await target.screenshot({path: path.join(shots, name + '.png')}); };
+  // Until the page has drawn what the address says, however slow the machine is.
+  const go = (page, hash) => page.evaluate(h => new Promise(done => {
+    if (location.hash === h) return done();
+    addEventListener('hashchange', () => requestAnimationFrame(() => setTimeout(done, 0)), {once: true});
+    location.hash = h;
+  }), hash).then(() => page.waitForTimeout(80));
+  const openJob = async (page, title) => { await page.locator('.j', {has: page.locator('b', {hasText: title})}).first().click(); await page.waitForFunction(t => document.getElementById('jobTitle')?.textContent.includes(t), title); };
+  // How often the page shows that the PC does not answer (a screen reader also hears it, once).
+  const offlineNotes = page => page.$$eval('body *', l => l.filter(n => n.checkVisibility() && !n.closest('.sr-only') && [...n.childNodes].some(k => k.nodeType === 3 && /Can’t reach the PC|Fletchery is not answering/.test(k.data))).length);
+  const rowText = (page, title) => page.locator('.j', {has: page.locator('b', {hasText: title})}).first().innerText().then(t => t.replace(/\s+/g, ' '));
+  const groupsOf = page => page.$$eval('#groups > section', l => Object.fromEntries(l.map(s => [s.querySelector('h2').firstChild.data.trim(), s.querySelectorAll('.j').length])));
   try {
-    // An old cached four-tab document plus current scripts used to throw before any feed read.
+    // ---- an old cached document plus current scripts loads the current page once ----
     const recovery = await browser.newContext();
     const recovering = await recovery.newPage();
     watch(recovering);
@@ -171,469 +240,400 @@ const server = http.createServer((req, res) => {
         navigator.serviceWorker.addEventListener('controllerchange', resolve, {once: true}));
     });
     await recovering.goto(base + '/');
-    await recovering.waitForURL('**/?shell-recovery=42');
-    await recovering.waitForSelector('#liveMachines .m-name');
+    await recovering.waitForURL('**/?shell-recovery=49');
+    await recovering.waitForSelector('.j');
     // Activating the current worker reloads the page once more. Wait across that navigation.
     await recovering.waitForFunction(async () =>
-      navigator.serviceWorker.controller?.scriptURL.endsWith('/sw.js') &&
-      document.querySelector('#liveMachines .m-name') && document.getElementById('tab-issues') &&
+      navigator.serviceWorker.controller?.scriptURL.endsWith('/sw.js') && document.querySelector('.j') &&
       localStorage.getItem('fletchery-theme') === 'dark' &&
       await caches.has('unrelated-cache') && !await caches.has('fletchery-portal-legacy'));
     await recovery.close();
     const retryContext = await browser.newContext();
     const retryPage = await retryContext.newPage();
     watch(retryPage);
-    await retryPage.goto(base + '/legacy-shell?shell-recovery=42');
+    await retryPage.goto(base + '/legacy-shell?shell-recovery=49');
     assert.match(await retryPage.textContent('#freshText'), /saved page could not be updated/);
     assert.ok(retryPage.url().includes('/legacy-shell?'), 'failed recovery must not reload forever');
     await retryContext.close();
     console.log('old cached page recovery passed');
-    const phone = devices['iPhone 14'];
+
+    // ---- before there is anything to show: reading, signed out, empty, out of reach ----
+    const real = live, realData = {...data}, phone = devices['iPhone 14'];
+    const nobody = {builds: [], jobs: [], machines: [], machines_on: false, log: [], github_login: '', automation: null, merge: null};
+    const TABS = ['work', 'machines', 'issues', 'builds', 'activity', 'settings'];
+    for (const [size, viewport] of [['phone', phone.viewport], ['desktop', {width: 1400, height: 900}]]) {
+      mode = size;
+      Object.assign(data, nobody);
+      live = bareLive({});
+      const fresh = await browser.newContext({viewport, serviceWorkers: 'block', permissions: ['clipboard-read', 'clipboard-write']});
+      const page = await fresh.newPage();
+      watch(page);
+      const clean = async why => assert.doesNotMatch(await text(page, 'body'), /\bnull\b|undefined|NaN|\[object/, why);
+      const alarms = () => page.$$eval('.badge, .chip.bad, .chip.need, .i.need, .i.bad, .notice, .dot.bad', l => l.filter(n => n.checkVisibility()).map(n => n.outerHTML.slice(0, 80)));
+      await page.goto(base + '/');
+      await page.waitForSelector('#gate h2');
+      assert.equal(await text(page, '#gate h2'), 'Reading your repositories…');
+      await page.waitForSelector('#ghState:not([hidden])');
+      assert.match(await text(page, '#fresh'), /Connected[\s\S]*GitHub: reading/);
+      assert.equal(await page.isVisible('#two'), false, 'no empty list while reading');
+      live = signedOut();
+      await redraw(page);
+      assert.equal(await text(page, '#gate h2'), 'Sign in to GitHub');
+      assert.equal(await text(page, '#loginCommand'), 'gh auth login');
+      assert.match(await text(page, '#fresh'), /Connected[\s\S]*GitHub: signed out/, 'the PC answers, GitHub is the one that is signed out');
+      assert.deepEqual(await alarms(), [], 'no alarm colours without data');
+      for (const tab of TABS) { await page.click('#tab-' + tab); await page.waitForTimeout(60); await clean('signed out, ' + tab); }
+      await page.click('#tab-work');
+      await page.click('#gate button:has-text("Copy")');
+      await page.waitForSelector('#gate button:has-text("Copied")');
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'gh auth login');
+      const reads = posts.length;
+      live = emptyAccount();
+      await page.click('#gate button:has-text("Check again")');
+      await page.waitForSelector('#gate h2:has-text("No repositories to show yet")');
+      assert.deepEqual(posts.slice(reads), [['/api/live/refresh', {}]]);
+      assert.deepEqual(await alarms(), []);
+      // Work that is not on GitHub shows although GitHub is signed out, under the sign-in card.
+      live = {...signedOut(), machines: [real.machines[0]]};
+      await redraw(page);
+      assert.equal(await text(page, '#gate h2'), 'Sign in to GitHub');
+      assert.equal(await page.isVisible('#two'), true);
+      await clean('a machine without GitHub');
+      // Nothing was ever read and the PC does not answer: one message, on every tab, and nothing else that repeats it.
+      await page.evaluate(() => localStorage.clear());
+      down = true;
+      await page.reload();
+      await page.waitForSelector('#liveStale:not([hidden])');
+      for (const tab of TABS) {
+        await page.click('#tab-' + tab);
+        await page.waitForTimeout(80);
+        assert.equal(await offlineNotes(page), 1, tab + ' says it once');
+        await clean('offline, ' + tab);
+      }
+      assert.match(await text(page, '#fresh'), /Not connected/);
+      assert.equal(await page.isVisible('#ghState'), false);
+      down = false;
+      live = real;
+      Object.assign(data, realData);
+      await fresh.close();
+    }
+    mode = 'phone';
+    console.log('first-run, signed-out, empty and offline checks passed');
+
+    // ==== an older backend: every fact of today's feed, found on the page ====
     const context = await browser.newContext({viewport: phone.viewport, deviceScaleFactor: shots ? phone.deviceScaleFactor : 1, isMobile: true, hasTouch: true, colorScheme: 'light'});
     const page = await context.newPage();
     watch(page);
-    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
-
-    // Live opens first: machines, runners, Actions, PRs, issues and what is stuck, from one feed.
+    const fits = fitsOf(page), again = () => redraw(page);
+    const job1 = async title => { if (await page.isVisible('.back')) { await page.click('.back'); await page.waitForTimeout(50); } await openJob(page, title); return text(page, '#job'); };
     await page.goto(base + '/');
-    await page.waitForSelector('#liveMachines .m-name');
-    assert.equal(await page.isVisible('#view-live'), true);
+    await page.waitForSelector('.j');
+    assert.equal(await page.isVisible('#gate'), false);
     assert.equal(await page.isVisible('#liveStale'), false);
-    assert.deepEqual(await page.$$eval('#liveStats b', list => list.map(b => b.textContent)), ['2/3', '1', '2', '6']);
-    assert.match(await page.textContent('#liveStats'), /running now · 1 queued/);
-    assert.equal(await page.textContent('#b-live'), '6');
-    assert.match(await page.textContent('#liveBlockers'), /Build editor" has run 75 min/);
-    // B: a machine says in plain words what it does for which change, with its parts, badges, two bars and why
-    const machinesText = await page.textContent('#liveMachines');
-    assert.match(machinesText, /Gaming PC[\s\S]*#12 Bus lines[\s\S]*Specs[\s\S]*~12 min left[\s\S]*Overall[\s\S]*48%[\s\S]*This step[\s\S]*31 min of ~43 min[\s\S]*Why:/);
-    assert.match(machinesText, /SF-NODE-01[\s\S]*Test-Staging through #9 Folk greetings[\s\S]*Hand merge batch 7/);
-    const brief = await page.innerText('#liveMachines');
-    assert.doesNotMatch(brief, /Biggest:|Processes:|Runners:|Why:|31 min of ~43 min/);
-    assert.match(brief, /Under 50 GB/);
-    assert.match(brief, /18 min.*Finish time unknown/);
-    const firstDetails = page.locator('#liveMachines .mact .live-more').first();
-    await firstDetails.locator('summary').click();
-    assert.match(await firstDetails.innerText(), /31 min of ~43 min/);
-    const oldPanel = await firstDetails.elementHandle();
-    await page.evaluate(() => document.dispatchEvent(new CustomEvent('fletchery-tab', {detail: 'live'})));
-    await page.waitForFunction(old => !old.isConnected, oldPanel);
-    assert.equal(await firstDetails.evaluate(box => box.open), true);
-    await firstDetails.locator('summary').click();
-    assert.doesNotMatch(machinesText, /PR check #12 \(GitHub run 7\)/);          // the same work is not listed twice
-    const lateCard = page.locator('#liveMachines .mact').filter({hasText: 'Folk greetings'}).first();
-    assert.match(await lateCard.textContent(), /Step 2 of 4.*Build.*18 min in this step.*4 h 0 min elapsed.*Finish time unknown/);
-    assert.doesNotMatch(await lateCard.textContent(), /99%|of ~1 min|~1 min left/);
-    assert.equal(await lateCard.locator('.pb .meter').count(), 0);
-    // A: every change with its six steps, the current one marked, and the bars
-    const changesText = await page.textContent('#liveChanges');
-    assert.match(changesText, /#12[\s\S]*Bus lines[\s\S]*Written[\s\S]*Quick checks[\s\S]*Build & test[\s\S]*Into Test-Staging[\s\S]*Staging build[\s\S]*In a release/);
-    assert.match(changesText, /#13[\s\S]*Weather[\s\S]*Failed[\s\S]*Compile and test/);
-    // A failed step's clock stops: it says how long it ran and since when it waits, not "2 h 20 min of ~1 min".
-    assert.match(changesText, /#13[\s\S]*This step failed after 19 min[\s\S]*Waiting for a fix since/);
-    assert.doesNotMatch(changesText, /#13 Weather[^#]*Taking longer than usual/);
-    assert.match(changesText, /#14[\s\S]*Shop signs[\s\S]*Queued[\s\S]*still learning/);
-    assert.equal(await page.getAttribute('#liveChanges li.chg:nth-child(2) .st.now', 'aria-current'), 'step');
-    assert.equal(await page.getAttribute('#liveChanges li.chg:nth-child(2) .pb .meter', 'aria-valuenow'), '48');
-    // Agents: only those working now. Heartbeats show the step, where it runs and the PR's checks; a GitHub-only row is marked a guess.
-    const agents = await page.textContent('#liveAgents');
-    assert.match(agents, /Claude[\s\S]*#12[\s\S]*Bus lines[\s\S]*Working[\s\S]*Fixing the bus stop importer[\s\S]*Gaming PC[\s\S]*checks running[\s\S]*checked in/);
-    assert.match(agents, /Codex[\s\S]*#13[\s\S]*Weather[\s\S]*NODE-01[\s\S]*checks failing/);
-    assert.match(agents, /#40[\s\S]*Hair import[\s\S]*Waiting[\s\S]*Waiting on PR checks[\s\S]*cloud/);
-    assert.match(agents, /claude\/town-benches[\s\S]*Coding, no PR yet[\s\S]*seen on GitHub[\s\S]*active/);
-    assert.match(agents, /Cross-town travel[\s\S]*Working[\s\S]*Open session in wt-travel[\s\S]*Gaming PC[\s\S]*open since/);   // a running Claude Code session
-    assert.equal(await page.$$eval('#liveAgents .guess', list => list.length), 1);
-    assert.doesNotMatch(await page.textContent('#liveMachines'), /Claude: \d+ session/);
-    assert.match(await page.textContent('#liveAgentsCard'), /12 more agents were active earlier today, but not in the last 15 minutes/);
-    // the disk guard's drive: free/total, a warning under warnGB, the biggest folders; not listed twice in the stats
-    assert.match(await page.textContent('#liveMachines'), /SF-NODE-01[\s\S]*Under 50 GB[\s\S]*E: 31\/250 GB free[\s\S]*Biggest: lifeshare-scratch\\wt-bus-lines 61 GB/);
-    assert.doesNotMatch(await page.textContent('#liveMachines'), /E: 31\/250 GB free[\s\S]*E: 31\/250 GB free/);
-    assert.match(await page.textContent('#liveRunners'), /MY-PC-unreal-pr[\s\S]*Busy[\s\S]*NODE-unreal-light[\s\S]*Offline/);
-    assert.match(await page.textContent('#liveRuns'), /PR check · PR #12/);
-    assert.match(await page.textContent('#livePrs'), /#13\s*Weather[\s\S]*Failing/);
-    assert.match(await page.textContent('#liveParked'), /1 issue parked until other work lands \(not stuck\): #42/);
-    assert.match(await page.textContent('#liveFoot'), /^1 repositories watched · GitHub read [0-9]/);
-    // Base health: a red base branch on top, with what fails, the first bad merge, the fix in line and what it holds red.
-    assert.equal(await page.$$eval('#baseBanner .base-red', l => l.length), 1, 'only the red base shows');
-    assert.match(await page.textContent('#baseBanner'), /Test-Staging is red · for \d+ (h|d)[\s\S]*a new commit is being checked[\s\S]*Failing: PR check \/ Compile and test \(LifeShare.Town.Fishing, RouteScale\)[\s\S]*First failing revision: #9 Folk greetings \(Claude\)[\s\S]*Fix in line: #12 Bus lines \(checks running, merges by itself\) · tracked in #42[\s\S]*3 open PRs fail a check with the same name\. The causes may differ/);
-    assert.equal(await page.getAttribute('#baseBanner a[href$="/pull/9"]', 'href'), 'https://github.com/Acme/Game/pull/9');
-    // Why PRs are red: problems by cause; only own bugs count as stuck; machine problems can be re-run.
-    assert.match(await page.textContent('#liveCauses'), /^4 red PRs: 1 needs review · 2 match base · 1 machine problem\. Only review groups count as stuck\.$/);
-    assert.match(await page.textContent('#liveProblems'), /Needs review\s*PR #13 fails Compile and test \(LifeShare.Folk.Hair LOD 3\)[\s\S]*Matches base\s*2 PRs fail[\s\S]*#20 Lots · #21 Roads[\s\S]*Machine\s*PR #22/);
-    assert.match(await page.textContent('#livePrs'), /#13\s*Weather[\s\S]*Failing\s*Needs review/);
-    // Queue tab: pools with what runs and waits in order, estimated start and finish, and who cancelled what.
-    await page.click('#tab-queue');
-    await page.waitForSelector('#queuePools .pool');
-    assert.equal(await page.textContent('#b-queue'), '2');
-    assert.match(await page.textContent('#queuePools'), /unreal-prGaming PC, SF-NODE-01[\s\S]*2\/2 busy[\s\S]*2 waiting[\s\S]*wait today 7 min \(p90 55 min\)[\s\S]*in use 71% of the last day[\s\S]*▶PR check · PR #12 · Compile and test[\s\S]*~25 min left[\s\S]*1PR check · PR #13 · Compile and test[\s\S]*starts in 25 min, done in 75 min[\s\S]*2PR check · PR #20[\s\S]*starts in 40 min/);
-    assert.match(await page.textContent('#queuePools'), /unreal-light[\s\S]*No machine of this kind is online\./);
-    assert.match(await page.textContent('#queueCancelled'), /PR #12[\s\S]*cancelled by @ProjektPayne[\s\S]*PR #21[\s\S]*replaced by a newer run of the same check/);
-    assert.ok(await fits(), 'Queue fits the phone');
-    if (shots) { await page.evaluate(() => window.scrollTo(0, 0)); await page.waitForTimeout(200); await page.screenshot({path: path.join(shots, 'portal-queue.png')}); }
+    assert.match(await text(page, '#fresh'), /Connected[\s\S]*GitHub read \d+ s ago/);
+    assert.deepEqual(await groupsOf(page), {'Needs attention': 6, Running: 3, Waiting: 3, Coding: 2, 'Finished today': 3});
+    assert.match(await page.textContent('#b-work'), /^6/, 'the badge counts what the list shows');
+    assert.match(await rowText(page, 'main is failing'), /Failed: main is failing Harbor · Branch · failed/);
+    assert.match(await rowText(page, 'Tide tables'), /Slow: Tide tables Harbor #12 · slow · .*Claude · snoozed until/, 'a snoozed alert is back among the running work, and says so');
+    assert.match(await rowText(page, 'Photo import'), /1st in line for Build box · 1[23]m · /);
+    // What fails only because main fails is under main's row, behind a count.
+    const fold = page.locator('.fold');
+    assert.deepEqual([await fold.innerText(), await fold.getAttribute('aria-expanded'), await page.locator('.j:has-text("Dock list")').count()], ['2 pull requests fail with it', 'false', 0]);
+    assert.ok((await fold.boundingBox()).height >= 44, 'and easy to tap');
+    await fold.click();
+    assert.equal(await fold.getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(await page.$$eval('.held .j b', l => l.map(b => b.lastChild.data)), ['Dock list', 'Route search']);
+    assert.match(await rowText(page, 'Dock list'), /main fails too/);
+    await again();
+    assert.equal(await page.locator('.held .j').count(), 2, 'what is open stays open');
+    await fold.click();
+    assert.equal(await page.locator('.held').count(), 0);
+    await page.selectOption('#pickKind', 'Pull request');
+    assert.match(await rowText(page, 'Dock list'), /main fails too/, 'without the branch in sight they are rows again');
+    await page.selectOption('#pickKind', '');
+    assert.match(await text(page, '#listFoot'), /7 open pull requests[\s\S]*1 issue parked until other work lands: #42[\s\S]*3 more agents were active earlier today/);
+    assert.ok(await fits(), 'Work fits the phone');
+    // The branch that fails: what fails, what started it, the fix, and what fails with it.
+    assert.match(await job1('main is failing'), /main is failing\s*Failing: PR check \/ Compile and test \(Tides\.HighWater[\s\S]*A newer commit is being checked now[\s\S]*Started with\s*#9 Login greeting[\s\S]*Fix on the way\s*#12 Tide tables[\s\S]*Tracked in #42[\s\S]*3 open pull requests fail a check with the same name[\s\S]*#13 · #20 · #21/);
+    // The count and the links agree, also when the backend is older and sends only the count.
+    const red = live.bases.find(b => b.held), numbers = red.held_prs;
+    delete red.held_prs;
+    await again();
+    assert.match(await job1('main is failing'), /3 open pull requests fail a check with the same name[\s\S]*#20 · #21 and 1 more/);
+    red.held_prs = numbers;
+    await again();
+    // A failed pull request: why, since when, its agent, its alerts, and its way to a release.
+    assert.match(await job1('Berth map'), /Failed in Compile and test[\s\S]*Berths\.Lookup[\s\S]*Codex[\s\S]*On its way to a release\s*Written[\s\S]*Quick checks[\s\S]*Build & test[\s\S]*Into main[\s\S]*Staging build[\s\S]*In a release/);
+    assert.match(await job1('Photo sizes'), /The machine gave no result; the code is not the cause[\s\S]*Cancelled today[\s\S]*replaced by a newer run of the same check/);
+    const tide = await job1('Tide tables');
+    assert.match(tide, /Slow: taking longer than usual[\s\S]*Claude, working: Fixing the tide importer[\s\S]*Snoozed\s*until[\s\S]*Unsnooze[\s\S]*Details[\s\S]*Fletchery queue on Desk PC[\s\S]*Every change is built[\s\S]*Cancelled today\s*PR check cancelled by @robin/);
+    assert.match(tide, /Step logs and earlier runs show once Fletchery on the PC is updated/);
+    assert.match(await job1('Photo import'), /Waiting for Build box\s*Next in line[\s\S]*Build box is held by Build and test · main[\s\S]*Starts in about 25 min[\s\S]*12 earlier jobs[\s\S]*Merge helper\s*Conflicts: pushed/);
+    assert.match(await job1('Check main after'), /Finish time unknown|Running/);
+    assert.match(await job1('Runner LAPTOP'), /is offline[\s\S]*Not alerted yet alerts in 4 min if it lasts/);
+    assert.match(await job1('claude/ferry-times'), /Seen on GitHub only[\s\S]*No pull request yet/);
+    assert.match(await job1('#41 is blocked'), /Orchard · blocked/);
+
+    // Snooze and controls live in the job; what stops work asks first, also for work that only waits.
+    await job1('Tide tables');
+    await page.click('#job button:has-text("Cancel run")');
+    await until(() => lastPost()[0] === '/api/actions/cancel', 'cancel is sent');
+    assert.deepEqual(lastPost(), ['/api/actions/cancel', {repo: 'example/harbor', id: 7}]);
+    assert.match(asked, /work it has done so far is lost/);
+    await until(async () => /Sent to GitHub/.test(await page.textContent('#toast')), 'and says so');
+    await page.click('#job button:has-text("Re-run Quick checks")');
+    await until(() => lastPost()[0] === '/api/actions/rerun-job', 're-run is sent');
+    assert.deepEqual(lastPost(), ['/api/actions/rerun-job', {repo: 'example/harbor', id: 41}]);
+    answer = false;
+    let count = posts.length;
+    await job1('Berth map');
+    await page.click('#job button:has-text("Cancel run")');
+    await until(() => /waiting run/.test(asked), 'a waiting run asks too');
+    assert.equal(posts.length, count, 'no is no');
+    answer = true;
+    await page.locator('#job .alerts li', {hasText: 'has waited 30 min'}).getByRole('button', {name: 'Snooze'}).click();
+    await page.click('#job button:text-is("4 h")');
+    await until(() => lastPost()[0] === '/api/alerts/snooze', 'snooze is sent');
+    assert.deepEqual(lastPost(), ['/api/alerts/snooze', {key: 'queued:example/harbor:8', hours: 4}]);
+
+    // What a machine counts inside its step: stages, tests, a failure before the run has ended, uploads, imports.
+    const saved0 = JSON.parse(JSON.stringify(live.machines[0])), m0 = live.machines[0], building0 = live.building[0];
+    m0.stats = {...m0.stats, commit_used_gb: 84.5, commit_total_gb: 96.0};
+    m0.presence = {attended: true, input_idle: 20, games: ['Chess']};
+    m0.unjam = '2 terminating UnrealEditor-Cmd zombie process(es) still hold files open';
+    m0.queued = [{repo: 'example/harbor', run: 99, title: 'PR check #99', name: 'PR check', pr: 99, url: gh + '/actions/runs/99', since: ago(4), labels: ['windows-build'], exclusive: true}];
+    live.building[0] = {...m0.activities[0], machine: 'Desk PC'};
+    m0.activities[0] = {...m0.activities[0], repo: 'example/harbor', run: 7, url: gh + '/actions/runs/7', clock: {started: ago(30), queued_seconds: 27480},
+      steps: [{name: 'Checkout', status: 'completed', conclusion: 'success', started: ago(30), completed: ago(29)}, {name: 'Build and test', status: 'in_progress', conclusion: '', started: ago(29), completed: ''}],
+      pipeline: {phases: [{name: 'BuildMap', state: 'passed', at: ago(14), step_gb: 11.2, sys_gb: 62.0}, {name: 'CheckData', state: 'passed', at: ago(8), step_gb: 6.4, sys_gb: 58.1}],
+        specs: {total: 3223, passed: 2410, failed: 1, current: 'Berths.Spawn', current_path: 'Harbor.Berths.Spawn', current_since: ago(1), last_progress_at: ago(0),
+          failures: [{name: 'TidePreview', path: 'Harbor.Tides.TidePreview', error: 'Source\\Tests\\Tides.cpp(84): expected the height to change', at: ago(3)}]}}};
+    await again();
+    assert.match(await job1('Tide tables'), /A test has failed: this run will fail\s*Harbor\.Tides\.TidePreview failed[\s\S]*Tides\.cpp\(84\)[\s\S]*Checkout[\s\S]*Build and test[\s\S]*BuildMap[\s\S]*used 11\.2 GB[\s\S]*CheckData[\s\S]*Automated tests[\s\S]*2,411 of 3,223 finished · 1 failed · now Berths\.Spawn[\s\S]*Queued\s*7 h 38 min/);
+    assert.ok(await fits(), 'a job with its tests fits the phone');
+    delete m0.activities[0].pipeline.specs;
+    m0.activities[0].pipeline.meshes = {label: 'Boat import', done: 47, total: 70, at: ago(0)};
+    await again();
+    assert.match(await text(page, '#job'), /47 of 70 meshes/);
+    m0.activities[0] = {...saved0.activities[0], progress: {phase: {label: 'Importing maps', since: ago(1)}, last_output: {...uploadOutput, at: ago(0)}}};
+    await again();
+    assert.match(await text(page, '#job'), /2,160 of 11,391 files uploaded[\s\S]*Importing maps/);
+    m0.activities[0].progress.last_output = {...uploadOutput, at: ago(3)};
+    await again();
+    assert.doesNotMatch(await text(page, '#job'), /11,391/, 'an upload from before the current stage says nothing about it');
+    await page.click('#tab-machines');
+    const crowded = await text(page, '#machineBody');
+    assert.match(crowded, /Memory and page file 88% full/);
+    assert.match(crowded, /Slowed down for Chess/);
+    assert.match(crowded, /2 programs that will not close still hold files open/);
+    await page.locator('.m', {hasText: 'Slowed down'}).locator('summary').click();
+    assert.match(await text(page, '#machineBody'), /Can only run here:\s*PR check #99\s*queued 4m[\s\S]*needs windows-build/);
+    live.machines[0] = saved0;
+    live.building[0] = building0;
+    await again();
+
+    // A holder that died is evidence: stuck. Long alone is not.
+    const box = live.machines[1], held = box.activities;
+    box.activities = [{...held[0], alive: false}, {...held[1], why: 'Needs more free memory'}, held[2]];
+    await again();
+    await page.click('#tab-work');
+    assert.match(await job1('Check main after'), /Stuck: the program is gone\s*The job still holds Build box, but its program has ended/);
+    assert.match(await job1('Photo import'), /Stuck: it waits for a job that has stopped/);
+    box.activities = held;
+
+    // ---- Machines: the Fletchery queue, on any project ----
+    await again();
+    await page.click('#tab-machines');
+    const lanes = await text(page, '#machineBody');
+    assert.match(lanes, /that is the Fletchery queue[\s\S]*Desk PC[\s\S]*Tide tables\s*Harbor · holds the Fletchery queue[\s\S]*Build box[\s\S]*Under 50 GB free[\s\S]*holds the Fletchery queue[\s\S]*Next:[\s\S]*Photo import\s*Orchard · starts in about 25 min · waiting 1[23]m/);
+    assert.match(lanes, /E: 31 of 250 GB free \(full in about 2 h 30 min\)[\s\S]*C: 88 of 230 GB free/);
+    assert.match(lanes, /Kinds of runner[\s\S]*windows-build[\s\S]*2 of 2[\s\S]*7 min; 9 in 10 start within 55 min[\s\S]*71%[\s\S]*windows-light[\s\S]*none online/);
+    assert.ok(await fits(), 'Machines fits the phone');
+    const boxRow = page.locator('.m', {has: page.locator('h2', {hasText: 'Build box'})});
+    await boxRow.locator('summary').click();
+    assert.match(await text(page, '#machineBody'), /Biggest folders: scratch\\tide-tables 61 GB/);
+    await again();
+    assert.equal(await boxRow.locator('details').evaluate(d => d.open), true, 'what is open stays open');
+    await page.click('#machineBody button:text-matches("^Restart( now)?$")');
+    await until(() => lastPost()[0] === '/api/machines/restart', 'restart is sent');
+    assert.deepEqual(lastPost(), ['/api/machines/restart', {name: 'BUILD-01', force: true}]);
+    assert.match(asked, /Restart Build box now\?[\s\S]*This ends what it is doing: [\s\S]*does not sign in by itself[\s\S]*restart guard is not installed/);
+    await page.click('#machineBody button:has-text("Restart when idle")');
+    await until(() => lastPost()[1].when_idle, 'a busy machine offers a restart that waits');
+    const turn = page.getByRole('switch', {name: 'Desk PC takes Fletchery builds'});
+    assert.equal(await turn.getAttribute('aria-checked'), 'false');
+    await turn.click();
+    await until(() => lastPost()[0] === '/api/machines/pause', 'resume is sent');
+    assert.deepEqual(lastPost(), ['/api/machines/pause', {name: 'Desk PC', kind: 'builds', on: false}]);
+    await page.click('#holdAll');
+    await until(() => lastPost()[0] === '/api/machines/hold', 'pause all is sent');
+
+    // ---- Issues ----
     await page.click('#tab-issues');
-    await page.waitForFunction(() => document.querySelectorAll('#issueGroups h2').length === 2);
-    assert.match(await page.innerText('#issueStatus'), /34 matching issues/);
-    assert.equal(await page.locator('#view-live #liveIssues').count(), 0);
-    assert.equal(await page.isVisible('#baseBanner'), false);
-    assert.equal(await page.locator('#issueGroups a[href$="/issues/100"]').getAttribute('href'), 'https://github.com/Acme/Game/issues/100');
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, 'issue filters fit the phone');
-    if (shots) await page.screenshot({path: path.join(shots, 'portal-issues.png')});
+    await page.waitForFunction(() => document.querySelectorAll('#issueGroups h2').length === 3);
+    assert.match(await text(page, '#issueStatus'), /36 matching issues/);
+    assert.equal(await page.$$eval('#issueGroups .chip', l => l.filter(c => c.textContent === 'Open').length), 0, 'no chip repeats that the open issues are open');
+    assert.equal(await page.locator('#issueGroups a[href$="/issues/100"]').getAttribute('href'), gh + '/issues/100');
+    assert.equal(await fits(), true, 'issue filters fit the phone');
     await page.getByRole('button', {name: 'View all 33 matches'}).click();
     await page.waitForFunction(() => document.getElementById('issuePage').textContent === 'Page 1 of 2');
     await page.click('#issueNext');
-    await page.waitForFunction(() => document.getElementById('issuePage').textContent === 'Page 2 of 2' &&
-      document.querySelectorAll('#issueGroups li').length === 3);
-    await page.fill('#issueQuery', 'queue wait');
+    await page.waitForFunction(() => document.getElementById('issuePage').textContent === 'Page 2 of 2' && document.querySelectorAll('#issueGroups li').length === 3);
+    await page.fill('#issueQuery', 'how long');
     await page.waitForFunction(() => document.getElementById('issueStatus').textContent === '1 matching issue');
     await page.fill('#issueQuery', '');
-    await page.selectOption('#issueRepo', 'Other/Tools');
+    await page.selectOption('#issueRepo', 'example/lantern');
     await page.selectOption('#issueState', 'closed');
-    await page.getByRole('link', {name: /Repair screenshots/}).waitFor();
-    assert.equal(await page.getByRole('link', {name: /Document Windows install/}).count(), 0);
-    await page.click('#tab-live');
-    await page.waitForSelector('#liveFlow:not([hidden])');
-    // Flow: is work moving? A verdict with its reason, the numbers, 24 hourly bars.
-    assert.match(await page.textContent('#liveFlow'), /Moving\s*Last merge 21 min ago[\s\S]*Merges2\s*last hour · 9 today[\s\S]*Since last merge21 min[\s\S]*PR to merge4.4 h\s*median, 7 days[\s\S]*All jobs · machine wait7 min\s*p90 55 min[\s\S]*Base went red18%\s*of 22 runs/);
-    assert.match(await page.textContent('[aria-label="Acme/Game PR build queue"]'), /Median build wait1.5 h\s*17 observed · last 24 h[\s\S]*90th percentile5 h[\s\S]*Waiting now4[\s\S]*Oldest wait2 h/);
-    assert.equal(await page.$$eval('#liveFlow .hours i', l => l.length), 24);
-    assert.match(await page.getAttribute('#liveFlow .hours', 'aria-label'), /^Merges per hour, last 24 hours: 0, 0, 1/);
-    assert.ok(await fits(), 'Live fits the phone');
-    for (const box of await page.$$eval('.tabs button, #bell, #refreshTop', list => list.map(b => b.getBoundingClientRect().toJSON()))) {
-      assert.ok(box.width >= 44 && box.height >= 44, 'touch target ' + JSON.stringify(box));
-    }
-    // Every card folds from its heading, and the page remembers it; long lists show a few and "Show N more".
-    assert.equal(await page.getAttribute('#h-lrun .fold', 'aria-expanded'), 'false', 'runners start folded');
-    await page.click('#h-lblock .fold');
-    assert.equal(await page.isVisible('#liveBlockers'), false);
-    assert.ok(await page.evaluate(() => JSON.parse(localStorage.getItem('fletchery-folded')).includes('h-lblock')));
-    await page.click('#h-lblock .fold');
-    assert.equal(await page.isVisible('#liveBlockers'), true);
-    assert.equal(await page.$$eval('#liveBlockers > li.blk:not([hidden])', l => l.length), 4);
-    assert.match(await page.textContent('#liveBlockers .more-btn'), /Show 2 more/);
-    await page.click('#liveBlockers .more-btn');
-    assert.equal(await page.$$eval('#liveBlockers > li.blk:not([hidden])', l => l.length), 6);
-    await page.click('#liveBlockers .more-btn');
-    if (shots) {
-      await page.locator('#liveBuildingCard').evaluate(card => card.scrollIntoView({block: 'center'}));
-      await page.screenshot({path: path.join(shots, 'portal-live.png')});
-    }
-    if (shots) {   // the Agents card alone, without the fixed header and tab bar over it
-      const bars = 'header.top, nav.tabs';
-      await page.evaluate(b => document.querySelectorAll(b).forEach(n => { n.style.visibility = 'hidden'; }), bars);
-      await page.locator('#liveAgentsCard').screenshot({path: path.join(shots, 'portal-agents.png')});
-      await page.locator('#liveChangesCard').screenshot({path: path.join(shots, 'portal-changes.png')});
-      await page.locator('#liveMachinesCard').screenshot({path: path.join(shots, 'portal-machines.png')});
-      await page.locator('#liveFlow').screenshot({path: path.join(shots, 'portal-flow.png')});
-      await page.locator('#baseBanner').screenshot({path: path.join(shots, 'portal-base.png')});
-      await page.locator('#liveProblemsCard').screenshot({path: path.join(shots, 'portal-problems.png')});
-      await page.evaluate(b => document.querySelectorAll(b).forEach(n => { n.style.visibility = ''; }), bars);
-    }
+    await page.getByRole('link', {name: /Repair the pictures/}).waitFor();
+    assert.equal(await page.getByRole('link', {name: /Document the Windows install/}).count(), 0);
 
-    // GitHub Actions controls on Live: cancel a run that is going, after a confirm.
-    await page.waitForSelector('#liveRuns button:has-text("Cancel run")');
-    await page.click('#liveRuns button:has-text("Cancel run") >> nth=0');
-    await page.waitForSelector('#toast:not([hidden])');
-    assert.deepEqual(lastPost(), ['/api/actions/cancel', {repo: 'Acme/Game', id: 7}]);
-    assert.match(await page.textContent('#toast'), /Sent to GitHub/);
-    // Restart a machine from its card: the question says what it ends and that this one does not sign in by itself.
-    let asked = '';
-    const hear = d => { asked = d.message(); };
-    page.on('dialog', hear);
-    await page.click('#liveMachines button:text-matches("^Restart( now)?$")');
-    for (let i = 0; i < 80 && lastPost()[0] !== '/api/machines/restart'; i++) await page.waitForTimeout(50);
-    page.off('dialog', hear);
-    assert.deepEqual(lastPost(), ['/api/machines/restart', {name: 'NODE-01', force: true}]);
-    assert.match(asked, /Restart SF-NODE-01 now\?[\s\S]*This ends what it is doing: [\s\S]*does not sign in by itself[\s\S]*restart guard is not installed/);
-    // A busy machine also offers a restart that waits for its build to end, and stops nothing.
-    if (await page.locator('#liveMachines button:has-text("Restart when idle")').count()) {
-      await page.click('#liveMachines button:has-text("Restart when idle") >> nth=0');
-      for (let i = 0; i < 80 && !lastPost()[1].when_idle; i++) await page.waitForTimeout(50);
-      assert.deepEqual(lastPost(), ['/api/machines/restart', {name: 'NODE-01', when_idle: true}]);
-    }
-    // A check that gave no verdict (cancelled, or "No result") is re-run from its PR, one job.
-    await page.click('#livePrs button:has-text("Re-run Cheap checks")');
-    await page.waitForFunction(() => document.querySelector('#toast') && !document.querySelector('#toast').hidden);
-    assert.deepEqual(lastPost(), ['/api/actions/rerun-job', {repo: 'Acme/Game', id: 41}]);
-
-    // Alerts: which blockers reached the phone, which wait their turn, which are snoozed; snooze from the row.
-    const blkText = await page.textContent('#liveBlockers');
-    assert.match(blkText, /Not yet alerted|Not alerted yet/);
-    assert.match(blkText, /alerts in 4 min if it lasts/);
-    assert.match(blkText, /Snoozed until/);
-    assert.match(blkText, /Shown here only: no alert for this kind/);
-    assert.match(await page.textContent('#liveCleared'), /Cleared recently: Gaming PC stopped reporting/);
-    assert.match(await page.textContent('#liveMachines'), /E: 31\/250 GB free \(full in ~2\.5 h\)/);
-    if (shots) {
-      await page.evaluate(() => document.querySelectorAll('header.top, nav.tabs').forEach(n => { n.style.visibility = 'hidden'; }));
-      await capture(page, page.locator('#liveBlockersCard'), path.join(shots, 'portal-alerts.png'));
-      await page.evaluate(() => document.querySelectorAll('header.top, nav.tabs').forEach(n => { n.style.visibility = ''; }));
-    }
-    await page.click('#liveBlockers li.blk >> nth=0 >> button:has-text("4 h")');
-    await page.waitForFunction(() => /Snoozed for 4 h/.test(document.getElementById('toast').textContent));
-    assert.deepEqual(lastPost(), ['/api/alerts/snooze', {key: 'queued:Acme/Game:13', hours: 4}]);
-
-    // A feed whose data is old says so at the top, in words.
-    liveAt = new Date(Date.now() - 5 * 60000).toISOString();
-    await page.evaluate(() => document.dispatchEvent(new CustomEvent('fletchery-tab', {detail: 'live'})));
-    await page.waitForSelector('#liveStale:not([hidden])');
-    assert.match(await page.textContent('#liveStale'), /has not had fresh data for 5 min/);
-    liveAt = new Date().toISOString();
-
-    // Live shows every build going on, on any machine, at the top.
-    assert.match(await page.textContent('#liveBuilding'), /#12 Bus lines[\s\S]*Gaming PC[\s\S]*Compile and test[\s\S]*2 of 5 complete[\s\S]*Build editor/);
-    const activeJob = live.building[0];
-    const refreshLive = () => page.evaluate(() => document.dispatchEvent(new CustomEvent('fletchery-tab', {detail: 'live'})));
-    // A branch with outstanding requirements has its own notice. A failure can also have outstanding requirements.
-    const originalBases = live.bases;
-    const failedBase = {...originalBases.find(h => h.state === 'red'), waiting: ['Package']};
-    const checkingBase = {repo: 'Acme/Game', branch: 'main', state: 'checking', sha: 'cafe12345678',
-      waiting: ['PR check / Compile and test'], required: true};
-    live.bases = [failedBase, checkingBase];
-    await refreshLive();
-    const pendingBase = page.locator('#baseBanner .base-pending');
-    await pendingBase.waitFor();
-    assert.match(await pendingBase.innerText(), /main is awaiting required checks[\s\S]*Awaiting a passing result: PR check \/ Compile and test/);
-    assert.doesNotMatch(await pendingBase.innerText(), /failing|first bad|fix in line|is red/i);
-    assert.equal(await pendingBase.locator('a').getAttribute('href'), 'https://github.com/Acme/Game/commit/cafe12345678');
-    assert.match(await page.innerText('#baseBanner .base-red'), /Failing: PR check \/ Compile and test[\s\S]*Awaiting a passing result: Package/);
-    if (shots) {
-      const fixedBars = page.locator('header.top, nav.tabs');
-      await fixedBars.evaluateAll(bars => bars.forEach(n => n.style.visibility = 'hidden'));
-      await page.locator('#baseBanner').screenshot({path: path.join(shots, 'portal-base-checking.png')});
-      await fixedBars.evaluateAll(bars => bars.forEach(n => n.style.visibility = ''));
-    }
-    live.bases = [{...checkingBase, waiting: [], reason: 'GitHub has not returned all check results for this commit.'}];
-    await refreshLive();
-    await page.waitForFunction(() => document.querySelector('#baseBanner').getAttribute('role') === 'status');
-    assert.match(await pendingBase.innerText(), /main · check status incomplete[\s\S]*GitHub has not returned all check results/);
-    live.bases = [{...checkingBase, state: 'green', waiting: []}];
-    await refreshLive();
-    await page.locator('#baseBanner').waitFor({state: 'hidden'});
-    live.bases = originalBases;
-    await refreshLive();
-    await page.locator('#baseBanner .base-red').waitFor();
-    assert.equal(await page.locator('#liveBuilding li p').first().textContent(), 'Uploading generated assets');
-    const meter = page.locator('#liveBuilding').getByRole('progressbar', {name: 'Files uploaded'});
-    assert.equal(await meter.getAttribute('aria-valuetext'), '2,160 of 11,391 files uploaded');
-    assert.match(await page.innerText('#liveBuilding'), /19%[\s\S]*About 18 min left in the upload[\s\S]*Importing environments started/);
-    assert.doesNotMatch(await page.innerText('#liveBuilding'), /left in this job/);
-    live.building[0] = {...activeJob, progress: {...activeJob.progress, last_output: {...uploadOutput, at: ago(3)}}};
-    await refreshLive();
-    await page.waitForFunction(() => document.querySelector('#liveBuilding .task-title').textContent === 'Importing environments');
-    assert.equal(await meter.count(), 0, 'an upload from before the current phase cannot supply its meter');
-    assert.match(await page.textContent('#liveBuilding'), /About 12 min left in the whole job · 3 earlier jobs for this revision on this runner/);
-    const latestOutput = {label: 'Building the town', at: ago(8)};
-    live.building[0] = {...activeJob, step: 'Build and test', step_started: ago(91), progress: {last_output: latestOutput,
-      eta: {samples: 40, same_pr: false, seconds: null}}};
-    await refreshLive();
-    await page.waitForSelector('#liveBuilding [data-ago="' + latestOutput.at + '"]');
-    assert.match(await page.innerText('#liveBuilding'), /Last observed activity · 8 min ago · Activity start time unknown/);
-    assert.match(await page.innerText('#liveBuilding .workflow-steps'), /Build and test · running for 1 h 31 min/);
-    assert.doesNotMatch(await page.innerText('#liveBuilding'), /In this step for|outlasted|40 earlier/);
-    const rawJob = {kind: 'check', title: 'PR check #12 (GitHub run 7): PrCheckJob.ps1',
-      since: ago(45), reservation_holder: true, machine: 'Gaming PC', last_output: latestOutput};
-    const suspect = live.bases.find(b => b.state === 'red').suspects.find(s => s.first_bad);
-    suspect.first_bad = false;
-    live.building[0] = rawJob;
-    await page.evaluate(() => document.dispatchEvent(new CustomEvent('fletchery-tab', {detail: 'live'})));
-    await page.waitForSelector('#liveBuilding [data-ago="' + latestOutput.at + '"]');
-    assert.match(await page.innerText('#liveBuilding'), /Building the town[\s\S]*Last observed activity · 8 min ago[\s\S]*Machine held for 45 min[\s\S]*Job finish time unknown[\s\S]*PR #12 · Gaming PC/);
-    assert.doesNotMatch(await page.innerText('#liveBuilding'), /PrCheckJob|GitHub steps/);
-    assert.match(await page.innerText('#baseBanner'), /Merged before the failure/);
-    assert.doesNotMatch(await page.innerText('#baseBanner'), /First failing revision/);
-    suspect.first_bad = true;
-    const rawUpload = output => ({...rawJob, last_output: output});
-    live.building[0] = rawUpload({...uploadOutput, at: ago(3)});
-    await refreshLive();
-    await meter.waitFor();
-    assert.match(await page.innerText('#liveBuilding'), /2,160 of 11,391 files uploaded[\s\S]*Waiting for a new upload update[\s\S]*Last upload update 3 min ago/);
-    assert.doesNotMatch(await page.innerText('#liveBuilding'), /18 min|GitHub steps/);
-    live.building[0] = rawUpload({...uploadOutput, upload: {...uploadOutput.upload, eta_seconds: null}});
-    await refreshLive();
-    await page.getByText('Upload time remaining is still unknown', {exact: true}).waitFor();
-    live.building[0] = rawUpload({...uploadOutput, upload: {...uploadOutput.upload, done: 11391}});
-    await refreshLive();
-    await page.getByText('Upload complete', {exact: true}).waitFor();
-    assert.match(await page.innerText('#liveBuilding'), /11,391 of 11,391 files uploaded[\s\S]*100%/);
-    assert.doesNotMatch(await page.innerText('#liveBuilding'), /min left|Finish time/);
-    live.building[0] = {...rawJob, kind: 'queued', progress: {waiting_machine: true, phase: {label: 'Waiting for the machine reservation', since: liveAt},
-      reservation: {holder: 'Lake photographs', machine: 'Gaming PC', since: liveAt, ahead: 0, start_in: 900,
-        release: {basis: 'step', samples: 1, failed: 1, url: gh + '/actions/runs/91'}}}};
-    await page.evaluate(() => document.dispatchEvent(new CustomEvent('fletchery-tab', {detail: 'live'})));
-    await page.waitForFunction(() => document.querySelector('#liveBuilding').textContent.includes('Rough start in ~15 min'));
-    assert.match(await page.textContent('#liveBuilding'), /Gaming PC is held by Lake photographs · held for[\s\S]*Next in line[\s\S]*1 ended in failure/);
-    assert.equal(await page.locator('#liveBuilding .task-title').textContent(), 'Waiting for Gaming PC');
-    assert.doesNotMatch(await page.innerText('#liveBuilding'), /Building the town|GitHub steps/);
-    live.building[0] = activeJob;
-
-    // Machines 3-level drill-down tracker: phase strip, early failure banner, commit/throttle pills, queued-behind strip,
-    // and user collapse persistence across live polls on phone viewport.
-    const savedMachine0 = JSON.parse(JSON.stringify(live.machines[0]));
-    live.machines[0].stats = {...(live.machines[0].stats || {}), commit_used_gb: 84.5, commit_total_gb: 96.0};
-    live.machines[0].presence = {attended: true, input_idle: 20, games: ['Wow']};
-    live.machines[0].queued = [{repo: 'Acme/Game', run: 99, title: 'PR check #99', name: 'PR check', pr: 99,
-      url: gh + '/actions/runs/99', since: ago(4), labels: ['unreal-pr-32gb'], exclusive: true}];
-    live.machines[0].activities[0] = {
-      ...live.machines[0].activities[0],
-      repo: 'Acme/Game', run: 7, url: gh + '/actions/runs/7',
-      clock: {started: ago(30), queued_seconds: 27480},
-      steps: [
-        {name: 'Checkout', status: 'completed', conclusion: 'success', started: ago(30), completed: ago(29)},
-        {name: 'Build and test', status: 'in_progress', conclusion: '', started: ago(29), completed: ''},
-      ],
-      pipeline: {
-        phases: [
-          {name: 'BuildTown', state: 'passed', at: ago(14), step_gb: 11.2, sys_gb: 62.0},
-          {name: 'ValidateData', state: 'passed', at: ago(8), step_gb: 6.4, sys_gb: 58.1},
-        ],
-        specs: {
-          total: 3223, passed: 2410, failed: 1,
-          current: 'LotLayout.Spawn', current_path: 'LifeShare.Town.LotLayout.Spawn',
-          current_since: ago(1), last_progress_at: ago(0),
-          failures: [{name: 'TerrainStrokePreview', path: 'LifeShare.Terrain.TerrainStrokePreview',
-            error: 'Source\\LSGame\\Tests\\TerrainSpec.cpp(84): expected collision GUID to change', at: ago(3)}],
-        },
-      },
-    };
-    await refreshLive();
-    await page.waitForSelector('#liveMachines .j-alert');
-    const drillText = await page.innerText('#liveMachines');
-    assert.match(drillText, /Commit 84\.5\/96 GB \(88%\)/);
-    assert.match(drillText, /Game throttle · Wow/);
-    assert.match(drillText, /Early failure: LifeShare\.Terrain\.TerrainStrokePreview/);
-    assert.match(drillText, /Waiting specifically for Gaming PC[\s\S]*#99[\s\S]*Only this machine/i);
-    await page.click('#liveMachines .j-alert button:has-text("Inspect failure")');
-    await page.waitForSelector('#liveMachines .j-fail-card');
-    assert.match(await page.innerText('#liveMachines .j-body'), /BuildTown[\s\S]*ValidateData[\s\S]*2,411 \/ 3,223 specs[\s\S]*TerrainSpec\.cpp\(84\)[\s\S]*LotLayout\.Spawn/);
-    assert.ok(await fits(), 'Machines 3-level drill-down fits the phone');
-    // Collapsing RunSpecs stays collapsed across a refresh tick even while a failure is present.
-    await page.click('#liveMachines .j-step.bad .j-step-btn');
-    assert.equal(await page.isVisible('#liveMachines .j-fail-card'), false);
-    await refreshLive();
-    assert.equal(await page.isVisible('#liveMachines .j-fail-card'), false, 'user collapse persists across polls');
-    assert.match(drillText, /Queued 7 h 38 min.*On runner 30 min/);
-    const importing = live.machines[0].activities[0];
-    delete importing.clock;
-    delete importing.pipeline.specs;
-    importing.pipeline.meshes = {label: 'Hair import', done: 47, total: 0, at: ago(0)};
-    await refreshLive();
-    await page.waitForSelector('#liveMachines .now-line:has-text("47 meshes")');
-    assert.match(await page.innerText('#liveMachines'), /Since first step 30 min[\s\S]*Hair import.*47 meshes completed/);
-    importing.pipeline.meshes.total = 70;
-    await refreshLive();
-    await page.waitForSelector('#liveMachines .now-line:has-text("47/70 meshes")');
-    assert.match(await page.innerText('#liveMachines'), /47\/70 meshes completed/);
-    assert.ok(await fits(), 'mesh counts fit the phone');
-    live.machines[0] = savedMachine0;
-    await refreshLive();
-
-    // The Claude merge helper: who pays, what it spent, what it did; the key box only in the window on the PC.
-    assert.match(await page.textContent('#mergeStatus'), /\$12\.40 spent of \$230\.00, \$217\.60 left[\s\S]*Key saved[\s\S]*credit ends 2026-12-01/);
-    assert.match(await page.textContent('#mergeRuns'), /#41 conflicts[\s\S]*pushed[\s\S]*\$1\.37/);
-    assert.equal(await page.isVisible('#mKeyBox'), false, 'no key box on the phone');
-    await page.selectOption('#mBackend', 'subscription');
-    await page.waitForFunction(() => document.querySelector('#toast') && !document.querySelector('#toast').hidden);
-    assert.deepEqual(posts[posts.length - 1], ['/api/merge/settings', {enabled: true, backend: 'subscription', model: 'claude-opus-5-5', fixChecks: true}]);
-    const savedProvider = page.waitForResponse(r => r.url().endsWith('/api/merge/settings') && r.request().postDataJSON().backend === 'opencode');
-    await page.selectOption('#mBackend', 'opencode');
-    await savedProvider;
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'provider settings fit on the phone');
-    await page.waitForFunction(() => document.querySelector('#mModel').value === 'opencode-go/deepseek-v4.1-flash');
-    assert.equal(await page.locator('#mModel option').count(), 1);
-    assert.deepEqual(posts.at(-1), ['/api/merge/settings', {enabled: true, backend: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', fixChecks: true}]);
-    if (shots) await page.locator('#mergeCard').screenshot({path: path.join(shots, 'portal-merge.png')});
-
-    // Builds on the phone: running and coming up first (with the running one's steps), start a build, finished ones.
+    // ---- Builds: the list, and the same job view ----
     await page.click('#tab-builds');
-    await page.waitForSelector('#buildsOpen .title');
-    assert.equal(await page.textContent('#project'), 'demo-user // Fletchery // All projects');
-    assert.match(await page.textContent('#buildsOpen'), /0\.4\.6[\s\S]*Building[\s\S]*Package 0\.4\.6[\s\S]*0\.4\.7[\s\S]*Scheduled/);
+    await page.waitForSelector('#buildsOpen a');
+    assert.match(await page.textContent('#b-builds'), /^3/);
+    assert.match(await text(page, '#buildsOpen'), /0\.4\.6[\s\S]*Building · Package 0\.4\.6[\s\S]*0\.5\.0[\s\S]*Queued[\s\S]*0\.4\.7[\s\S]*Scheduled · planned for[\s\S]*every day/);
     assert.equal(await page.isVisible('#newBuildCard'), true);
     assert.equal(await page.isVisible('#bAt'), false, 'later, daily and tests fold away');
-    assert.deepEqual(await page.$$eval('#buildsDone .links a', l => l.map(a => a.textContent + ' ' + a.href)),
-      ['GitHub download ' + gh + '/releases/tag/build-0.4.5', 'Google Drive https://drive.google.com/file/d/example']);
-    assert.match(await page.textContent('#buildsDone'), /0\.4\.4[\s\S]*Failed[\s\S]*Compile failed in <Game>/);
+    assert.deepEqual(await page.$$eval('#buildsDone .button', l => l.map(a => a.textContent + ' ' + a.href)),
+      ['GitHub download ' + gh + '/releases/tag/build-0.4.5', 'Google Drive https://drive.google.com/file/d/example'], 'a link that is not https is left out');
+    assert.ok((await page.textContent('#buildsDone')).includes(hostile.tag), 'text comes out as text');
     const buttons = sel => page.$$eval(sel + ' button', l => l.map(b => b.textContent));
-    assert.deepEqual(await buttons('#buildsOpen'), ['Stop', 'Run once now', 'Stop repeating']);
-    assert.deepEqual(await buttons('#buildsDone'), ['Build again']);
+    assert.deepEqual((await buttons('#buildsOpen')).sort(), ['Cancel', 'Run once now', 'Stop', 'Stop repeating']);
     await page.fill('#bVersion', '0.4.9');
     await page.click('#newBuild button[type=submit]');
     await page.waitForFunction(() => /0\.4\.9 started/.test(document.getElementById('bMsg').textContent));
     assert.deepEqual(lastPost(), ['/api/builds/add', {version: '0.4.9', ref: '', at: '', repeat: '', tests: ''}]);
     await page.click('#buildsDone button:has-text("Build again")');
-    await page.waitForFunction(() => /queued again/.test(document.getElementById('toast').textContent));
-    assert.deepEqual(lastPost(), ['/api/builds/retry', {id: 'b1'}]);
-    await page.click('#buildsOpen button:has-text("Stop") >> nth=0');
-    await page.waitForFunction(() => /Done/.test(document.getElementById('toast').textContent));
-    assert.deepEqual(lastPost(), ['/api/builds/cancel', {id: 'b3'}]);
-    // Machines: pause one, pause all, and machine jobs: stop, run again, log.
-    assert.deepEqual(await buttons('#buildMachines'), ['Pause', 'Resume']);
-    assert.match(await page.textContent('#buildMachines'), /NODE-01[\s\S]*Building 0\.4\.6[\s\S]*MY-PC[\s\S]*Paused/);
-    await page.click('#buildMachines button:has-text("Resume")');
-    await page.waitForFunction(() => /takes builds again/.test(document.getElementById('toast').textContent));
-    assert.deepEqual(lastPost(), ['/api/machines/pause', {name: 'MY-PC', kind: 'builds', on: false}]);
-    assert.equal(await page.isVisible('#holdAll'), true);
-    await page.click('#holdAll');
-    await page.waitForFunction(() => /All machines paused/.test(document.getElementById('toast').textContent));
-    assert.deepEqual(lastPost(), ['/api/machines/hold', {on: true}]);
-    assert.equal(await page.getAttribute('#buildsOpen a.small-link', 'href'), '/api/jobs/log?id=7');
-    assert.deepEqual(await buttons('#jobs'), ['Run again']);   // only jobs that are not builds have their own list
-    await page.click('#jobs button:has-text("Run again")');
-    await page.waitForFunction(() => /Queued again/.test(document.getElementById('toast').textContent));
-    assert.deepEqual(lastPost(), ['/api/jobs/retry', {id: 6}]);
+    await until(() => lastPost()[0] === '/api/builds/retry', 'build again');
+    answer = false; count = posts.length;
+    await page.click('#buildsOpen button:text-is("Cancel")');
+    await until(() => /Cancel build 0\.5\.0\? It has not started yet/.test(asked), 'cancelling a waiting build asks');
+    assert.equal(posts.length, count);
+    answer = true;
+    await page.click('#buildsOpen button:text-is("Cancel")');
+    await until(() => posts.length > count, 'and then cancels');
+    assert.deepEqual(lastPost(), ['/api/builds/cancel', {id: 'b5'}]);
+    await page.click('#buildsOpen button:text-is("Stop")');
+    await until(() => lastPost()[1].id === 'b3', 'stop is sent');
+    assert.match(asked, /work so far is lost/);
+    assert.deepEqual(await buttons('#jobs'), ['Run again'], 'only jobs that are not builds have their own list');
     assert.ok(await fits(), 'Builds fits the phone');
-    if (shots) {
-      await page.evaluate(() => window.scrollTo(0, 0));
-      await page.waitForTimeout(200);
-      await capture(page, page, path.join(shots, 'portal-builds.png'));
-    }
-
+    await page.click('#buildsOpen a:has-text("Build 0.4.6")');
+    await page.waitForFunction(() => document.getElementById('jobTitle')?.textContent === 'Build 0.4.6');
+    assert.match(await text(page, '#job'), /Build the app[\s\S]*13m[\s\S]*Package 0\.4\.6[\s\S]*Full tests first/);
+    await page.click('#job button:has-text("Open log")');
+    await page.waitForSelector('#job pre.log-text');
+    assert.equal(await text(page, '#job pre.log-text'), 'step 1\nstep 2');
+    await page.goBack();
+    await page.waitForSelector('#view-builds:not([hidden])');   // Back leads to where the job was opened from
     // A control that fails says why, in red.
-    await page.evaluate(() => window.fletcheryAct('/api/builds/now', {id: 'nope'}, 'x'));
+    await page.evaluate(() => window.fletcheryKit.act('/api/builds/now', {id: 'nope'}, 'x'));
     assert.match(await page.textContent('#toast'), /Build not found/);
     assert.equal(await page.getAttribute('#toast', 'class'), 'toast bad');
 
-    // Activity: the app itself, its controls, and text shown as text.
+    // ---- Activity ----
     await page.click('#tab-activity');
-    await page.waitForSelector('#health .title');
-    assert.match(await page.textContent('#health'), /Backend[\s\S]*Running[\s\S]*Up 3 h[\s\S]*code abc12345/);
-    assert.match(await page.textContent('#health'), /Build machines[\s\S]*Taking jobs[\s\S]*2 of 2 online · 1 running, 0 queued/);
-    assert.match(await page.textContent('#health'), /Auto re-run \(machine failures\)[\s\S]*1 re-run today[\s\S]*Auto unjam[\s\S]*Watching[\s\S]*Auto re-queue/);
-    assert.match(await page.textContent('#log'), /<script>window\.hacked = 1<\/script>/);
+    await page.waitForSelector('#health b');
+    assert.match(await text(page, '#flow'), /Moving Last merge 21 min ago[\s\S]*Merges\s*2\s*last hour, 9 today[\s\S]*Since last merge\s*21 min[\s\S]*Pull request to merge\s*4 h 24 min[\s\S]*Wait for a machine\s*7 min\s*9 in 10 start within 55 min[\s\S]*Failed after merging\s*18%\s*of 22 runs[\s\S]*Failing pull requests\s*4\s*1 needs review, 2 also fail on the branch they merge into, 1 machine problem/);
+    assert.match(await text(page, '[aria-label="Harbor pull request builds"]'), /Typical wait\s*1 h 30 min\s*9 in 10 start within 5 h[\s\S]*Waiting now\s*4\s*17 builds timed[\s\S]*Longest wait now\s*2 h/);
+    assert.equal(await page.$$eval('#flow .hours i', l => l.length), 24);
+    assert.match(await text(page, '#cancelled'), /PR check #12\s*cancelled by @robin[\s\S]*PR check #22\s*replaced by a newer run/);
+    assert.match(await text(page, '#cleared'), /Desk PC stopped reporting cleared/);
+    assert.match(await text(page, '#health'), /Fletchery on the PC\s*Up 3 h[\s\S]*version abc12345[\s\S]*3 repositories watched[\s\S]*4,000 requests left[\s\S]*Taking jobs · 2 of 2 online · 1 running, 0 queued[\s\S]*Temporary files/);
+    const said = await page.textContent('#log');
+    assert.ok(said.includes(hostile.text) && said.includes(hostile.markup), 'markup in the log is shown as text');
     assert.equal(await page.evaluate(() => window.hacked), undefined);
-    await page.click('#checkNow');
-    await page.waitForFunction(() => /Reading GitHub now/.test(document.getElementById('toast').textContent));
-    assert.deepEqual(lastPost(), ['/api/live/refresh', {}]);
-    await page.click('#restart');
-    await page.waitForFunction(() => /Restarting/.test(document.getElementById('rMsg').textContent));
-    assert.deepEqual(lastPost(), ['/api/restart', {}]);
     assert.ok(await fits(), 'Activity fits the phone');
-    if (shots) {
-      await page.evaluate(() => window.scrollTo(0, 0));
-      await page.waitForTimeout(200);
-      await capture(page, page, path.join(shots, 'portal-activity.png'));
-    }
-
-    // A reload on a tab comes back to that tab.
-    await page.reload();
-    await page.waitForSelector('#health .title');
+    await page.reload();   // a reload comes back to the same place
+    await page.waitForSelector('#health b');
     assert.equal(await page.isVisible('#view-activity'), true);
 
-    // Notifications: says what the PC said when it is not set up.
+    // ---- Settings: merge helper, repairs, notifications, colours, account, restart ----
+    await page.click('#tab-settings');
+    await page.waitForFunction(() => document.getElementById('accountName').textContent === 'demo-user');
+    assert.match(await text(page, '#mergeStatus'), /\$12\.40 spent of \$230\.00, \$217\.60 left[\s\S]*Key saved[\s\S]*credit ends/);
+    assert.match(await text(page, '#mergeRuns'), /Orchard #40 conflicts[\s\S]*pushed[\s\S]*\$1\.37[\s\S]*Harbor #9 merge\s*merged\s[\s\S]*Every check passed\./);
+    assert.match(await text(page, '#mergeStatus'), /fixes conflicts · fixes failed checks/);
+    assert.equal(await page.isVisible('#mKeyBox'), false, 'no key box on the phone');
+    await page.selectOption('#mBackend', 'opencode');
+    await until(() => (lastPost()[1] || {}).backend === 'opencode', 'the provider is saved');
+    assert.deepEqual(lastPost(), ['/api/merge/settings', {enabled: true, backend: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', fixChecks: true}]);
+    assert.ok(await fits(), 'Settings fits the phone');
+    await page.locator('#mOn').evaluate(n => n.blur());
+    await page.uncheck('#mOn');
+    await until(() => lastPost()[1].enabled === false, 'off needs no question');
+    count = posts.length;
+    await page.click('#mOn');
+    assert.match(await text(page, '#mergeAsk'), /Turn on the merge helper\?[\s\S]*these 2 repositories:[\s\S]*example\/harbor\s*into main · it also merges, once every check has passed[\s\S]*example\/orchard\s*into main · repairs only, it does not merge/);
+    await page.click('#mergeAskNo');
+    await until(async () => !await page.isChecked('#mOn'), 'no leaves it off');
+    assert.equal(posts.length, count, 'cancel changes nothing');
+    await page.click('#mOn');
+    await page.click('#mergeAskYes');
+    await until(() => posts.length > count, 'yes turns it on');
+    assert.equal(lastPost()[1].enabled, true);
+    assert.match(await text(page, '#automation'), /Re-run checks a machine broke[\s\S]*1 re-run today[\s\S]*Free stuck machines[\s\S]*On[\s\S]*Put cancelled checks back in line[\s\S]*Off[\s\S]*settings file/);
+    assert.equal(await page.locator('#automation button').count(), 0, 'a switch only when the backend can set it');
+    for (const a of Object.values(data.automation)) a.can_set = true;
+    await again();
+    const requeue = page.getByRole('switch', {name: 'Put cancelled checks back in line'}), unjam = page.getByRole('switch', {name: 'Free stuck machines'});
+    assert.doesNotMatch(await text(page, '#automation'), /settings file/);
+    assert.ok(await fits(), 'the switches fit the phone');
+    answer = false; count = posts.length;
+    await requeue.click();
+    await until(() => /^Turn on “Put cancelled checks back in line”\?\s+When a check is cancelled while it waits for a machine, it is queued again\.$/.test(asked), 'turning one on asks, and says what it does');
+    assert.deepEqual([posts.length, await requeue.getAttribute('aria-checked')], [count, 'false'], 'no is no');
+    answer = true;
+    await requeue.click();
+    await until(() => posts.length > count, 'yes turns it on');
+    assert.deepEqual(lastPost(), ['/api/automation', {name: 'requeue', enabled: true}]);
+    await until(async () => await requeue.getAttribute('aria-checked') === 'true', 'and the switch follows');
+    asked = '';
+    await unjam.click();
+    await until(async () => await unjam.getAttribute('aria-checked') === 'false', 'off is off');
+    assert.deepEqual([lastPost(), asked], [['/api/automation', {name: 'unjam', enabled: false}], ''], 'and needs no question');
+    Object.assign(data.automation, demo.summary().automation);
+    await page.click('#checkNow');
+    await until(() => lastPost()[0] === '/api/live/refresh', 'check now is sent');
+    await page.click('#restart');
+    await until(() => lastPost()[0] === '/api/restart', 'restart is sent');
+    assert.match(asked, /^Restart Fletchery\?/);
+    assert.equal(await page.getAttribute('#themePick [data-pick="system"]', 'aria-pressed'), 'true');
+    await page.click('#themePick [data-pick="dark"]');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme + getComputedStyle(document.body).backgroundColor), 'darkrgb(20, 27, 34)');
+    await page.reload();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark', 'and it stays');
+    await page.click('#themePick [data-pick="system"]');
     push = {available: false, why: 'Notifications are off for this portal (workers.portal.push).'};
-    await page.click('#bell');
+    await page.click('#tab-work');
+    await page.click('#tab-settings');
     await page.waitForFunction(() => /workers\.portal\.push/.test(document.getElementById('notifyText').textContent));
     assert.equal(await page.isVisible('#notifyOn'), false);
-    await page.click('#notifyClose');
+    assert.doesNotMatch(await text(page, '#notify'), /read-only|cannot|not change/i, 'a phone with controls is not called read-only');
+    await page.click('#accountPick');
+    await page.waitForFunction(() => document.querySelectorAll('#accountList option').length === 2);
+    assert.equal(await page.isDisabled('#accountApply'), true);
+    await page.selectOption('#accountList', 'second-user');
+    await page.click('#accountApply');
+    await until(() => lastPost()[0] === '/api/github/account', 'the account is sent');
+    assert.deepEqual(lastPost()[1], {login: 'second-user'});
+    await page.click('#accountClose');
 
-    // The PC stops answering: the page says so and keeps what it last showed.
-    down = true;
+    // ---- one notice, for whatever is old or out of reach ----
+    liveAt = ago(5);
+    await again();
+    assert.match(await text(page, '#liveStale'), /has not had fresh data for 5 min/);
+    assert.match(await text(page, '#freshText'), /^Connected/);
+    liveAt = '';
+    await again();
+    assert.equal(await page.isVisible('#liveStale'), false);
     await page.click('#tab-builds');
+    down = true;
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
-    await page.waitForFunction(() => /reach the PC/.test(document.getElementById('freshText').textContent));
+    await page.waitForFunction(() => /Can’t reach the PC[\s\S]*Showing what it said/.test(document.getElementById('liveStale').textContent));
+    assert.equal(await offlineNotes(page), 1, 'said once');
     assert.match(await page.textContent('#buildsOpen'), /0\.4\.6/);
-
-    // Opening with the PC out of reach (Tailscale still connecting): the page comes from the copy saved on the phone
-    // at once, with what it last showed, and says it cannot reach the PC.
+    // Opening with the PC out of reach (Tailscale still connecting): the page comes from the copy saved on the phone.
     await page.evaluate(async () => {
       await navigator.serviceWorker.ready;
       for (let i = 0; i < 50 && !(await caches.match('/portal.js')); i++) await new Promise(r => setTimeout(r, 100));
@@ -641,242 +641,407 @@ const server = http.createServer((req, res) => {
     assert.ok(await page.evaluate(() => caches.match('/').then(Boolean)), 'the page is saved on the phone');
     off = true;
     await page.reload();
-    assert.match(await page.textContent('#freshText'), /Showing what it said/);
     assert.match(await page.textContent('#buildsOpen'), /0\.4\.6/);
-    await page.waitForFunction(() => /reach the PC/.test(document.getElementById('freshText').textContent));
+    await page.waitForFunction(() => /Can’t reach the PC/.test(document.getElementById('liveStale').textContent));
     off = false;
     down = false;
 
-    // Controls off (workers.portal.controls false): the phone only reads.
+    // ---- a branch with checks to come waits quietly ----
+    const bases = live.bases, checking = {repo: 'example/orchard', branch: 'main', state: 'checking', sha: 'cafe12345678', waiting: ['PR check / Compile and test'], required: true};
+    live.bases = [{...bases[0], waiting: ['Package'], suspects: bases[0].suspects.map(s => ({...s, first_bad: false}))}, checking];
+    await again();
+    await page.click('#tab-work');
+    assert.match(await job1('main is failing'), /Still has to pass: Package[\s\S]*Merged before the failure/);
+    assert.match(await job1('main is waiting for required checks'), /Still has to pass: PR check \/ Compile and test/);
+    assert.equal(await page.locator('.verdict').getAttribute('class'), 'verdict v-waiting');
+    live.bases = bases;
+    console.log('older backend checks passed');
+
+    // ---- controls off (workers.portal.controls false): the phone only looks ----
     mode = 'readonly';
-    const before = posts.length;
-    const ro = await context.newPage();
-    watch(ro);
-    await ro.goto(base + '/#builds');
-    await ro.waitForSelector('#buildsOpen .title');
-    assert.equal(await ro.isVisible('#newBuildCard'), false);
-    assert.equal(await ro.$$eval('#view-builds button', l => l.filter(b => b.offsetParent && !b.classList.contains('fold') && !b.classList.contains('grip')).length), 0);
-    await ro.click('#tab-activity');
-    assert.equal(await ro.isVisible('#restart'), false);
-    assert.equal(await ro.isVisible('#reload'), true);
-    await ro.click('#tab-live');
-    await ro.waitForSelector('#liveRuns li');
-    assert.equal(await ro.$$eval('#liveRuns button', l => l.length), 0);
-    assert.equal(posts.length, before);
-    await ro.close();
+    for (const v2 of [false, true]) {
+      newer = v2;
+      count = posts.length;
+      const ro = await context.newPage();
+      watch(ro);
+      await ro.goto(base + '/#builds');
+      await ro.waitForSelector('#buildsOpen a');
+      assert.equal(await ro.isVisible('#newBuildCard'), false);
+      for (const tab of ['builds', 'machines']) { await ro.click('#tab-' + tab); assert.deepEqual(await ro.$$eval('#view-' + tab + ' button', l => l.filter(b => b.offsetParent).map(b => b.textContent)), [], tab); }
+      await ro.click('#tab-settings');
+      assert.equal(await ro.isVisible('#restart'), false);
+      assert.equal(await ro.isVisible('#reload'), true);
+      assert.match(await text(ro, '#notifyFine'), /can look at everything but not change it/);
+      await ro.click('#tab-work');
+      await openJob(ro, 'Tide tables');
+      await ro.waitForTimeout(150);
+      assert.deepEqual(await ro.$$eval('#job .actions button, #job .alerts button', l => l.map(b => b.textContent)), []);
+      assert.equal(posts.length, count);
+      await ro.close();
+    }
+    mode = 'phone';
+    await context.close();
 
     // An iPhone in Safari (not yet on the Home Screen) is told how to add it.
-    mode = 'phone';
     push = {available: true, key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U', events: [], phones: 0};
-    const safari = await browser.newContext({...phone, deviceScaleFactor: shots ? phone.deviceScaleFactor : 1, colorScheme: 'dark'});
+    const safari = await browser.newContext({...phone, colorScheme: 'dark'});
     const tab = await safari.newPage();
     watch(tab);
-    await tab.goto(base + '/#builds');
-    await tab.waitForSelector('#buildsOpen .title');
-    await tab.click('#bell');
+    await tab.goto(base + '/#settings');
     await tab.waitForSelector('#installSteps:not([hidden])');
     assert.match(await tab.textContent('#installSteps'), /Add to Home Screen/);
-    if (shots) {
-      await tab.click('#notifyClose');
-      await tab.click('#tab-live');
-      await tab.locator('#liveBuildingCard').evaluate(card => card.scrollIntoView({block: 'center'}));
-      await tab.screenshot({path: path.join(shots, 'portal-live-dark.png')});
-    }
+    await safari.close();
 
-    // A 2880x1800 remote laptop at 200% should use both columns without desktop privileges.
-    mode = 'readonly';
-    const laptop = await browser.newContext({viewport: {width: 1440, height: 900}, deviceScaleFactor: 2});
-    const wide = await laptop.newPage();
-    watch(wide);
-    await wide.goto(base + '/#live');
-    await wide.waitForSelector('#livePrs > li', {state: 'attached'});
-    assert.ok(await wide.locator('main').evaluate(e => e.clientWidth >= 1200));
-    assert.equal(await wide.locator('#livePrs').evaluate(e => getComputedStyle(e.closest('.cols')).display), 'flex');
-    assert.equal(await wide.isVisible('#newBuildCard'), false);
-    assert.equal(await wide.isVisible('#mKeyBox'), false);
-    assert.equal(await wide.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-    await wide.setViewportSize({width: 820, height: 850});
-    assert.equal(await wide.locator('#livePrs').evaluate(e => getComputedStyle(e.closest('.cols')).display), 'block');
-    await laptop.close();
+    // ==== a backend with the Work list and the job view ====
+    newer = true;
+    work = demo.work();   // dated now, not when this run began: the rows say how long ago
+    live = {...demo.live(true), building: real.building};
+    const now = await browser.newContext({viewport: phone.viewport, isMobile: true, hasTouch: true, serviceWorkers: 'block'});
+    const v2 = await now.newPage();
+    watch(v2);
+    // Settings of the old page: its layout goes away, here and on the PC; the project someone chose is kept.
+    layoutFile = {live: [['liveMachinesCard']]};
+    await v2.addInitScript(() => { if (!localStorage.getItem('seeded')) for (const [k, v] of [['seeded', '1'], ['fletchery-folded', '["h-lrun"]'], ['fletchery-sections', '{}'], ['fletchery-layout', '{}'], ['fletchery-live-repo', 'example/orchard']]) localStorage.setItem(k, v); });
+    await v2.goto(base + '/#queue');
+    await v2.waitForSelector('.j');
+    assert.equal(await v2.isVisible('#view-work'), true, 'an old link leads to where its content went');
+    assert.equal(await v2.inputValue('#pickProject'), 'Orchard');
+    assert.deepEqual([...new Set(await v2.$$eval('.j .sub', l => l.map(n => n.textContent.split(/[ ·]/)[0])))], ['Orchard']);
+    await until(() => layoutFile === null, 'the layout file on the PC is dropped once');
+    await until(() => v2.evaluate(() => localStorage.getItem('fletchery-layout-dropped') === '1'), 'and only once');
+    assert.deepEqual(await v2.evaluate(() => ['fletchery-folded', 'fletchery-sections', 'fletchery-layout'].map(k => localStorage.getItem(k))), [null, null, null]);
+    await v2.selectOption('#pickProject', '');
+    assert.deepEqual(await groupsOf(v2), {'Needs attention': 11, Running: 9, Waiting: 8, Coding: 3, 'Finished today': 4});
 
-    // The desktop window: one row of tabs at the top, never the phone's bar at the bottom, at any width.
+    // Every kind of work in one list, each saying what it is, what it does and what it waits for.
+    for (const [title, wanted] of [
+      [/film, take 4$/, /Stuck: .* Harbor · Film · stuck 54m · 12 of 96 pictures · Claude/],
+      [/Editor build for Tide tables$/, /Editor build · stuck 38m/],
+      [/Lamp light probe$/, /Not reporting: .* Lantern · Probe · not reporting/],
+      [/Walk every orchard path$/, /Almost no processor time: .* Orchard · Probe · almost no processor time · Walk · 210 of 640 paths · 33m/],
+      [/Photo sizes$/, /Orchard #22 · needs a re-run/],
+      [/week of ferries$/, /Running: .* Simulation · Day 5 · 5 of 7 days · 48m/],
+      [/main is failing$/, /Failed: .* Harbor · Branch · failed/],
+      [/^.*Map tiles$/, /Needs attention: #41 is blocked: Map tiles Orchard · Issue · 2m/],
+      [/LAPTOP-windows-light is offline$/, /Not reporting: .* Runner · not reporting/],
+      [/: Tide tables$/, /Harbor #12 · Build app · 31m · Claude/],
+      [/Boat pictures/, /Render · 36 of 96 pictures · 19m/],
+      [/Island map test$/, /Compass · Studio test · running · 6m/],
+      [/Count the seeds$/, /Seed count · running$/],
+      [/Photo import$/, /for its turn on Build box/],
+      [/Shipping build 0\.4\.7$/, /Waiting: .* Shipping build · for a game to close · 41m/],
+      [/Upload build 0\.4\.6$/, /for Build 0\.4\.6 to finish · 9m/],
+      [/ferry-times$/, /Coding: .* Lantern · Agent · Claude · /],
+      [/Dock at night$/, /Cancelled: .* cancelled /]]) assert.match(await rowText(v2, title), wanted);
+    const look1 = title => v2.locator('.j', {has: v2.locator('b', {hasText: title})}).first().locator('svg').evaluate(n => n.firstChild.getAttribute('href') + ' ' + getComputedStyle(n).color);
+    assert.notEqual(await look1(/Walk every/), await look1(/film, take 4/), 'starved does not look like stuck');
+    assert.equal(await v2.locator('#groups section').nth(2).locator('.i.need, .i.bad').count(), 0, 'normal waiting carries no alarm');
+    // Filters by kind.
+    await v2.selectOption('#pickKind', 'Probe');
+    assert.deepEqual((await v2.$$eval('.j b', l => l.map(b => b.lastChild.data))).sort(), ['Lamp light probe', 'Walk every orchard path']);
+    await v2.selectOption('#pickKind', '');
+
+    // The job view, for every state of the contract.
+    const jobText = async key => { await go(v2, '#job/' + (typeof key === 'string' ? demo.id('local', key) : demo.id(...key))); await v2.waitForTimeout(250); return text(v2, '#job'); };
+    assert.match(await jobText('film/harbor-day-4'), /Stuck: silent and idle\s*No new log line for 31 min[\s\S]*12 of 96 pictures[\s\S]*Steps[\s\S]*Took\s*Usual[\s\S]*Take the pictures[\s\S]*47m[\s\S]*16m[\s\S]*Last 6 runs of this check\s*22 min typical[\s\S]*CPU\s*0\.01 cores/);
+    assert.match(await v2.locator('.steps .over').first().innerText(), /47m/, 'far over its usual time stands out');
+    assert.match(await jobText('editor/harbor-12'), /Stuck: its process is gone[\s\S]*Not known\s*processor use/);
+    assert.match(await jobText('probe/orchard-3'), /Getting almost no processor time\s*It gets 0\.1 of a core while the machine is 99% busy\. Using the most: Harbor simulation \(9\.6 cores\), PR check #12/);
+    assert.equal(await v2.locator('.verdict').getAttribute('class'), 'verdict v-starved');
+    assert.doesNotMatch(await text(v2, '.verdict'), /Stuck/);
+    assert.match(await jobText('probe/lantern-1'), /Not reporting\s*Last word 18 min ago\. Whether it still runs is unknown/);
+    assert.match(await jobText('render/boats'), /36 of 96 pictures, about 31 min left[\s\S]*This job does not report its steps/);
+    assert.equal(await v2.locator('.verdict progress').getAttribute('aria-label'), '36 of 96 pictures');
+    assert.match(await jobText('garden/one'), /Running[\s\S]*Not known\s*start time, age of the last log line, processor use/);
+    assert.match(await jobText('ship/harbor-0.4.7'), /Waiting for a game to close\. 41 min so far[\s\S]*It has not started, so there are no steps yet/);
+    assert.equal(await v2.locator('.verdict').getAttribute('class'), 'verdict v-waiting', 'waiting for a game is not stuck');
+    assert.match(await jobText(['pr', 'example/orchard#40']), /Queue place\s*Number 1, behind Build and test on main/);
+    assert.match(await jobText('render/dock'), /Cancelled/);
+    // A project that shows only a summary: what it is and when, one plain line, and nothing to press.
+    const island = await jobText('studio/compass-2');
+    assert.match(island, /Compass · Studio test · Desk PC[\s\S]*Running[\s\S]*Details are kept private for this project\.[\s\S]*Kind\s*Studio test[\s\S]*Last activity[\s\S]*Version\s*118/);
+    assert.doesNotMatch(island, /Steps|Log|GitHub|runs/);
+    assert.equal(await v2.locator('#job button').count(), 0);
+    // A running check: finished steps, the stages inside the current one, what it uses, and what to do about it.
+    assert.match(await jobText(['pr', 'example/harbor#12']), /Running normally[\s\S]*Set up[\s\S]*44s[\s\S]*38s[\s\S]*Build app[\s\S]*Compile[\s\S]*Import pictures[\s\S]*Pack the app[\s\S]*Run tests[\s\S]*Publish[\s\S]*skipped[\s\S]*Last 12 runs of this check\s*38 min typical[\s\S]*Why there\s*GitHub chose a free runner[\s\S]*Memory\s*9\.4 GB/);
+    assert.match(await v2.locator('.steps li.in.now').innerText(), /Pack the app/, 'the running stage is marked');
+    await v2.click('#job button:has-text("Cancel run")');
+    await until(() => lastPost()[0] === '/api/actions/cancel', 'an action does what the backend says it does');
+    assert.deepEqual(lastPost()[1], {repo: 'example/harbor', id: 7});
+    assert.match(asked, /What it has done so far is lost/);
+    jobOver = {actions: [{id: 'erase', label: 'Erase', enabled: true, call: {path: '/api/github/account', data: {}}}, {id: 'later', label: 'Later', enabled: false, whyNot: 'It is still running.'}]};
+    await v2.waitForSelector('#job button:has-text("Erase")', {timeout: 8000});
+    assert.equal(await v2.isDisabled('#job button:has-text("Erase")'), true, 'a call this page has no business making is refused');
+    assert.equal(await v2.getAttribute('#job button:has-text("Later")', 'title'), 'It is still running.');
+    jobOver = {};
+    // Failures, with what the test said.
+    assert.match(await jobText(['base', 'example/harbor@main']), /2 failures\s*Tides\.HighWater\s*In PR check \/ Compile and test[\s\S]*Started with\s*#9/);
+
+    // ---- the log: read when asked for, held while someone reads ----
+    const logAsks = () => asks.filter(u => u.includes('/log')).length;
+    await v2.click('.steps button:has-text("Run tests")');   // it was open: the failed step's log is what you came for
+    assert.equal(await v2.locator('pre.log-text').count(), 0);
+    const quiet = logAsks();
+    await redraw(v2);
+    assert.equal(logAsks(), quiet, 'a closed log is not read');
+    const long = n => ({lines: Array.from({length: 120}, (_, i) => 'line ' + (n + i) + ' of the log'), at: ago(0), truncated: true, source: 'local'});
+    logOver = long(0);
+    await jobText('sim/harbor-week');
+    const pre = v2.locator('pre.log-text'), newLines = 'button:has-text("Show new lines")';
+    await pre.waitFor();
+    assert.match(await text(v2, '.log-note'), /last 120 lines · from the PC · last line \d+ s ago/);
+    assert.ok(await pre.evaluate(n => n.scrollHeight - n.scrollTop - n.clientHeight < 24), 'a log opens at its end');
+    await pre.evaluate(n => new Promise(done => { n.focus(); n.addEventListener('scroll', () => setTimeout(done, 0), {once: true}); n.scrollTop = 200; }));
+    logOver = long(50);
+    await v2.waitForSelector(newLines, {timeout: 8000});
+    assert.deepEqual(await pre.evaluate(n => [n.scrollTop, n.textContent.startsWith('line 0 '), document.activeElement === n]), [200, true, true], 'the lines being read stay put');
+    await v2.click(newLines);
+    assert.ok(await pre.evaluate(n => n.textContent.startsWith('line 50 ') && n.scrollHeight - n.scrollTop - n.clientHeight < 24));
+    await pre.evaluate(n => { const r = document.createRange(); r.setStart(n.firstChild, n.textContent.length - 30); r.setEnd(n.firstChild, n.textContent.length - 5); getSelection().removeAllRanges(); getSelection().addRange(r); });
+    logOver = long(90);
+    await v2.waitForSelector(newLines, {timeout: 8000});
+    assert.equal(await v2.evaluate(() => getSelection().toString().length), 25, 'and so does selected text');
+    logOver = {lines: [hostile.text, hostile.markup, 'x'.repeat(3000)], at: null, truncated: false, source: 'github'};
+    await v2.evaluate(() => getSelection().removeAllRanges());
+    await v2.click(newLines);
+    await v2.waitForFunction(t => document.querySelector('pre.log-text').textContent.includes(t), hostile.markup, {timeout: 12000});
+    assert.equal(await v2.evaluate(() => window.hacked), undefined);
+    assert.ok(await fitsOf(v2)(), 'one endless line does not widen the page');
+    logOver = null;
+    logStatus = 409;
+    await jobText('film/harbor-day-4');
+    await v2.waitForSelector('.log-note:has-text("only when the job has ended")');
+    logStatus = 0;
+    // A GitHub job has no log while it runs: the backend's reason is shown, and asked for once.
+    await jobText(['pr', 'example/harbor#12']);
+    await v2.waitForSelector('#job .job-main:has-text("only when the job has ended")');
+    assert.equal(await v2.locator('.steps button.r').count(), 0, 'no step pretends to have a log');
+    const once = logAsks();
+    await redraw(v2);
+    assert.equal(logAsks(), once);
+    // Counts the backend may add to a stage or a row are shown when they come.
+    jobOver = {steps: demo.detail(demo.id('pr', 'example/harbor#12')).steps.map(s => (s.name === 'Import pictures' ? {...s, progress: {done: 31, total: 60, unit: 'pictures'}} : s)), partial: ['The machine sends nothing about this job, so its log age and processor use are unknown']};
+    await redraw(v2);
+    assert.match(await text(v2, '#job'), /so its log age and processor use are unknown\.[\s\S]*Import pictures[, a-z.\s]*31 of 60 pictures/);
+    jobOver = {};
+    await go(v2, '#work');
+    // The backend could not make its list this time: said plainly, and everything else is still there.
+    const madeWork = work, madeRoutes = routes;
+    work = routes = null;
+    await redraw(v2);
+    assert.match(await text(v2, '#broken'), /could not put the full list together just now/);
+    assert.match(await rowText(v2, 'Tide tables'), /Harbor #12/);
+    await openJob(v2, 'Tide tables');
+    assert.match(await text(v2, '#job'), /On its way to a release/);
+    assert.doesNotMatch(await text(v2, 'body'), /is updated|\bnull\b|undefined/);
+    await v2.click('#tab-machines');
+    assert.match(await text(v2, '#machineBody'), /Desk PC/);
+    work = madeWork; routes = madeRoutes;
+    await redraw(v2);
+    await go(v2, '#work');
+    assert.equal(await v2.locator('#broken').count(), 0);
+
+    // ---- links, Back and an unknown job ----
+    await go(v2, '#work');
+    await v2.evaluate(() => { scrollTo(0, 700); });
+    await v2.waitForTimeout(60);
+    const from = await v2.evaluate(() => scrollY);
+    await v2.locator('.j', {hasText: 'Boat pictures'}).evaluate(a => a.click());
+    await v2.waitForFunction(() => document.getElementById('jobTitle')?.textContent.startsWith('Boat'));
+    assert.deepEqual(await v2.evaluate(() => [scrollY, document.activeElement.id, document.getElementById('listPane').checkVisibility()]), [0, 'jobTitle', false], 'on the phone a job is a page of its own');
+    await v2.goBack();
+    await v2.waitForTimeout(80);
+    assert.equal(await v2.evaluate(() => scrollY), from, 'Back returns to the same place in the list');
+    assert.match(await v2.evaluate(() => document.activeElement.textContent), /Boat pictures/, 'and to the same row');
+    const linked = await now.newPage();
+    watch(linked);
+    await linked.goto(base + '/#job/' + demo.id('local', 'render/boats'));   // what a notification opens
+    await linked.waitForFunction(() => /36 of 96/.test(document.getElementById('job').textContent));
+    await linked.click('.back');
+    await linked.waitForTimeout(60);
+    assert.equal(await linked.isVisible('#listPane'), true, 'and the way back is the list');
+    await go(linked, '#job/' + encodeURIComponent('pr:example/harbor#13'));   // a link made before the PC was updated
+    await linked.waitForFunction(() => document.getElementById('jobTitle')?.textContent === 'Berth map');
+    await go(linked, '#job/run-0000000000000000');
+    await linked.waitForFunction(() => /not in the list any more/.test(document.getElementById('jobTitle')?.textContent));
+    await linked.close();
+
+    // ---- Machines: next up across projects, and routing to read ----
+    await v2.click('#tab-machines');
+    const rooms = await text(v2, '#machineBody');
+    assert.match(rooms, /Desk PC\s*Needs attention[\s\S]*Harbor simulation[\s\S]*Island map test[\s\S]*Next:[\s\S]*Shipping build 0\.4\.7\s*Harbor · for a game to close[\s\S]*Build box[\s\S]*Photo import\s*Orchard · starts in about 25 min · behind Build and test · main · waiting 12m/);
+    assert.match(rooms, /Routing[\s\S]*Harbor, Compile and test[\s\S]*Desk PC, Build box[\s\S]*GitHub chose a free runner/);
+    await now.close();
+    console.log('work list, job view, log and link checks passed');
+
+    // ==== a wide window: list and job side by side ====
     mode = 'desktop';
-    const desk = await browser.newContext({viewport: {width: 1400, height: 1000}, deviceScaleFactor: shots ? 2 : 1, colorScheme: 'light'});
+    const desk = await browser.newContext({viewport: {width: 1400, height: 900}, serviceWorkers: 'block'});
     const win = await desk.newPage();
     watch(win);
-    await win.goto(base + '/#builds');
-    await win.waitForSelector('#newBuildCard:not([hidden])');
-    assert.equal(await win.evaluate(() => document.body.classList.contains('desktop')), true);
-    assert.equal(await win.isVisible('#bell'), false);
-    const tabsTop = () => win.evaluate(() => { const r = document.querySelector('.tabs').getBoundingClientRect(); return r.top < 200 && r.bottom < innerHeight - 100; });
-    assert.ok(await tabsTop(), 'tabs at the top');
-    await win.setViewportSize({width: 700, height: 900});
-    assert.ok(await tabsTop(), 'tabs at the top when narrow too');
-    await win.setViewportSize({width: 1400, height: 1000});
-    await win.fill('#bVersion', '0.4.8');
+    await win.goto(base + '/');
+    await win.waitForSelector('.job-side');
+    assert.deepEqual(await win.evaluate(() => [document.querySelector('.j[aria-current] b').lastChild.data, document.getElementById('jobTitle').textContent, location.hash]), ['main is failing', 'main is failing', ''], 'the first row is open without a click');
+    assert.equal(await win.isVisible('.back'), false);
+    const at = sel => win.locator(sel).first().boundingBox();
+    assert.ok((await at('#listPane')).width >= 300 && (await at('#job')).x >= 300);
+    assert.ok((await at('.job-side')).x > (await at('.job-main')).x + 400, 'details stand beside the steps');
+    await win.setViewportSize({width: 1000, height: 700});
+    assert.ok((await at('.job-side')).y > (await at('.job-main')).y, 'and under them where there is less room');
+    assert.equal(await win.isVisible('#listPane'), true);
+    await win.setViewportSize({width: 700, height: 700});
+    assert.equal(await win.isVisible('#job'), false, 'under 760 px it is one at a time');
+    await win.setViewportSize({width: 1400, height: 900});
+
+    // A link to a pull request that is folded away opens it, and the list shows where it is.
+    await go(win, '#job/' + demo.id('pr', 'example/harbor#20'));
+    await win.waitForFunction(() => document.getElementById('jobTitle')?.textContent === 'Dock list');
+    assert.deepEqual([await win.$$eval('.held .j b', l => l.map(b => b.lastChild.data)), await win.getAttribute('.fold', 'aria-expanded')], [['Dock list'], 'false']);
+    await win.focus('.fold');
+    await win.keyboard.press('Enter');
+    assert.equal(await win.locator('.held .j').count(), 2, 'the keyboard opens the group');
+    assert.equal(await win.evaluate(() => document.activeElement.className), 'fold', 'and the focus stays on it');
+    await win.keyboard.press('Space');
+    assert.equal(await win.locator('.held .j').count(), 1);
+    await go(win, '#work');
+
+    // ---- keyboard only ----
+    const focused = () => win.evaluate(() => document.activeElement.textContent);
+    await win.reload();
+    await win.waitForSelector('.job-side');
+    await win.keyboard.press('Tab');
+    assert.equal(await win.evaluate(() => document.activeElement.id), 'skip');
+    await win.locator('.j').first().focus();
+    for (let i = 0; i < 20 && !/Harbor day film/.test(await focused()); i++) await win.keyboard.press('ArrowDown');
+    await win.keyboard.press('Enter');
+    await win.waitForFunction(() => document.getElementById('jobTitle')?.textContent.startsWith('Harbor day film'));
+    assert.match(await focused(), /Harbor day film/, 'the list keeps the focus');
+    await win.keyboard.press('End');
+    assert.equal(await focused(), await win.locator('.j').last().textContent());
+    await win.waitForSelector('.steps button.r');
+    await win.locator('.steps button.r').first().focus();
+    await win.keyboard.press('Enter');
+    assert.equal(await win.evaluate(() => document.activeElement.getAttribute('aria-expanded')), 'true');
+    await win.waitForSelector('.steps li:first-child pre');
+    await win.keyboard.press('Tab');
+    assert.equal(await win.evaluate(() => document.activeElement.tagName), 'PRE', 'a log can be scrolled with the keyboard');
+
+    // ---- a redraw keeps the reader's place ----
+    await win.locator('.steps button.r').nth(1).evaluate(b => { b.focus({preventScroll: true}); window.kept = b; });
+    await win.evaluate(() => { document.getElementById('listPane').scrollTop = 300; });
+    const spot = () => win.evaluate(() => [document.getElementById('listPane').scrollTop, scrollY, document.activeElement === window.kept, document.querySelectorAll('.steps pre').length, document.getElementById('jobTitle').textContent]);
+    const before = await spot();
+    assert.deepEqual([before[0], before[2]], [300, true]);
+    await redraw(win);
+    assert.deepEqual(await spot(), before, 'the same data');
+    work.jobs.find(j => j.title === 'Berth map').title = 'Berth map at night';
+    await redraw(win);
+    assert.deepEqual(await spot(), before, 'another row changed');
+    assert.match(await text(win, '#groups'), /Berth map at night/);
+    work.jobs.splice(work.jobs.findIndex(j => j.title === 'Lamp light probe'), 1);
+    work.jobs.reverse();
+    await redraw(win);
+    assert.deepEqual((await spot()).slice(2), before.slice(2), 'rows moved and went: the job, its open step and the focus stay');
+    // Nothing is written when nothing changed, apart from times. (The invented earlier runs are dated anew for each answer, so their bars do change.)
+    await win.evaluate(() => { window.seen = []; window.eye = new MutationObserver(l => l.forEach(m => { const n = m.target.nodeType === 3 ? m.target.parentElement : m.target;
+      if (n && m.type !== 'characterData' && !n.closest('[data-t], pre, .bars') && !(m.type === 'attributes' && m.oldValue === n.getAttribute(m.attributeName))) window.seen.push(m.type + ' ' + (n.id || n.className.baseVal || n.className) + ' ' + (m.attributeName || '')); }));
+      window.eye.observe(document.getElementById('main'), {subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true}); });
+    await redraw(win);
+    assert.deepEqual(await win.evaluate(() => { window.eye.disconnect(); return window.seen; }), [], 'an unchanged feed writes nothing but the time');
+    // The same in a form: a value being typed.
+    await win.click('#tab-builds');
+    await win.fill('#bVersion', '0.9');
+    data.builds.unshift({...data.builds[1], id: 'b8', version: '0.4.8'});
+    await redraw(win);
+    assert.match(await text(win, '#buildsOpen'), /Build 0\.4\.8/);
+    assert.deepEqual(await win.evaluate(() => [document.activeElement.id, document.activeElement.value]), ['bVersion', '0.9']);
+    data.builds.shift();
     await win.click('#newBuild summary');
     await win.check('#bDaily');
+    await win.fill('#bVersion', '0.4.8');
     await win.click('#newBuild button[type=submit]');
     await win.waitForFunction(() => /0\.4\.8 started/.test(document.getElementById('bMsg').textContent));
     assert.deepEqual(lastPost(), ['/api/builds/add', {version: '0.4.8', ref: '', at: '', repeat: 'daily', tests: ''}]);
-    if (shots) {
-      await win.reload();
-      await win.waitForSelector('#buildsOpen .title');
-      await win.screenshot({path: path.join(shots, 'desktop-builds.png')});
-      await win.click('#tab-live');
-      await win.waitForSelector('#liveMachines .m-name');
-      await win.screenshot({path: path.join(shots, 'desktop-live.png')});
-      await win.click('#tab-queue');
-      await win.waitForSelector('#view-queue:not([hidden])');
-      await win.screenshot({path: path.join(shots, 'desktop-queue.png')});
-      await win.click('#tab-issues');
-      await win.waitForSelector('#issueGroups h2');
-      await win.screenshot({path: path.join(shots, 'desktop-issues.png')});
-      await win.click('#tab-activity');
-      await win.waitForSelector('#health .title');
-      await win.screenshot({path: path.join(shots, 'desktop-activity.png')});
+    await win.click('#tab-settings');
+    assert.match(await text(win, '#notifyText'), /Notifications go to your phone/);
+    assert.equal(await win.isVisible('#mKeyBox'), true, 'the API key is entered on the PC only');
+
+    // ---- 200 jobs, long and hostile titles ----
+    const plainJob = work.jobs.find(j => j.kind === 'local' && j.state === 'running' && !j.detail);
+    const many = Array.from({length: 200}, (_, i) => ({...plainJob, health: null, id: demo.id('local', 'many-' + i), title: 'Job ' + i, group: ['attention', 'running', 'waiting', 'done'][i % 4], state: ['failed', 'running', 'waiting', 'done'][i % 4], since: ago(200 - i)}));
+    many[0] = {...many[0], title: hostile.markup, project: hostile.text, workKind: hostile.markup, step: hostile.text, url: hostile.link, agents: [{name: hostile.markup, state: hostile.text, since: null, note: hostile.markup}], waitingFor: hostile.text};
+    many[4].title = 'A very long title about the harbor '.repeat(8) + 'W'.repeat(120);
+    work = {v: 1, jobs: many, partial: ['tide-probe: a local job file could not be read']};
+    await win.click('#tab-work');
+    const took = Date.now();
+    await redraw(win);
+    assert.ok(Date.now() - took < 4000, '200 jobs draw quickly');
+    const running = win.locator('section[aria-labelledby="g-running"]');
+    assert.equal(await running.locator('.j').count(), 30, 'the first of a long group');
+    await running.getByRole('button', {name: 'Show 20 more'}).click();
+    assert.equal(await running.locator('.j').count(), 50);
+    assert.match(await text(win, '#listFoot'), /Not complete: tide-probe: a local job file could not be read/);
+    await go(win, '#job/' + many[0].id);
+    await win.waitForTimeout(200);
+    assert.ok((await win.textContent('#job')).includes(hostile.markup));
+    // Hostile answers to a job that exists.
+    jobOver = {title: hostile.markup, verdict: {state: 'failed', head: hostile.text, why: hostile.markup}, failures: [{name: hostile.markup, message: hostile.text}], facts: {why: hostile.markup, runner: {a: [hostile.text]}}, steps: [{id: 's', name: hostile.markup, state: hostile.text, hasLog: false}], runs: [{seconds: null, result: hostile.text, at: null, url: hostile.link}], actions: [{id: 'open', label: hostile.markup, url: hostile.link, enabled: true}]};
+    work.jobs.push(plainJob);
+    await redraw(win);
+    await go(win, '#job/' + plainJob.id);
+    await win.waitForFunction(t => document.querySelector('.verdict').textContent.includes(t), hostile.text);
+    assert.equal(await win.evaluate(() => window.hacked), undefined);
+    assert.equal(await win.locator('#main script, #main img, #main a[href^="javascript"]').count(), 0);
+    jobOver = {};
+    await go(win, '#job/' + many[4].id);
+    assert.ok(await fitsOf(win)(), 'a long title wraps');
+    // A backend that knows less than it could: unknown stays unknown, and is never a word like null.
+    work = {v: 1, jobs: [{id: 'x', title: null, group: null, state: null, kind: null}, {id: 'y', title: 'Only a title', group: 'running', state: 'running', agents: null}]};
+    await redraw(win);
+    for (const id of ['x', 'y']) { await go(win, '#job/' + id); assert.doesNotMatch(await text(win, 'body'), /\bnull\b|undefined|NaN|\[object/); }
+    work = demo.work();
+    await desk.close();
+    console.log('wide window, keyboard, redraw and long list checks passed');
+
+    // ---- colours, sizes, touch targets and reflow, on every tab, for jobs of every colour, in both themes ----
+    const views = [...TABS.map(t => '#' + t), ...['film/harbor-day-4', 'probe/orchard-3', 'probe/lantern-1', 'sim/harbor-week', 'ship/harbor-0.4.7', 'studio/compass-2', 'film/harbor-day-3', 'render/dock'].map(k => '#job/' + demo.id('local', k)),
+      '#job/' + demo.id('pr', 'example/harbor#12'), '#job/' + demo.id('pr', 'example/harbor#13'), '#job/' + demo.id('agent', 'offline mode')];
+    const eachView = async (page, check) => { for (const v of views) { await go(page, v); await page.waitForTimeout(150); await page.evaluate(() => document.querySelectorAll('details').forEach(d => { d.open = true; })); await check(v); } };
+    for (const theme of ['light', 'dark']) {
+      const worst = {text: [99], icon: [99]};
+      for (const viewport of [{width: 390, height: 844}, {width: 1400, height: 900}]) {
+        mode = viewport.width > 900 ? 'desktop' : 'phone';
+        const eye = await browser.newContext({viewport, colorScheme: theme, serviceWorkers: 'block'});
+        const look = await eye.newPage();
+        watch(look);
+        await look.goto(base + '/');
+        await look.waitForSelector('.j');
+        await eachView(look, async v => {
+          const found = await look.evaluate(audit.contrast);
+          for (const kind of ['text', 'icon']) if (found[kind][0] < worst[kind][0]) worst[kind] = found[kind];
+          assert.deepEqual(found.bad, [], theme + ' ' + v + ': contrast under 4.5 (text) or 3 (icons)');
+          assert.deepEqual(await look.evaluate(audit.small), [], v + ': text under 12px');
+          if (mode === 'phone') assert.deepEqual(await look.evaluate(audit.targets), [], v + ': touch targets under 44px');
+        });
+        if (shots) for (const t of TABS) { await go(look, '#' + t); await look.waitForTimeout(250); await shot(look, [mode, theme, t].join('-')); }
+        await eye.close();
+      }
+      console.log(theme + ' theme: lowest text contrast ' + worst.text.join(' ') + '; lowest icon contrast ' + worst.icon.join(' '));
     }
-
-    // Cards move: drag one by its grip, or arrow keys on the grip; the layout is saved on the PC and comes back.
-    const until = async (test, what) => { for (let i = 0; i < 50 && !test(); i++) await new Promise(r => setTimeout(r, 100)); assert.ok(test(), what); };
-    const where = id => win.evaluate(id => { const c = document.getElementById(id), col = c.parentElement;
-      return [[...col.parentElement.children].indexOf(col), [...col.children].indexOf(c)]; }, id);
-    await win.click('#tab-live');
-    await win.waitForSelector('#liveMachines .m-name');
-    assert.equal(await win.$$eval('#view-live .cols > .col', l => l.filter(c => c.offsetWidth > 0).length), 2, 'two columns on a wide window');
-    assert.equal(await win.locator('#liveBuilding .task-title').innerText(), 'Uploading generated assets');
-    assert.match(await win.innerText('#liveBuilding'), /2,160 of 11,391 files uploaded[\s\S]*About 18 min left in the upload/);
-    assert.deepEqual(await where('liveBuildingCard'), [0, 0]);
-    assert.deepEqual(await where('liveMachinesCard'), [1, 0]);
-    const g = await win.$('#liveMachinesCard .grip');
-    const gb = await g.boundingBox(), tb = await (await win.$('#liveBuildingCard')).boundingBox();
-    await win.mouse.move(gb.x + gb.width / 2, gb.y + gb.height / 2);
-    await win.mouse.down();
-    await win.mouse.move(tb.x + 40, tb.y + 30, {steps: 8});
-    await win.mouse.move(tb.x + 40, tb.y + 10, {steps: 4});
-    assert.equal(await win.evaluate(() => document.body.classList.contains('arranging')), true);
-    await win.mouse.up();
-    assert.deepEqual(await where('liveMachinesCard'), [0, 0], 'dropped above Building now');
-    assert.deepEqual(await where('liveBuildingCard'), [0, 1]);
-    await until(() => layoutFile && layoutFile.views.live[0][0] === 'liveMachinesCard', 'the drag is saved on the PC');
-    await win.focus('#liveMachinesCard .grip');
-    await win.keyboard.press('ArrowRight');
-    await win.keyboard.press('ArrowDown');   // already last in that column: stays
-    assert.deepEqual(await where('liveMachinesCard'), [1, (await win.$$eval('#view-live .col:nth-child(2) > .card', l => l.length)) - 1]);
-    assert.equal(await win.evaluate(() => document.activeElement.classList.contains('grip')), true, 'focus stays on the grip');
-    await until(() => layoutFile.views.live[1].includes('liveMachinesCard'), 'the key move is saved');
-    await win.evaluate(() => localStorage.clear());   // the file on the PC is what brings it back
-    await win.reload();
-    await win.waitForSelector('#liveMachines .m-name');
-    await win.waitForFunction(() => document.getElementById('liveMachinesCard').parentElement === document.querySelector('#view-live .col:nth-child(2)'));
-    await win.click('#tab-activity');
-    await win.click('.layout-cols button[data-cols="3"]');
-    await until(() => layoutFile.columns === 3, 'three columns saved');
-    assert.equal(await win.getAttribute('.layout-cols button[data-cols="3"]', 'aria-pressed'), 'true');
-    await win.click('#tab-live');
-    assert.equal(await win.$$eval('#view-live .cols > .col', l => l.length), 3);
-    await win.setViewportSize({width: 700, height: 900});
-    assert.equal(await win.$$eval('#view-live .cols > .col', l => new Set(l.filter(c => c.offsetWidth).map(c => c.getBoundingClientRect().left)).size), 1, 'one column when narrow');
-    await win.setViewportSize({width: 1400, height: 1000});
-    await win.click('#tab-activity');
-    await win.click('#layoutReset');
-    await until(() => layoutFile === null, 'reset clears the file');
-    await win.click('#tab-live');
-    assert.deepEqual(await where('liveBuildingCard'), [0, 0]);
-    assert.deepEqual(await where('liveMachinesCard'), [1, 0]);
-
-    // Several projects on Live: a chip shows one at a time.
     mode = 'phone';
-    live.prs.push({repo: 'Acme/Town', number: 7, title: 'Road decals', url: 'https://github.com/Acme/Town/pull/7', draft: false, author: 'dev',
-                   branch: 'roads', base: 'main', updated: new Date().toISOString(), created: '', labels: [], checks: {state: 'passed', total: 1, done: 1, failed: [], running: [], url: ''}});
-    live.open_pr_counts = {'Acme/Town': 81, 'Acme/Game': 2};
-    const solo = await context.newPage();
-    watch(solo);
-    await solo.goto(base + '/#tasks');   // an old link to a tab that is gone opens Live
-    await solo.waitForSelector('#liveRepos button');
-    assert.deepEqual(await solo.$$eval('.tabs button:not([hidden])', l => l.map(b => b.dataset.tab)), ['live', 'queue', 'issues', 'builds', 'activity']);
-    assert.equal(await solo.isVisible('#view-live'), true);
-    assert.equal(await solo.$$eval('#livePrs > li', l => l.length), 3);
-    assert.equal(await solo.textContent('#accountPick'), 'demo-user');
-    assert.equal(await solo.textContent('#scopeName'), 'All projects');
-    await solo.click('#accountPick');
-    await solo.waitForFunction(() => document.querySelectorAll('#accountList option').length === 2);
-    await solo.selectOption('#accountList', 'second-user');
-    await solo.click('#accountApply');
-    await solo.waitForSelector('#accountDialog[data-pending="second-user"]');
-    assert.deepEqual(lastPost(), ['/api/github/account', {login: 'second-user'}]);
-    await solo.click('#accountClose');
-    await solo.click('#liveRepos button:has-text("Town")');
-    assert.equal(await solo.textContent('#scopeName'), 'Town');
-    assert.equal(await solo.locator('#liveStats b').nth(2).textContent(), '81');
-    assert.equal(await solo.$$eval('#livePrs > li', l => l.length), 1);
-    assert.match(await solo.textContent('#livePrs'), /Road decals/);
-    // A project of several repositories (workers.portal.live.projects) is one chip.
-    live.projects = [{name: 'Acme world', repos: ['Acme/Game', 'Acme/Town']}];
-    await solo.reload();
-    await solo.waitForSelector('#liveRepos button:has-text("Acme world")', {state: 'attached'});
-    assert.deepEqual(await solo.$$eval('#liveRepos button', l => l.map(b => b.textContent)), ['All projects', 'Acme world']);
-    assert.equal(await solo.isVisible('#liveRepos'), false);      // one project: nothing to choose
-    delete live.projects;
-    // A project the profile names (configured) is a chip even while it has no PR, issue or run.
-    live.projects = [{name: 'Polis', repos: ['Acme/Polis'], configured: true}];
-    await solo.reload();
-    await solo.waitForSelector('#liveRepos button:has-text("Polis")', {state: 'attached'});
-    delete live.projects;
-
-    // A failed read can retain a count, leave a repo uncounted, or affect discovery alone.
-    const countTile = solo.locator('#liveStats .stat').nth(2);
-    const redrawCounts = () => solo.evaluate(() => document.dispatchEvent(new CustomEvent('fletchery-tab', {detail: 'live'})));
-    const selectProject = name => solo.getByRole('group', {name: 'Show one project'}).getByRole('button', {name, exact: true}).click();
-    live.pr_count_status = {partial: true, inventory_complete: false, stale: {'Acme/Town': ago(12), 'Acme/Unseen': ''}};
-    await redrawCounts();
-    await solo.locator('#prCountNote:not([hidden])').waitFor();
-    assert.match(await countTile.innerText(), /83\s*open PRs · Partial/);
-    assert.match(await solo.innerText('#prCountSummary'), /Acme\/Town · 81 open PRs last confirmed 12 min ago/);
-    await solo.click('#prCountMore');
-    assert.match(await solo.innerText('#prCountNote'), /Acme\/Unseen · open PR count unavailable[\s\S]*repository list is incomplete/);
-    assert.match(await solo.textContent('#n-lpr'), /83 · Partial/);
-    assert.ok(await solo.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'partial count layout fits the phone');
-    await selectProject('Game');
-    assert.match(await countTile.innerText(), /^2\s*open PRs$/);
-    assert.equal(await solo.isVisible('#prCountNote'), false);
-    live.projects = [{name: 'Town work', repos: ['Acme/Town', 'Acme/Unseen']}];
-    await redrawCounts();
-    await selectProject('Town work');
-    assert.match(await countTile.innerText(), /81\s*open PRs · Partial/);
-    assert.doesNotMatch(await solo.textContent('#prCountNote'), /repository list is incomplete/);
-    delete live.projects;
-    await redrawCounts();
-    await selectProject('Unseen');
-    assert.match(await countTile.innerText(), /—\s*open PRs · Partial/);
-    assert.match(await solo.innerText('#prCountNote'), /Acme\/Unseen · open PR count unavailable/);
-    assert.doesNotMatch(await solo.innerText('#prCountNote'), /Town|repository list is incomplete/);
-    assert.match(await solo.textContent('#livePrs'), /Waiting for pull request details/);
-    live.open_pr_counts['Acme/Unseen'] = 0;
-    live.pr_count_status = {partial: false, inventory_complete: true, stale: {}};
-    await redrawCounts();
-    await solo.locator('#prCountNote').waitFor({state: 'hidden'});
-    assert.equal(await solo.textContent('#scopeName'), 'Unseen');
-    assert.match(await countTile.innerText(), /^0\s*open PRs$/);
-    assert.match(await solo.textContent('#livePrs'), /No open pull requests/);
-    await selectProject('All projects');
-    assert.match(await countTile.innerText(), /^83\s*open PRs$/);
-
-    // Before the first inventory read there is no number yet. A confirmed empty inventory is zero.
-    live.open_pr_counts = {};
-    live.repos = []; live.runs = []; live.prs = []; live.issues = [];
-    live.pr_count_status = {partial: true, inventory_complete: false, stale: {}};
-    await redrawCounts();
-    await solo.locator('#prCountNote:not([hidden])').waitFor();
-    assert.match(await countTile.innerText(), /—\s*open PRs · Partial/);
-    assert.match(await solo.innerText('#prCountNote'), /repository list is incomplete/);
-    live.pr_count_status = {partial: false, inventory_complete: true, stale: {}};
-    await redrawCounts();
-    await solo.locator('#prCountNote').waitFor({state: 'hidden'});
-    assert.match(await countTile.innerText(), /^0\s*open PRs$/);
-
-    assert.deepEqual(errors.filter(e => !/Failed to load resource|ERR_|net::/.test(e)), []);
-    console.log('portal browser checks passed');
+    for (const [what, width, size] of [['320px wide', 320, ''], ['200% text on a phone', 390, '200%'], ['200% text at 320px', 320, '200%'], ['200% text in a window', 1000, '200%']]) {
+      const narrow = await browser.newContext({viewport: {width, height: 800}, isMobile: width < 760, hasTouch: true, serviceWorkers: 'block'});
+      const thin = await narrow.newPage();
+      watch(thin);
+      await thin.goto(base + '/');
+      await thin.waitForSelector('.j');
+      await thin.evaluate(s => { document.documentElement.style.fontSize = s; }, size);
+      await eachView(thin, async v => assert.deepEqual(await thin.evaluate(audit.overflow), [], what + ', ' + v + ': nothing sticks out sideways'));
+      await narrow.close();
+    }
+    console.log('contrast, text size, touch target and reflow checks passed');
+    assert.deepEqual(errors.filter(e => !/Failed to load resource|ERR_/.test(e)), [], 'no errors in the console');
+    console.log('portal checks passed');
   } finally {
     await browser.close();
     server.close();

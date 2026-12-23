@@ -16,7 +16,7 @@ What it does, every EVERY seconds, from the Live snapshot (devwatch.py already s
   - holds back only the repositories GitHub did not fully read, so one flaky read cannot stop every repo's re-runs;
   - never touches a cancelled check (someone cancelled it on purpose) or a check that failed on the PR's own code.
 
-Turn it off with `"autoRerun": false` in the profile's workers.portal.live block. Standard library only."""
+Off unless the profile sets `"autoRerun": true` in the profile's workers.portal.live block. Standard library only."""
 from __future__ import annotations
 
 import json
@@ -34,7 +34,7 @@ TROUBLE = ("deadhold:", "idlehold:", "machine:", "restart:", "jam:", "specstall:
 
 
 class Recheck:
-    def __init__(self, gh, log, state_dir=None, snapshot=None, clock=time.time, enabled=True):
+    def __init__(self, gh, log, state_dir=None, snapshot=None, clock=time.time, enabled=False):
         self.gh, self.log, self.snapshot, self.clock = gh, log, snapshot, clock
         self.enabled = bool(enabled)
         self.path = Path(state_dir) / "recheck.json" if state_dir else None

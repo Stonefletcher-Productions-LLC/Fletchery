@@ -1,13 +1,13 @@
 # Troubleshooting
 
-**Start here:** the **Activity** tab. Its health card says how long the backend has been up, which code it runs, when
+**Start here:** **Activity > Health**. It says how long the backend has been up, which code it runs, when
 GitHub was last read and how the build machines are, and the log below it lists everything Fletchery did and who
 asked for it. The backend's own logs are in the state folder and in `%LOCALAPPDATA%\Fletchery\logs`
 (`backend-supervisor.log`, `backend-stdout.log`, `backend-stderr.log`); the tray menu's **Open log folder** opens them.
 
 | What you see | What to check |
 | --- | --- |
-| A red line at the top of Live | It names the cause. "Can't reach the PC": the PC is asleep, Fletchery is not running, or (on the phone) Tailscale is off. "GitHub has not been read": press **Check GitHub now**, then run `gh auth status` on the PC. `python -m fletchery live --profile <file>` does one read and prints the error |
+| "Not connected" or a GitHub warning at the top | It names the cause. "Can't reach the PC": the PC is asleep, Fletchery is not running, or (on the phone) Tailscale is off. "GitHub has not been read": press **Settings > Check GitHub now**, then run `gh auth status` on the PC. `python -m fletchery live --profile <file>` does one read and prints the error |
 | A runner or repository is missing | Its owner must be in `workers.portal.live.owners` and the repository pushed in the last `activeDays`. Organisation runners need `admin:org` on the PC's `gh` sign-in; repository runners do not |
 | A runner says **Not needed** | Its run's pull request is closed but the run is still going. **Cancel run** stops it |
 | A runner says **Step too long** | One step has run over 60 minutes. Open the run on GitHub; **Cancel run** if it is stuck |
@@ -24,11 +24,11 @@ asked for it. The backend's own logs are in the state folder and in `%LOCALAPPDA
 
 ## Diagnose a slow build queue
 
-1. In **Queue**, compare wait times and utilisation for each runner pool. Check the oldest waiting job against
+1. In **Machines**, compare wait times and utilisation for each runner pool. Check the oldest waiting job against
    the labels and online state of its eligible runners. An idle runner in a different pool cannot take the job.
-2. In **Live**, check the base branch, runner health and disk forecasts before retrying a check. For a job
+2. In **Work**, check the base branch, runner health and disk forecasts before retrying a check. For a job
    waiting on a machine reservation, use the holder and queue position to see what must finish first.
-3. For jobs that start promptly and still take a long time, use **Building now** to see whether checkout,
+3. For jobs that start promptly and still take a long time, open the job to see whether checkout,
    import, compile, tests or upload takes the time. Compare runs on the same runner and attempt before changing
    placement or validation. Use the job history in the [read API](API.md) to compare queue wait separately from
    time spent on the runner.

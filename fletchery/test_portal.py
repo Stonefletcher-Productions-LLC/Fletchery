@@ -3,6 +3,7 @@ the controls (the desktop window always; the phone's listed accounts unless cont
 import json
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -20,12 +21,12 @@ STATUS = {
     "project": "Harbor", "repo": "example/harbor", "pid": 4242, "started": "2026-11-16T03:00:00+00:00", "version": "abc12345",
     "errors": {"machines": r"Build machines not started: OSError in E:\scratch\foreman"}, "restarting": "",
     "secret": "page-secret", "keys": [{"name": "ANTHROPIC_API_KEY", "tail": "abcd"}],
-    "builds": {"base": "Test-Staging", "nodes": ["NODE-01"], "out_dir": r"E:\lifeshare-scratch\builds", "builds": [
+    "builds": {"base": "Test-Staging", "nodes": ["NODE-01"], "out_dir": r"E:\harbor-scratch\builds", "builds": [
         {"id": "b1", "version": "0.4.5", "state": "done", "ref": "Test-Staging", "sha": "326ed7bfd3aa", "finished": "2026-11-16T02:00:00+00:00",
-         "route": "node", "machine": "NODE-01", "output": r"E:\builds\LifeShare-0.4.5", "publish": "published",
+         "route": "node", "machine": "NODE-01", "output": r"E:\builds\Harbor-0.4.5", "publish": "published",
          "download": "https://github.com/example/harbor/releases/tag/build-0.4.5",
          "drive": "https://drive.google.com/file/d/one https://drive.google.com/file/d/two javascript:alert(1)",
-         "reason": r"Packaged to E:\builds\LifeShare-0.4.5"},
+         "reason": r"Packaged to E:\builds\Harbor-0.4.5"},
         {"id": "b2", "version": "0.4.6", "state": "scheduled", "at": "2026-11-17T02:00:00+00:00", "ref": "main"}]},
     "machines": {"listen": "100.64.0.10:8771", "held": True, "machines": [
         {"name": "NODE-01", "online": True, "last_seen": "2026-11-16T04:00:00+00:00", "labels": ["os:windows", "role:cook"],
@@ -34,10 +35,10 @@ STATUS = {
         {"name": "old", "revoked": True}],
         "jobs": [{"id": 7, "recipe": "package", "state": "running", "machine": "NODE-01", "params": {"version": "0.4.6", "cmd": "x"},
                   "requested_by": r"build 0.4.6 in C:\Users\you", "log_bytes": 10}]},
-    "scratch": {"checked_at": "2026-11-16T03:30:00+00:00", "mode": "trim", "freed_gb": 3, "roots": [r"E:\lifeshare-scratch"]},
+    "scratch": {"checked_at": "2026-11-16T03:30:00+00:00", "mode": "trim", "freed_gb": 3, "roots": [r"E:\harbor-scratch"]},
     "log": [{"at": "2026-11-16T04:00:00+00:00", "line": r"job 7 uses C:\Users\you\wt\slot-1"}],
     "recheck": {"enabled": True, "every": 300, "error": "", "note": "nothing failed for a machine's reasons", "done": [], "waiting": []},
-    "unjam": {"enabled": True, "every": 120, "error": "", "note": r"no machine is jammed in E:\lifeshare-scratch", "jams": []},
+    "unjam": {"enabled": True, "every": 120, "error": "", "note": r"no machine is jammed in E:\harbor-scratch", "jams": []},
     "requeue": {"enabled": True, "every": 300, "error": "", "note": "no waiting PR has a cancelled check", "done": [], "waiting": []},
 }
 
@@ -64,7 +65,7 @@ class Summary(unittest.TestCase):
 
     def test_nothing_private_leaves_the_pc(self):
         text = json.dumps(self.s)
-        for secret in ("ANTHROPIC", "abcd", "page-secret", "lifeshare-scratch", "E:\\\\", "C:\\\\", "100.64.0.10",
+        for secret in ("ANTHROPIC", "abcd", "page-secret", "harbor-scratch", "E:\\\\", "C:\\\\", "100.64.0.10",
                        "javascript:", "out_dir", "4242", '"cmd"'):
             self.assertNotIn(secret, text)
         self.assertIn("[a folder on the PC]", text)
@@ -72,6 +73,21 @@ class Summary(unittest.TestCase):
     def test_empty_status(self):
         s = portal.summary({})
         self.assertEqual((s["builds"], s["machines"], s["jobs"], s["held"], s["machines_on"]), ([], [], [], False, False))
+
+
+class Helpers(unittest.TestCase):
+    def test_the_merge_helpers_settings_and_whole_result(self):
+        said = "could not merge: a required review is missing " + "x" * 300
+        m = portal.summary({"merge": {"enabled": True, "fix_conflicts": True, "runs": [{"pr": 5, "result": r} for r in ("merged", said, "failed in D:\\harbor\\x token=abc", None)]}})["merge"]
+        self.assertIs(m["fix_conflicts"], True)
+        got = [r["result"] for r in m["runs"]]
+        self.assertEqual((got[0], len(got[1]), got[2], got[3]), ("merged", 200, "failed in [a folder] token=[hidden]", ""))
+        self.assertTrue(got[1].startswith("could not merge: a required review is missing"))
+        self.assertIs(portal.summary({"merge": {}})["merge"]["fix_conflicts"], False)
+
+    def test_switches_are_off_unless_the_backend_says_so(self):
+        for says, want in ((True, True), ("yes", False), (None, False)):
+            self.assertIs(portal.summary({"automation_can_set": says, "unjam": {"enabled": True}})["automation"]["unjam"]["can_set"], want)
 
 
 class Settings(unittest.TestCase):
@@ -120,7 +136,7 @@ class Served(unittest.TestCase):
             return run
         acts = {p: action(p) for p in ("/api/builds/add", "/api/builds/cancel", "/api/jobs/cancel", "/api/machines/hold", "/api/restart")}
         self.p = portal.Portal(lambda: STATUS, conf, self.tmp.name, desktop_port=self.desk, actions=acts,
-                               job_log=lambda job: f"job {job} ran in E:\\lifeshare-scratch\\slot-1",
+                               job_log=lambda job: f"job {job} ran in E:\\harbor-scratch\\slot-1",
                                layout=layout.Layout(Path(self.tmp.name) / "Harbor.layout.json"))
         self.p.push.start = lambda: None
         self.p.live.start = lambda: None      # never reads the real GitHub in tests (test_devwatch.py fakes it)
@@ -154,6 +170,18 @@ class Served(unittest.TestCase):
         self.assertEqual((code, json.loads(body)["rows"]), (200, []))
         self.assertEqual(self.ask("/api/v2/history?table=secrets", self.remote())[0], 400)
         self.assertEqual(self.ask("/metrics", self.remote(**{"Tailscale-User-Login": "someone@else.example"}))[0], 403)
+
+    def test_a_slow_summary_does_not_hold_up_the_live_page(self):
+        asked, go_on, wait = threading.Event(), threading.Event(), self.p.summary
+        self.addCleanup(go_on.set)
+        self.p.summary = lambda: (asked.set(), go_on.wait(20), wait())[2]
+        slow = threading.Thread(target=self.p.summary_bytes)
+        slow.start()
+        self.assertTrue(asked.wait(10))
+        self.assertEqual(self.ask("/api/live", self.remote())[0], 200)      # answered while the summary still waits
+        self.assertTrue(slow.is_alive())
+        go_on.set()
+        slow.join(10)
 
     def test_this_pc_reads_everything(self):
         for path in portal.STATIC:
@@ -226,7 +254,7 @@ class Served(unittest.TestCase):
         self.assertEqual((s["desktop"], s["controls"]), (True, True))
         self.assertEqual(self.ask("/api/status", h, port=self.desk)[0], 200)
         log = self.ask("/api/jobs/log?id=7", h, port=self.desk)[1].decode()
-        self.assertIn("lifeshare-scratch", log)   # the window is on this PC: paths as they are
+        self.assertIn("harbor-scratch", log)   # the window is on this PC: paths as they are
 
     def test_the_layout_is_kept_in_a_file_beside_the_profile(self):
         h = {"Host": f"127.0.0.1:{self.desk}"}
@@ -258,10 +286,29 @@ class Served(unittest.TestCase):
         self.assertEqual((s["desktop"], s["controls"]), (False, True))
         self.assertEqual(self.phone_post("/api/restart")[0], 200)
         self.assertEqual(self.calls, [("/api/restart", {"_from": f"the phone ({USER})"})])
-        self.assertEqual(self.phone_post("/api/builds/add", b'{"version": "1.0.0"}')[0], 200)   # Alex 11-18: start builds anywhere
+        self.assertEqual(self.phone_post("/api/builds/add", b'{"version": "1.0.0"}')[0], 200)
         self.assertEqual(self.calls[-1], ("/api/builds/add", {"version": "1.0.0", "_from": f"the phone ({USER})"}))
         log = self.ask("/api/jobs/log?id=7", self.remote())[1].decode()
         self.assertIn("job 7 ran in [a folder on the PC]", log)
+
+    def test_what_went_wrong_reaches_the_phone_without_this_pcs_paths(self):
+        def boom(d):
+            raise (ValueError if d.get("known") else OSError)(r"cannot open C:\Users\Some One\My Files\key.txt with token abc")
+        self.p.actions["/api/restart"] = boom
+        lines = []
+        self.p.log = lines.append
+        code, body, _ = self.phone_post("/api/restart")
+        self.assertEqual(code, 502)
+        for private in (b"Some One", b"key.txt", b"token abc", b"OSError"):
+            self.assertNotIn(private, body)
+        self.assertIn("key.txt", " ".join(lines))                    # the PC's own log has all of it
+        code, body, _ = self.phone_post("/api/restart", b'{"known": 1}')
+        self.assertEqual(code, 400)
+        self.assertIn(b"cannot open [a folder on the PC]", body)
+        self.assertNotIn(b"Some One", body)
+        code, body, _ = self.desk_post("/api/restart")
+        self.assertEqual(code, 502)
+        self.assertIn(b"Some One", body)                             # the window is on this PC
 
     def test_strangers_and_other_pages_cannot_use_the_controls(self):
         self.assertEqual(self.phone_post("/api/restart", **{"Tailscale-User-Login": "eve@example.com"})[0], 403)
@@ -306,13 +353,13 @@ class ReadOnlyPhone(Served):
     # the inherited tests below assume phone controls; they run in Served
     test_the_phone_has_every_control = None
     test_strangers_and_other_pages_cannot_use_the_controls = None
+    test_what_went_wrong_reaches_the_phone_without_this_pcs_paths = None
 
 
-@unittest.skipUnless(push.crypto_ready(), "the cryptography package is not installed")
 class LayoutFile(unittest.TestCase):
     def test_beside_the_profile_so_an_install_keeps_it(self):
-        self.assertEqual(layout.path_for(Path("C:/a/Projects/LifeShare.profile.json"), Path("E:/state")),
-                         Path("C:/a/Projects/LifeShare.layout.json"))
+        self.assertEqual(layout.path_for(Path("C:/a/Projects/Harbor.profile.json"), Path("E:/state")),
+                         Path("C:/a/Projects/Harbor.layout.json"))
         self.assertEqual(layout.path_for(Path("C:/a/odd.json"), Path("E:/state")), Path("C:/a/odd.layout.json"))
         self.assertEqual(layout.path_for(None, Path("E:/state")), Path("E:/state/layout.json"))
 
@@ -327,6 +374,7 @@ class LayoutFile(unittest.TestCase):
             self.assertEqual(lay.read(), {"version": 1, "columns": 2, "views": {"live": [["a"]]}, "folded": []})
 
 
+@unittest.skipUnless(push.crypto_ready(), "the cryptography package is not installed")
 class Notifications(unittest.TestCase):
     def setUp(self):
         from cryptography.hazmat.primitives import serialization
@@ -411,6 +459,19 @@ class Notifications(unittest.TestCase):
         self.view = portal.summary(status)
         self.assertEqual(self.push.check(), ["build:b2:failed"])
         self.assertEqual(self.notes()[0]["body"], "Compile failed")
+
+    def test_a_notification_names_its_job(self):
+        alert = {"kind": "stuck", "group": "example/harbor", "title": "Slow", "fired": 1, "cleared": 2}
+        view = {"live_alerts": [{**alert, "key": "a", "work": "pr-1"}, {**alert, "key": "b", "work": "pr-1"},
+                                {**alert, "key": "c", "group": "g2", "work": "pr-2"}, {**alert, "key": "d", "group": "g2", "work": None}],
+                "live_cleared": [{**alert, "key": "e", "group": "g3", "work": "run-3"}], "builds": [{"id": "b9", "version": "1", "state": "failed", "work": "build-4"}]}
+        got = dict(push.bundle(list(push.marks(view).items())))
+        self.assertEqual({k: n["job"] for k, n in got.items()},
+                         {"stuck-group:example/harbor": "pr-1", "stuck-group:g2": "", "resolved:e:2": "run-3", "build:b9:failed": "build-4"})
+        self.push.subscribe({"subscription": self.sub})
+        self.push.deliver({**got["stuck-group:example/harbor"], "tag": "t"})
+        self.push.deliver({"title": "x"})
+        self.assertEqual([n["job"] for n in self.notes()], ["pr-1", ""])
 
     def test_chosen_events_only(self):
         p = self.make({"contact": "mailto:a@example.com", "events": ["build"]})

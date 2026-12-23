@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase
+from unittest import TestCase, main
 from unittest.mock import patch
 
 import sys
@@ -45,3 +45,7 @@ class AccountTests(TestCase):
             self.assertEqual(Accounts(d).login, "second")
             with patch("accounts._gh", side_effect=ValueError("unavailable")), self.assertRaises(ValueError):
                 Accounts(d).cli_env()
+
+
+if __name__ == "__main__":
+    main()

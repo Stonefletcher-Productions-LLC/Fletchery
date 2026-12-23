@@ -52,15 +52,50 @@ class FakeGitHub:
             return {"workflow_runs": [r for r in self.runs if r["head_sha"] == sha]}
         if rest.startswith("pulls?"):
             return list(self.pulls)
+        if rest.startswith("pulls/") and rest[6:].isdigit():
+            return next(p for p in self.pulls if p["number"] == int(rest[6:]))
         if rest.startswith("actions/runs/"):
             return {"jobs": self.jobs_of.get(int(rest.split("/")[2]), jobs())}
         raise RuntimeError("404 " + path)
 
 
 class RequeueTest(unittest.TestCase):
-    def make(self, gh, state=None):
+    def make(self, gh, state=None, **k):
         self.lines, self.at = [], [T0 + 3600]
-        return requeue.Requeue(gh, self.lines.append, state, repos=lambda: [REPO], clock=lambda: self.at[0])
+        k.setdefault("enabled", True)
+        return requeue.Requeue(gh, self.lines.append, state, repos=lambda: [REPO], clock=lambda: self.at[0], **k)
+
+    def test_it_is_off_unless_asked_for(self):
+        class Never:
+            def api(self, *a, **k):
+                raise AssertionError("asked GitHub while off")
+        x = requeue.Requeue(Never(), print, repos=lambda: [REPO])
+        x.tick()
+        self.assertFalse(x.enabled)
+
+    def test_a_branch_fletchery_merges_into_counts_like_githubs_auto_merge(self):
+        def into(base):
+            return {**pull(10, "a", auto=False), "base": {"ref": base}}
+        merges = lambda repo, base: (repo, base) == (REPO, "develop")   # noqa: E731
+        gh = FakeGitHub([run(1, "a")], [into("develop")])
+        self.make(gh, merges=merges).tick()
+        self.assertEqual(gh.posts, [1])
+        for pulls, k in (([into("main")], {"merges": merges}), ([pull(10, "a", auto=False)], {"merges": merges}), ([into("develop")], {})):
+            gh = FakeGitHub([run(1, "a")], pulls)
+            self.make(gh, **k).tick()
+            self.assertEqual(gh.posts, [])
+
+    def test_a_project_names_its_own_workflow_and_job(self):
+        asked = []
+
+        class Other(FakeGitHub):
+            def api(self, path, *a, **k):
+                asked.append(path)
+                return super().api(path.replace("workflows/ci.yml", "workflows/pr-check.yml"), *a, **k)
+        gh = Other([run(1, "a")], [pull(10, "a")], jobs_of={1: [{"name": "Build it", "runner_name": ""}]}, moving=True)
+        self.make(gh, names={"workflow": "ci.yml", "job": "Build it", "mover": ""}).tick()
+        self.assertEqual(gh.posts, [1])                   # no mover to wait for
+        self.assertFalse(any("pr-check" in x or "tip-fix" in x for x in asked))
 
     def test_requeues_only_a_stranded_check(self):
         gh = FakeGitHub(
@@ -74,11 +109,17 @@ class RequeueTest(unittest.TestCase):
                   run(9, "h", after=-4 * 86400)],    # history
             pulls=[pull(10, "a"), pull(11, "b"), pull(12, "c", auto=False), pull(13, "d", draft=True), pull(14, "e"),
                    pull(15, "f"), pull(16, "h")],
-            jobs_of={6: jobs("SF-NODE-01-unreal-pr")})
+            jobs_of={6: jobs("NODE-01-unreal-pr")})
         r = self.make(gh)
         self.assertEqual(r.round(), [{"repo": REPO, "pr": 10, "run": 1}])
         self.assertEqual(gh.posts, [1])
         self.assertIn("#10", self.lines[0])
+
+    def test_a_pull_request_with_a_conflict_is_left_alone(self):
+        gh = FakeGitHub([run(1, "a"), run(2, "b"), run(3, "c")],
+                        [{**pull(10, "a"), "mergeable": False}, {**pull(11, "b"), "mergeable_state": "dirty"}, {**pull(12, "c"), "mergeable": True}])
+        self.make(gh).tick()
+        self.assertEqual(gh.posts, [3])
 
     def test_waits_for_a_tip_fix_that_is_moving_builds(self):
         gh = FakeGitHub([run(1, "a")], [pull(10, "a")], moving=True)

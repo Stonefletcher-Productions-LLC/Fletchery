@@ -3,13 +3,16 @@
 Fletchery on the PC is the one queue and history for every build. Each build machine (a test node such as NODE-01,
 or this PC itself) runs a small worker, `fletchery/node_worker.py`, that connects **out** to Fletchery over Tailscale,
 asks for work, runs it and reports back. The **Builds** tab lists the machines (Offline, Building, Paused or Ready),
-the builds running and coming up, and the finished ones with their downloads and logs. **Live > Building now** shows
+the builds running and coming up, and the finished ones with their downloads and logs. The **Work** list shows
 every build on every machine.
 
 ## How it is kept safe
 
 - **Private network only.** The worker API listens on the PC's Tailscale address and port
-  (`workers.machines.listen`, e.g. `100.64.0.10:8771`). Fletchery refuses `0.0.0.0`, `::` and public addresses.
+  (`workers.machines.listen`, e.g. `100.64.0.10:8771`). Fletchery accepts only a Tailscale address or
+  this PC itself: the API is plain HTTP, which Tailscale encrypts and an ordinary network does not. Another private
+  address (such as `192.168.1.10`) needs `"allowPrivateNetwork": true` in `workers.machines`, on a network you trust.
+  `0.0.0.0`, `::` and public addresses are always refused.
   The tailnet ACL lets only `tag:node` reach `tag:coordinator:8771`. The window stays on `127.0.0.1:8770`.
 - **One key per machine, revocable.** Adding a machine prints its key once; Fletchery keeps only its SHA-256 hash.
   Revoking (`machines.py revoke`) stops the key at once and queues the machine's running job again. Ten bad sign-ins
@@ -17,6 +20,9 @@ every build on every machine.
 - **Jobs are recipes, not commands.** A job names one of the machine's recipes (`package`, `checkout-only`) with
   checked parameters and a full commit SHA. The machine has its own copy of the recipes and its own allow-list
   (`recipes` in its config), so a compromised PC still cannot make it run anything else.
+- **A machine writes only where its own config says.** Shared asset folders go only to folders the machine itself lists.
+- **A machine can only add its own build.** One zip per job, up to `maxUploadGb` (50), never over another build, and
+  never when the PC's disk would run out.
 - **Read-only code access.** The machine fetches the exact commit with its own read-only deploy key. It holds no
   GitHub token.
 
@@ -46,35 +52,37 @@ A folder that already exists is never overwritten: the commit is added to the na
 copy each day; **Stop repeating** ends it. Builds are kept in `builds.json` in the state folder, so a restart keeps
 them.
 
-Profile (optional, `workers` block): `"builds": {"outDir": "D:\\Builds", "engine": "E:\\UE_5.8", "timeoutMinutes":
+Profile (optional, `workers` block): `"builds": {"outDir": "D:\\Builds", "engine": "D:\\UE_5.8", "timeoutMinutes":
 300, "nodeLabels": ["unreal:5.8.4"], "publish": {"to": "github", "keep": 3, "driveRemote": "gdrive:Builds",
 "driveKeep": 2}}`. `publish` uploads each finished build to a pre-release on the project repository (keeping the newest
-`keep`) and, with `driveRemote`, to Google Drive with `rclone` (keeping `driveKeep`).
+`keep`) and, with `driveRemote`, to Google Drive with `rclone` (keeping `driveKeep`). The download instructions name `Windows\<profile name>.exe`; `"executable"` in `publish` names
+another program.
 
 ## Pausing machines
 
 **Pause** on a machine's row stops it taking new builds; **Resume** undoes it. **Pause all machines** holds the whole
 queue. Running work always finishes, unless you **Stop** it. Pauses live in `machines.db` and survive restarts.
 
-A machine that also runs other heavy work watches its heavy lease (`heavyLeaseFile` in its config, or LaneGuard's
-default lease): while a local run holds it, the machine shows "busy with a local run: <what>" and takes no build.
-`"yieldTo": ["Wow.exe"]` makes it take nothing while one of those programs runs.
+A machine that also runs other heavy work shares it through [the Fletchery queue](QUEUE.md). While something else holds
+the machine, it shows "busy with a local run: <what>" and takes no build. A job it did take holds the machine for its
+whole length. If its turn does not come within `queueWaitMinutes` (120), or the queue cannot be used, the job ends with
+"No result" and nothing ran. `"yieldTo": ["SomeGame.exe"]` makes the machine take nothing while one of those programs runs.
 
 ## Asset folders every node mirrors
 
-Some project imports read files that are not in git: LifeShare's character and wardrobe imports read
-`E:\\lifeshare-scratch\\meshy_export\\<delivery>` by absolute path (Tools/CI/V8CharacterDelivery.json). A node that does
-not have them fails mid-import (LifeShare #1681). So the PC shares those folders with every node through the worker
-API, on the same Tailscale address and with the same per-node keys. There is no SMB share or firewall rule.
+Some project imports read files that are not in git, by absolute path. A node without them fails in the middle of an
+import. So the PC shares those folders with its nodes through the worker API, on the same Tailscale address and with the
+same per-node keys. There is no SMB share or firewall rule.
 
-- **Profile:** `"assetRoots": ["E:\\lifeshare-scratch\\meshy_export"]` inside `workers.machines`. Fletchery copies the
-  list to `<state>\\asset_roots.json` and logs a line at start for any folder
-  that is missing or empty.
+- **Profile:** `"assetRoots": ["D:\\shared\\models"]` inside `workers.machines`. Fletchery copies the
+  list to `<state>\asset_roots.json` and logs a line at start for any folder that is missing or empty.
+- **Each node agrees:** its own config lists the folders it accepts. `"assetFolders": ["D:\\shared\\models"]` keeps a
+  folder at the same path; `"assetMap": {"D:\\shared\\models": "E:\\assets\\models"}` keeps it somewhere else. A shared
+  folder that is in neither is never written, and the import job stops with its name.
 - **API:** `/v1/assets/list` gives each folder's files with their size and SHA-256 (hashes are cached by size and
   modified time). `/v1/assets/read` gives one 4 MiB chunk of one file. It only serves files inside a shared folder,
   with no `..` and no other paths.
-- **Worker:** `node_worker.py` (version 2) mirrors each shared folder to the **same path** on the node, or to a path set
-  with `assetMap` in its config. It runs first in
+- **Worker:** `node_worker.py` mirrors each folder it accepts. It runs first in
   every job that needs it, as the step "Mirror the PC's asset folders", and also when the worker starts and every 15 minutes while it is idle (checking in every 30 s while it copies, so the node never looks offline), so a newly added node fills itself before
   its first import. Only missing or changed files are copied. Each file goes to `<name>.fletchery-part`, has its SHA-256
   checked, and then replaces the old copy. Nothing on the node is deleted. A worker running on the PC itself skips this.
@@ -82,32 +90,35 @@ API, on the same Tailscale address and with the same per-node keys. There is no 
 - **Always used:** the worker reports the label `cap:asset-sync`. When `assetRoots` is set, every import job needs that
   label, so an older worker never gets an import. If the mirror fails, the job fails before importing, with "Asset
   folders not mirrored, imports not started: <reason>".
-- **New asset folder:** add it to `assetRoots` . Nodes pick it up within 15
+- **New asset folder:** add it to `assetRoots`, and to `assetFolders` on each node. Nodes pick it up within 15
   minutes, or at their next import.
+
 ## Builds come back to the PC
 
 After a `package` job passes, the node zips the build and sends it to Fletchery in 4 MiB chunks over the worker API
-(`/v1/upload`, only for the node's own package job). Fletchery checks the SHA-256, keeps `<state>\\builds\\<Name>-<version>.zip`
-and unpacks it beside it, and the Builds tab points at that folder. If the copy fails, the build stays on the node and
+(`/v1/upload`, only for the node's own package job). Fletchery checks the SHA-256, keeps `<Name>-<version>.zip` in `builds.outDir`
+(default `<state>\\builds`) and unpacks it beside it. When that name is taken the job's number is added, so no build
+replaces another. A zip over `workers.machines.maxUploadGb` (50), or one the PC's disk has no room for, is refused. The Builds tab points at that folder. If the copy fails, the build stays on the node and
 the job still passes. `"uploadBuilds": false` in a node's config turns it off. For a build packaged before this existed:
 `python node_worker.py upload --config <file> --job <package job id> --folder <build folder>`.
+
 ## Keeping a machine's disk free
 
-A node has no Fletchery backend, so nothing cleaned the worktrees that sessions left on it (2026-11-16: SF-NODE-01's
-work drive reached 0 GB). Worker version 8 runs the same scratch retention as the PC (`scratch.py`, README "Session
-folders"). Copy `fletchery\scratch.py` beside `node_worker.py` and add to the worker's config:
+A node has no Fletchery backend, so nothing cleaned the worktrees that sessions left on it (on 2026-11-16 one
+node's work drive reached 0 GB). Worker version 8 runs the same scratch retention as the PC (`scratch.py`,
+[SCRATCH.md](SCRATCH.md)). Copy `fletchery\scratch.py` beside `node_worker.py` and add to the worker's config:
 
-    "scratchRoots": ["C:\\StoneNode", "E:\\lifeshare-scratch"],
+    "scratchRoots": ["D:\\scratch"],
     "scratchMode": "remove",                      # off, report, trim (default) or remove
-    "scratchKeep": ["LifeShareArt", "*rescue*"],  # folder names never touched
+    "scratchKeep": ["*rescue*"],                  # folder names never touched
     "scratchDisposable": ["*-builds"],            # plain folders listed once idle scratchRemoveDays (never removed)
     "scratchTrimHours": 24, "scratchRemoveDays": 7, "scratchMinFreeGB": 30
 
 The idle worker runs a pass when it starts and every hour, never during a job and never while a person's pause file
 exists. Under `scratchMinFreeGB` free on a root's drive, build output is trimmed after 2 idle hours instead of
 `scratchTrimHours`; nothing is ever removed sooner. In `remove` mode a clean, pushed worktree is first listed
-(`<workRoot>\fletchery\scratch-plan.json`), a day later moved to `lifeshare-quarantine` beside the root, and a week
-after that removed; a folder that is not a git checkout is never removed (README "Session folders"). The worker's own
+(`<workRoot>\fletchery\scratch-plan.json`), a day later moved to a quarantine folder beside the root, and a week
+after that removed; a folder that is not a git checkout is never removed. The worker's own
 `workRoot`, `buildsDir` and mirrored asset folders, `build-slots` and the quarantine are never entered. Receipts are
 in `<workRoot>\fletchery\scratch-retention.json`, and its `attention` list names the
 idle folders that still hold uncommitted or unpushed work. `python node_worker.py scratch --config <file>` runs one
@@ -120,6 +131,7 @@ the store only grew (81 GB here, 103 GB in a CI checkout, 2026-11-16). Every six
 a session could be writing to it), the worker removes `tmp_pack_*` files older than a
 day and the `.keep` markers of fetches that are no longer running, then runs `git gc --prune=now` at below-normal
 priority. Other `.keep` files, LFS storage and worktrees are never touched.
+
 ## Setting it up
 
 1. **Profile** (`workers` block):
@@ -131,22 +143,28 @@ priority. Other `.keep` files, LFS storage and worktrees are never touched.
    Fletchery restarts with it; the log says `machines: worker API on 100.64.0.10:8771`.
 2. **Add the node** on the PC:
    `python <install>\fletchery\machines.py --state-dir <state> add NODE-01`. Copy the key it prints.
-3. **On the node**, put the key in a file only the worker's account can read (e.g. `C:\FletcheryNode\keys\fletchery_node_key`),
-   copy `fletchery\node_worker.py` anywhere, and write its config:
+3. **Name the machine's queue** once, with `fletchery-queue.ps1 setup` ([QUEUE.md](QUEUE.md#set-up-a-machine-once)). A
+   machine that never runs other heavy work can say `"heavyLeaseFile": ""` in its config instead. Without either, the
+   worker checks in as paused and takes no job.
+4. **On the node**, put the key in a file only the worker's account can read (e.g. `C:\FletcheryNode\keys\fletchery_node_key`),
+   copy these files from `fletchery\` into one folder: `node_worker.py`, `machine_queue.py`, `FletcheryQueue.psm1`,
+   `fletchery-queue.ps1` and `scratch.py`, and for the reporter (step 5) `reporter.py`, `restart.py`, `jobwatch.py` and
+   `sysinfo.py`. Write the worker's config:
 
    ```json
    {"coordinator": "http://100.64.0.10:8771", "machine": "NODE-01",
     "keyFile": "C:\\FletcheryNode\\keys\\fletchery_node_key",
     "labels": ["os:windows", "ram:24", "unreal:5.8.4", "role:tests", "role:cook"],
-    "workRoot": "E:\\buildlane-node\\_work",
-    "repoUrl": "git@github.com:Stonefletcher-Productions-LLC/LifeShare.git",
-    "gitSshKey": "C:\\FletcheryNode\\keys\\lifeshare_deploy",
-    "engine": "E:\\UE_5.8",
-    "pauseFile": "E:\\GitHubRunner\\PAUSED-NODE",
+    "workRoot": "D:\\fletchery\\_work",
+    "repoUrl": "git@github.com:example/harbor.git",
+    "gitSshKey": "C:\\FletcheryNode\\keys\\harbor_deploy",
+    "engine": "D:\\UE_5.8",
+    "pauseFile": "C:\\FletcheryNode\\PAUSED",
     "recipes": ["checkout-only", "package"]}
    ```
 
-   The checkout is `<workRoot>\fletchery\LifeShare` (its own, so it never fights a GitHub runner's checkout).
+   Every key is described at the top of `node_worker.py`. The checkout is `<workRoot>\fletchery\harbor`: the
+   repository's name, or `checkoutName` (its own, so it never fights a GitHub runner's checkout).
    `python node_worker.py check --config <file>` signs in once and prints what the coordinator answers.
    `python node_worker.py install --config <file>` adds the task **Fletchery node worker** (current user,
    limited rights, below-normal priority, no administrator needed). It starts at sign-in, has no run-time limit, and
@@ -154,8 +172,26 @@ priority. Other `.keep` files, LFS storage and worktrees are never touched.
    `install` after copying a new `node_worker.py`: tasks from before 2026-11-29 were stopped by Windows after 72 hours
    and only came back at the next sign-in.
    The worker's own log is `<workRoot>\fletchery\worker.log`.
-4. **First job:** queue a `checkout-only` (or start a build on Builds) and watch the machine on the Builds tab and on
-   Live. Then install `reporter.py` on it too ([PORTAL.md](PORTAL.md#the-live-tab)).
+5. **First job:** queue a `checkout-only` (or start a build on Builds) and watch the machine on the Builds tab and on
+   Live. Then install `reporter.py` on it too ([PORTAL.md](PORTAL.md#each-machine-reports)).
+
+### Updating a machine
+
+Copy the new files over the old ones, all of them, then run `install` again. Coming from worker version 10 or older, do
+this first, on each machine, or its worker takes no job (nothing breaks, nothing runs):
+
+| In the worker's config | When |
+|---|---|
+| `setup -Folder <the queue folder in use>` on the machine ([QUEUE.md](QUEUE.md#moving-a-machine-that-already-has-a-queue)) | always, unless `heavyLeaseFile` is in the config |
+| `"engine"` | the node relied on the engine folder that used to be built in |
+| `"assetFolders"` | the PC shares asset folders with it |
+| `"restorePaths"` | jobs change tracked files that the project's own clean-up does not restore |
+| `"buildName"` | build folders should not be named after the repository |
+
+On the PC, in the profile: `workers.portal.live.people` (names in "needs-..." labels), `workers.portal.live.flow.buildQueues`
+(repositories whose build queue always shows), `workers.builds.publish.executable` when the program is not
+`Windows\<profile name>.exe`, and `workers.machines.allowPrivateNetwork` when `listen` is not a Tailscale address.
+`workers.heavyLeaseFile` is no longer read: the queue is named per machine.
 
 While `pauseFile` exists the node still checks in (it shows "paused on the node") but takes no new job.
 
@@ -186,9 +222,38 @@ per request. Build upload requests allow 8 MiB for the encoded chunk. Limits app
 | `/v1/assets/list`, `/v1/assets/read` | the shared asset folders (above) | files, or one chunk |
 | `/v1/report` | what the machine is doing, from `reporter.py` | `ok` |
 
+## What a running check is doing
+
+While a PR check holds a machine, the job view can say which step it is in. The project describes that in
+`.fletchery/progress.json`; every path is inside the checkout's `Saved` folder. The newest file wins.
+
+```json
+{"outputs": {"Logs/BuildContent.log": "Game data build", "Logs/BuildMaps.log": "Building game maps"},
+ "counts":  [{"folder": "Shots", "prefix": "Shot_", "suffix": ".png", "noun": "photo", "log": "shots.log", "label": "Map photos"}],
+ "runs":    [{"folder": "FlowTest", "prefix": "flow_", "files": ["host.log", "client.log"], "label": "Testing the menus"}]}
+```
+
+Only the labels and counts are sent, never file names or contents. Without the file the check still shows, without its
+step. `"progressFile"` in reporter.json names one file for every checkout on that machine.
+
+A long step can also show a count, such as "47 of 70". Say in reporter.json which log lines mean one finished item.
+This works for every job that holds the machine, not only a PR check. For an Unreal import whose script prints
+`MESH_TOTAL <n>` and then `MESH <name> ok=True` for each mesh:
+
+<!-- unreal progress -->
+```json
+{"progress": [{"stage": "Boat import", "folder": "Saved/Logs", "file": "ImportBoats*.log",
+               "line": "LogPython: (?:Warning: )?MESH (\\w+) ok=True", "total": "MESH_TOTAL (\\d+)",
+               "done": "\\]Log file closed", "quietLimitSeconds": 600}]}
+```
+
+`folder` is inside the job's own checkout. A name that group 1 of `line` has already caught is not counted twice.
+`total` is a number or a pattern, and may be left out. `failed` is a pattern too. `quietLimitSeconds` is how long the
+step may normally write nothing. Without `progress`, a machine still reports the job's processor use, but no counts.
+
 ## Restarting a machine
 
-Each machine's card on the Live tab has a **Restart** button (the window, and the phone when controls are on). A script
+Each machine's card on the Machines page has a **Restart** button (the window, and the phone when controls are on). A script
 or an agent does the same with `POST /api/machines/restart {"name": "<machine>", "force": false, "reason": "..."}` on
 the dashboard port (header `Origin: http://127.0.0.1:<port>`). Without `force` the request is refused while a live
 run holds the machine, so nobody ends a build by accident; the button asks first and then sends `force`.
@@ -204,7 +269,7 @@ How it reaches the machine (`fletchery/restart.py`):
 3. A request belongs to the boot it was made in. A machine that started after the request never gets it, so a restart
    cannot loop. A request nobody collects in 10 minutes is dropped.
 4. The first report after the boot marks the restart "back" with how long it took. A machine that is not back after
-   15 minutes is flagged on the Live tab.
+   15 minutes is flagged on the Machines page.
 
 The card says before you press whether the machine **signs in by itself** after a restart. A machine that does not
 comes back with its services (GitHub runners, the restart guard) but without anything that starts at sign-in: the
@@ -217,7 +282,7 @@ come back with nobody at it. `python fletchery\restart.py status` prints what th
 
 ### Restart when idle
 
-A machine that is running something offers two buttons. **Restart when idle** stops nothing: the request waits (up to 12 hours) until the machine reports that no build, runner job or slot hold is alive, and restarts it then. It can be withdrawn with **Cancel restart** while it waits. **Restart now** ends what is running. From a script: `POST /api/machines/restart {"name": "SF-NODE-01", "when_idle": true}`, and `{"name": ..., "cancel": true}` to withdraw.
+A machine that is running something offers two buttons. **Restart when idle** stops nothing: the request waits (up to 12 hours) until the machine reports that no build, runner job or slot hold is alive, and restarts it then. It can be withdrawn with **Cancel restart** while it waits. **Restart now** ends what is running. From a script: `POST /api/machines/restart {"name": "NODE-01", "when_idle": true}`, and `{"name": ..., "cancel": true}` to withdraw.
 
 ## A finished check that still holds a machine
 
@@ -230,8 +295,8 @@ run is kept from one look to the next. If every job of the latest attempt ended 
 machine has been held since before that, Live shows it under "Stuck or blocked" with what clears it. A job that waits
 or runs, or jobs that cannot be read, mean it is not flagged.
 
-If the machine signs in by itself after a restart, Fletchery restarts it, at most once in two hours per machine, and
-only when nothing is working on it on two looks in a row. Any of these counts as working and stops the restart:
+With `"autoUnjam": true` in the profile's `workers.portal.live` block, Fletchery restarts a machine that signs in by
+itself after a restart, at most once in two hours, and only when nothing is working on it on two looks in a row. Any of these counts as working and stops the restart:
 
 - GitHub shows one of the machine's runners as busy, or a job on it;
 - the machine reports a `Runner.Worker` process (a runner job, and everything that job started), or a compiler
@@ -241,41 +306,41 @@ only when nothing is working on it on two looks in a row. Any of these counts as
 An Unreal editor alone does not count: the editor a cancelled check left behind is what the restart clears. While
 something works there the machine stays flagged, the text says what was seen, and **Restart now** on its card still
 restarts it by hand. A machine that does not sign in by itself is flagged and never restarted from here.
-`"autoUnjam": false` in the profile's `workers.portal.live` block turns the restart off; the flag stays. Automatic
-re-runs wait for a machine in this state.
+Without `autoUnjam` (the default) Fletchery never restarts it by itself; the flag shows either way. Automatic re-runs,
+when they are on, wait for a machine in this state.
 
-### A process that cannot be ended still holds files (LifeShare #2530)
+### A process that cannot be ended still holds files
 
-The rule above misses a jam a *running* check hits: on 2026-11-23 a killed UnrealEditor-Cmd on the Gaming PC kept
-`Binaries\Win64\UnrealEditor-LSBoot.dll` of the PR checkout mapped and the next check sat 25 minutes in its checkout
-step. LifeShare's job now moves such a file to `<PR checkout>\Saved\StuckFiles\<utc stamp>\...` and goes on. The
+The rule above misses a jam a *running* check hits: on 2026-11-23 a killed UnrealEditor-Cmd kept a DLL of
+the PR checkout mapped and the next check sat 25 minutes in its checkout step. A project's job can move such a file to `<PR checkout>\Saved\StuckFiles\<utc stamp>\...` and go on. The
 reporter looks there every minute and counts the files it cannot open exclusively for writing: each one is held by a
 process that is still alive, and only a restart ends it. A machine that shows any for ten minutes is jammed, with the
 same rules as above (signs in by itself, once in two hours, nothing working on two looks in a row).
 
 The reporter finds the PR checkouts from `prCheckouts` in reporter.json, else from `PR_CHECKOUT_ROOT` in each PR
-runner's `.env` (written by LifeShare's `Tools\CI\InstallPrRunner.ps1`).
+runner's `.env`.
 
 ### How a restart is asked for
 
 Automatic restarts are always **when idle**: a running build is never ended. A lease whose process is gone does not
 count as running.
 
-**Someone's PC** (the reporter says `attended`: `"attended": true` in reporter.json, or LifeShare's game throttle runs
-there) is restarted only when nobody uses it: no keyboard or mouse input for 30 minutes in the signed-in session and
-none of the games the game throttle watches (`yieldTo` in the lease folder's machine.json, else its defaults) running.
+**Someone's PC** (the reporter says `attended`: `"attended": true` in reporter.json, or a game throttle script writes
+`game-throttle.last` in the queue folder) is restarted only when nobody uses it: no keyboard or mouse input for 30 minutes in the signed-in session and
+none of its games (`yieldTo` in the queue folder's machine.json, else a short built-in list) running.
 Input that cannot be read counts as in use. Until then the jam stays flagged and the machine's card says
-"Waiting until you are away" and why. Other machines (SF-NODE-01) restart when idle as before.
+"Waiting until you are away" and why. Other machines restart when idle as before.
 
 ## A waiting check that was cancelled and never put back
 
+This is off unless the profile's `workers.portal.live` block says `"autoRequeue": true`.
+
 `requeue.py` looks every five minutes. GitHub starts nothing by itself after a cancel, so a check that something
-cancelled while it waited for a machine, meaning to re-queue it, stays gone if that something fails (LifeShare #2542:
+cancelled while it waited for a machine, meaning to re-queue it, stays gone if that something fails (it happened to
 nine builds, both machines idle for 48 minutes). A check is re-queued when it was cancelled at least ten minutes ago,
 is the newest check on the current commit of an open PR with auto-merge on, and its build never got a machine. A build
 that was running when it was cancelled is never restarted. While a "Tip fix first" run is under way nothing is
 re-queued: that run puts back what it moved. One check is re-queued at most twice a day, five checks a round; what it
 did and what it left alone is in `requeue.json` in the state folder and in the log ("re-queue: ...").
 
-To keep one PR's check from coming back, turn its auto-merge off or make it a draft. `"autoRequeue": false` in the
-profile's `workers.portal.live` block turns the whole thing off.
+To keep one PR's check from coming back, turn its auto-merge off or make it a draft.

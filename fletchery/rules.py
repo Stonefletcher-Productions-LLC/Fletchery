@@ -154,8 +154,10 @@ def base_health(store, repo: str, branch: str, *, required=None, prs=(), issues=
     out["fixes"] = fixes[:5]
     out["issues"] = [{"number": i.get("number"), "title": i.get("title"), "url": i.get("url")} for i in red_issues][:3]
     failing = {n.lower() for n in head["red"]}
-    out["held"] = sum(1 for p in prs if p.get("base") == branch and not p.get("draft")
-                      and failing & {str(n).lower() for n in (p.get("checks") or {}).get("failed") or []})
+    held = [p for p in prs if p.get("base") == branch and not p.get("draft")
+            and failing & {str(n).lower() for n in (p.get("checks") or {}).get("failed") or []}]
+    out["held"] = len(held)
+    out["held_prs"] = [p["number"] for p in held if isinstance(p.get("number"), int)][:30]      # the pull requests counted
     return out
 
 
@@ -179,8 +181,8 @@ GENERIC_NOTE = re.compile(r"^(process completed with exit code|the job (was|has)
 
 
 # A check that ends with its own summary ("Gate failed: <command>", "Gate(s) failed: ...") names what failed there;
-# any other error lines it printed on the way are a passing self-test's deliberate failures (LifeShare's
-# TestPushWithLfs.ps1 prints fake "LFS upload failed" errors) or detail, and only confuse the base banner (2026-11-20).
+# any other error lines it printed on the way are a passing self-test's deliberate failures (one
+# that prints fake "LFS upload failed" errors, say) or detail, and only confuse the base banner.
 SUMMARY_NOTE = re.compile(r"^gate(\(s\)|s)? failed\b", re.I)
 # The interpreter in front of a gate's command says nothing: "Gate failed: "C:\Python315\python.exe" Tools/X.py" -> "Gate failed: Tools/X.py"
 _INTERPRETER = re.compile(r'(?i)("[^"]*[\\/](?:python[0-9.]*|pwsh|powershell|node)(?:\.exe)?"|(?:[A-Z]:)?[^\s"]*[\\/](?:python[0-9.]*|pwsh|powershell|node)\.exe)\s+')

@@ -44,7 +44,7 @@ class IssueCatalogTest(unittest.TestCase):
             "Studio/Game": [issue(1, "Fix checkout"), issue(2, "A PR", pull_request={}),
                             issue(3, "Build docs", "closed"),
                             issue(4, r"Runner stuck in C:\Users\person", labels=[{"name": "build"}],
-                                  assignees=[{"login": "alex"}])],
+                                  assignees=[{"login": "robin"}])],
             "Studio/Legacy": [issue(5, "Archived repo issue")],
         })
         second = GitHub([repository(10, "studio/game"), repository(40, "Studio/Tools")],
@@ -55,7 +55,7 @@ class IssueCatalogTest(unittest.TestCase):
         self.assertEqual(view["repositories"], ["Studio/Game", "Studio/Legacy", "Studio/Tools"])
         self.assertEqual(view["total"], 5)
         self.assertEqual(c.view("closed")["groups"][0]["issues"][0]["number"], 3)
-        rows = c.view(query="alex build")["groups"][0]["issues"]
+        rows = c.view(query="robin build")["groups"][0]["issues"]
         self.assertEqual([(r["number"], r["title"]) for r in rows], [(4, "Runner stuck in [a folder]")])
         self.assertEqual(rows[0]["url"], "https://github.com/Studio/Game/issues/4")
 

@@ -265,6 +265,18 @@ internal sealed class Backend
     }
 }
 
+internal static class Links
+{
+    // The address as Windows may open it, or null: an absolute https address with a host and no sign-in in it.
+    internal static string Web(string address)
+    {
+        Uri uri;
+        if (string.IsNullOrEmpty(address) || !Uri.TryCreate(address, UriKind.Absolute, out uri)) return null;
+        if (uri.Scheme != Uri.UriSchemeHttps || uri.Host.Length == 0 || uri.UserInfo.Length > 0) return null;
+        return uri.AbsoluteUri;
+    }
+}
+
 internal sealed class MainWindow : Form
 {
     private readonly Settings settings;
@@ -340,11 +352,11 @@ internal sealed class MainWindow : Form
             await web.EnsureCoreWebView2Async(env);
             web.CoreWebView2.Settings.IsStatusBarEnabled = false;
             web.CoreWebView2.Settings.AreDevToolsEnabled = true;
-            web.CoreWebView2.NewWindowRequested += (s, a) => { a.Handled = true; OpenExternal(a.Uri); };
+            web.CoreWebView2.NewWindowRequested += (s, a) => { a.Handled = true; OpenLink(a.Uri); };
             web.CoreWebView2.NavigationStarting += (s, a) =>
             {
-                // the app shows its own screens only; anything else opens in the default browser
-                if (!a.Uri.StartsWith(backend.Url, StringComparison.OrdinalIgnoreCase)) { a.Cancel = true; OpenExternal(a.Uri); }
+                // the app shows its own screens only; a web link opens in the default browser, anything else nowhere
+                if (!a.Uri.StartsWith(backend.Url, StringComparison.OrdinalIgnoreCase)) { a.Cancel = true; OpenLink(a.Uri); }
             };
             web.CoreWebView2.DocumentTitleChanged += (s, a) => { Text = web.CoreWebView2.DocumentTitle; };
         }
@@ -413,6 +425,14 @@ internal sealed class MainWindow : Form
         tray.ShowBalloonTip(8000);
     }
 
+    // A link from the page: Windows starts whatever program an address names, so only https ones are handed over.
+    private static void OpenLink(string address)
+    {
+        string web = Links.Web(address);
+        if (web != null) OpenExternal(web);
+    }
+
+    // The shell's own targets only (the local page, the log folder), never an address from the page.
     private static void OpenExternal(string target)
     {
         try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); } catch (Exception) { }

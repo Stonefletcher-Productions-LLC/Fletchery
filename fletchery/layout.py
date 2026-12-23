@@ -58,7 +58,7 @@ def clean(data) -> dict:
 
 
 def path_for(profile: Path | None, state_dir: Path) -> Path:
-    """`LifeShare.profile.json` -> `LifeShare.layout.json` beside it; no profile -> `layout.json` in the state folder."""
+    """`Harbor.profile.json` -> `Harbor.layout.json` beside it; no profile -> `layout.json` in the state folder."""
     if profile:
         name = profile.name
         stem = name[: -len(".profile.json")] if name.lower().endswith(".profile.json") else profile.stem

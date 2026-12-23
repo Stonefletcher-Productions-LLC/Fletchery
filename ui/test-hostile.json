@@ -1,0 +1,7 @@
+{
+ "about": "Test only, never in a screenshot: text and links that must come out as plain text, never as markup or a working link.",
+ "text": "<script>window.hacked = 1</script>",
+ "markup": "<img src=x onerror=\"window.hacked = 1\">",
+ "tag": "Compile failed in <Game>",
+ "link": "javascript:window.hacked=1"
+}

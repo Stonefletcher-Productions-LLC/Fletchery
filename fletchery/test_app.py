@@ -8,6 +8,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent))
 import app  # noqa: E402
@@ -81,6 +82,128 @@ class FakeMachines:
         return [kind] if on else []
 
 
+class DefaultsTests(unittest.TestCase):
+    """The helpers are off until the profile asks, and an older setup is told once which keys it lacks."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def start(self, old=True, portal=None, **merge):
+        if old and not (self.dir / "activity.jsonl").exists():
+            (self.dir / "activity.jsonl").write_text(json.dumps({"at": "x", "line": "started"}) + "\n", encoding="utf-8")
+        cfg = Config()
+        cfg.name, cfg.repo, cfg.state_dir = "Harbor", "example/harbor", self.tmp.name
+        cfg.merge_helper, cfg.portal = merge, portal if portal is not None else {}
+        a = app.App(cfg, log_print=lambda *x, **k: None)
+        return a, [r["line"] for r in a.lines if "Defaults changed" in r["line"]]
+
+    def test_the_helpers_run_only_when_the_profile_says_true(self):
+        keys = ("autoRerun", "autoRequeue", "autoUnjam")
+        for live, want in ((None, False), ({}, False), ({k: False for k in keys}, False), ({k: "yes" for k in keys}, False),
+                           ({k: True for k in keys}, True)):
+            a, _ = self.start(portal={} if live is None else {"live": live})
+            self.assertEqual([a.recheck.enabled, a.requeue.enabled, a.unjam.enabled], [want] * 3, live)
+        self.assertFalse(a.merge.setting("enabled"))
+
+    def test_an_older_setup_is_told_once_which_keys_to_set(self):
+        _, told = self.start()
+        text = " ".join(told)
+        for key in ("enabled", "fixChecks", "fixConflicts", "repos", "autoMerge", "mergeRepos", "budgetUntil", "autoRerun",
+                    "autoRequeue", "autoUnjam", "workers.mergeHelper", "workers.portal.live"):
+            self.assertIn(key, text)
+        self.assertTrue(all(len(x) <= 300 for x in told), [len(x) for x in told])      # the page shows 300 characters
+        a, _ = self.start()
+        self.assertEqual(sum("Defaults changed" in r["line"] for r in a.lines), len(told))    # not again
+
+    def test_a_new_setup_and_one_that_says_what_it_wants_hear_nothing(self):
+        self.assertEqual(self.start(old=False)[1], [])
+        (self.dir / "defaults-notice.json").unlink()
+        keys = {"autoRerun": True, "autoRequeue": False, "autoUnjam": False}
+        _, told = self.start(portal={"live": keys}, enabled=True, fixChecks=True, fixConflicts=True, repos="own", backend="subscription",
+                             autoMerge=True, mergeRepos=[{"repo": "example/harbor"}])
+        self.assertEqual(told, [])
+        (self.dir / "defaults-notice.json").unlink()
+        self.assertEqual(self.start(portal={"live": keys}, enabled=False)[1], [])
+
+
+class Switches(unittest.TestCase):
+    """The automatic repairs, switched from the page and saved in the profile."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.file = self.dir / "Harbor.json"
+        self.data = {"name": "Harbor", "workers": {"mergeHelper": {"budgetUsd": 40.0}, "portal": {"hosts": ["pc.example"], "live": {"interval": 30, "autoUnjam": False}}},
+                     "later": [1, "é"]}
+        self.put(json.dumps(self.data, indent=4, ensure_ascii=False) + "\n")
+
+    def put(self, text, encoding="utf-8", newline="\n"):
+        with open(self.file, "w", encoding=encoding, newline=newline) as f:
+            f.write(text)
+
+    def start(self):
+        cfg = Config.load(self.file)
+        cfg.name, cfg.repo, cfg.state_dir = "Harbor", "example/harbor", str(self.dir / "state")
+        self.app = app.App(cfg, log_print=lambda *a, **k: None)
+        return self.app.actions()["/api/automation"]
+
+    def test_only_that_switch_changes(self):
+        for encoding, newline in (("utf-8", "\n"), ("utf-8-sig", "\r\n")):
+            self.put(json.dumps(self.data, indent=4, ensure_ascii=False) + "\n", encoding, newline)
+            before, act = self.file.read_bytes(), self.start()
+            self.assertEqual([getattr(self.app, n).enabled for n in ("recheck", "unjam", "requeue")], [False] * 3)
+            self.assertTrue(self.app.status()["automation_can_set"])
+            self.assertEqual(act({"name": "recheck", "enabled": True, "_from": "the window"}), {"name": "recheck", "enabled": True})
+            self.assertEqual([getattr(self.app, n).enabled for n in ("recheck", "unjam", "requeue")], [True, False, False])
+            want = json.loads(json.dumps(self.data))
+            want["workers"]["portal"]["live"]["autoRerun"] = True
+            text = (json.dumps(want, indent=4, ensure_ascii=False) + "\n").replace("\n", newline)
+            self.assertEqual(self.file.read_bytes(), text.encode(encoding))      # order, spacing, line ends and letters too
+            self.assertEqual((self.dir / "state" / "profile-before-switch.json").read_bytes(), before)
+            act = self.start()
+            self.assertTrue(self.app.recheck.enabled)                            # it stays on after a restart
+            act({"name": "recheck", "enabled": False})
+            self.assertFalse(self.app.recheck.enabled)
+            self.assertIs(json.loads(self.file.read_text(encoding="utf-8-sig"))["workers"]["portal"]["live"]["autoRerun"], False)
+        self.assertIn("automatic repair: recheck turned off (from the window)", [r["line"] for r in self.app.lines])
+        self.assertEqual(list(self.dir.glob("*.tmp")), [])
+
+    def test_only_known_names_and_plain_answers(self):
+        act, before = self.start(), self.file.read_bytes()
+        for data in ({}, {"name": "merge", "enabled": True}, {"name": "autoRerun", "enabled": True}, {"name": ["recheck"], "enabled": True},
+                     {"name": "recheck"}, {"name": "recheck", "enabled": 1}, {"name": "recheck", "enabled": "true"}, {"name": "__class__", "enabled": True}):
+            with self.assertRaises(ValueError, msg=data):
+                act(data)
+        self.assertEqual(self.file.read_bytes(), before)
+
+    def test_a_profile_that_cannot_be_changed_safely_stays(self):
+        act = self.start()
+        for text in ("{", "[]", '{"workers": {}}', '{"workers": {"portal": {"live": false}}}', '{"workers": {"portal": {}}}',
+                     '{"workers": {"portal": {"port": 1, "port": 2}}}'):
+            self.put(text)
+            with self.assertRaises(ValueError, msg=text):
+                act({"name": "unjam", "enabled": True})
+            self.assertEqual((self.file.read_text(encoding="utf-8"), self.app.unjam.enabled), (text, False))
+        self.file.unlink()
+        with self.assertRaises(ValueError):
+            act({"name": "unjam", "enabled": True})
+        self.assertFalse(self.file.exists())
+        self.assertFalse(self.app.status()["automation_can_set"])
+
+    def test_without_a_profile_or_with_live_off_there_is_no_switch(self):
+        self.put('{"workers": {"portal": {"port": 8772, "live": false}}}')
+        self.start()
+        self.assertFalse(self.app.status()["automation_can_set"])
+        self.app.cfg._path = None
+        self.assertFalse(self.app.status()["automation_can_set"])
+        with self.assertRaises(ValueError):
+            self.app.actions()["/api/automation"]({"name": "unjam", "enabled": True})
+
+
 class AppTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -104,6 +227,19 @@ class AppTests(unittest.TestCase):
         s = self.app.status()
         self.assertEqual((s["version"], len(s["version"])), (app.code_fingerprint()[:8], 8))
         self.assertTrue(s["started"])
+
+    def test_the_quarantine_settings_in_the_profile_count(self):
+        import scratch
+        profile = Path(self.tmp.name) / "p.json"
+        profile.write_text(json.dumps({"name": "Harbor", "workers": {"stateDir": self.tmp.name, "scratchRoots": ["x"], "scratchMode": "remove",
+            "scratchPlanHours": 48, "scratchQuarantineDir": "D:/kept", "scratchQuarantineDays": 14}}), encoding="utf-8")
+        seen = []
+        with patch.object(scratch, "retain", side_effect=lambda roots, **k: seen.append(k) or {"checked_at": "", "mode": k["mode"], "error": "",
+                          "freed_bytes": 0, "trimmed": [], "quarantined": [], "removed": []}):
+            for cfg in (Config.load(profile), self.app.cfg):
+                cfg.scratch_roots = ["x"]
+                app.App(cfg, log_print=lambda *a, **k: None)._scratch()
+        self.assertEqual([(k["plan_hours"], k["quarantine_dir"], k["quarantine_days"]) for k in seen], [(48, "D:/kept", 14), (24, "", 7)])
 
     def test_machine_controls_need_build_machines(self):
         for path in ("/api/jobs/cancel", "/api/jobs/retry", "/api/machines/pause", "/api/machines/hold"):

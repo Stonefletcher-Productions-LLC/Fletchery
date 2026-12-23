@@ -7,12 +7,18 @@ back as commit statuses.
 
 It reads the same `.github/workflows/*.yml` files GitHub would. You do not keep a second pipeline.
 
+> **Warning: a job here runs on your PC as you.** It can read your files, use your GitHub sign-in and reach your
+> network; nothing is thrown away afterwards, as it is on GitHub's machines. Whoever can push a branch to the
+> repository can run code on this PC, so use it only for repositories where you trust everyone who can.
+> Pull requests from forks are never run, not even their `pull_request_target` workflows: run those on GitHub's
+> hosted machines. For a public repository, prefer hosted machines altogether.
+
 ## What it does
 
 - **Triggers.** It checks GitHub every minute (`pollSeconds`). Supported triggers:
   - `push`, with `branches` and `paths` filters
-  - `pull_request` (opened, synchronize, reopened, ready_for_review, labeled)
-  - `pull_request_target`
+  - `pull_request` (opened, synchronize, reopened, ready_for_review, labeled), for branches of the repository itself
+  - `pull_request_target`, the same
   - `schedule` (cron in UTC; a missed minute fires once, not as a backlog)
   - `workflow_run` (requested, in_progress, completed)
   - `workflow_dispatch`
@@ -34,6 +40,8 @@ It reads the same `.github/workflows/*.yml` files GitHub would. You do not keep 
   - `setup-*` use the tools already installed on the PC.
   - `cache` always misses.
 - **A local GitHub API.** Jobs get `GITHUB_API_URL` pointing at the runner (`127.0.0.1`).
+  - The address holds a random token, new at each start (`http://127.0.0.1:<port>/<token>`). Requests without it, or
+    sent to another host name, are refused. Use `GITHUB_API_URL` as it is, never a fixed `127.0.0.1` address.
   - Most calls are forwarded to GitHub unchanged.
   - The runner answers the Actions endpoints itself: workflow dispatch, runs, run attempts, jobs, logs,
     artifacts, cancel and re-run. Scripts that dispatch a workflow, or check a run's identity and
@@ -156,4 +164,6 @@ node runner\test\TestRunner.cjs
 
 The tests cover the expression engine, cron, filters and zip handling, plus an end-to-end run against a
 fake GitHub: push, PR, schedule with cancel-in-progress, `workflow_run`, a dispatch from a job and from
-a comment, artifacts through the local API, local check runs, statuses and shadow-mode write refusal.
+a comment, artifacts through the local API, local check runs, statuses and shadow-mode write refusal. They also
+check what must be refused: a fork's pull request, a local API request without the token, an artifact that leaves its
+folder.

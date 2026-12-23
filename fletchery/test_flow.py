@@ -105,7 +105,7 @@ class FlowTest(unittest.TestCase):
         self.f = flow.Flow(self.s)
 
     def test_counts_last_merge_and_lead_time(self):
-        self.s.merges("Acme/Game", [pr(1, 20, 80), pr(2, 50, 170), pr(3, 60 * 5, 60 * 6, base="Test-Staging")])
+        self.s.merges("Acme/Game", [pr(1, 20, 80), pr(2, 50, 170), pr(3, 60 * 5, 60 * 6, base="staging")])
         self.s.merges("Acme/Tool", [pr(7, 60 * 30, 60 * 31)])
         out = self.f.compute(["Acme/Game", "Acme/Tool"], {"Acme/Game": 2}, NOW)
         g = out["repos"]["Acme/Game"]
@@ -113,7 +113,7 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(g["merges_day"], 3)
         self.assertEqual(sum(g["hours"]), 3)
         self.assertEqual(g["hours"][23], 2)
-        self.assertEqual({(x["base"], x["number"]) for x in g["last"]}, {("main", 1), ("Test-Staging", 3)})
+        self.assertEqual({(x["base"], x["number"]) for x in g["last"]}, {("main", 1), ("staging", 3)})
         self.assertEqual(g["since_merge"], 20 * 60)
         self.assertEqual(g["lead_p50"], 60 * 60)
         self.assertEqual(g["verdict"]["state"], "moving")
@@ -133,9 +133,9 @@ class FlowTest(unittest.TestCase):
         self.s.jobs("Acme/Game", run, [{"id": i, "status": "completed", "conclusion": "success",
                                         "created_at": at(100), "started_at": at(100 - w), "completed_at": at(1)}
                                        for i, w in enumerate([1, 2, 3, 4, 50])])
-        self.s.merges("Acme/Game", [pr(1, 10, 20, base="Test-Staging")])
+        self.s.merges("Acme/Game", [pr(1, 10, 20, base="staging")])
         self.s.runs("Acme/Game", [
-            {"id": 10 + i, "status": "completed", "conclusion": c, "event": "push", "head_branch": "Test-Staging",
+            {"id": 10 + i, "status": "completed", "conclusion": c, "event": "push", "head_branch": "staging",
              "created_at": at(200), "updated_at": at(100)} for i, c in enumerate(["success", "failure", "success", "cancelled"])])
         self.s.runs("Acme/Game", [{"id": 30, "status": "completed", "conclusion": "failure", "event": "push",
                                    "head_branch": "some-feature", "created_at": at(200), "updated_at": at(100)}])
@@ -152,7 +152,7 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(g["verdict"]["state"], "idle")
 
     def test_build_wait_uses_real_pr_job_times_and_observed_attempts(self):
-        repo = "Acme/LifeShare"
+        repo = "Acme/Harbor"
         run = {"id": 1, "name": "#12 Bus lines", "path": ".github/workflows/pr-check.yml", "event": "pull_request", "created_at": at(220)}
         job = {"id": 1, "name": store.PR_BUILD, "status": "completed", "conclusion": "success",
                "runner_name": "node", "created_at": at(110), "started_at": at(100), "completed_at": at(70)}
@@ -161,6 +161,10 @@ class FlowTest(unittest.TestCase):
                                 {**job, "id": 5, "name": "Cheap checks"}, {**job, "id": 6, "runner_name": ""},
                                 {**job, "id": 7, "conclusion": "cancelled"}])
         self.s.jobs(repo, {**run, "event": "push"}, [{**job, "id": 8}])
+        self.assertEqual(self.f.compute(["Acme/Quiet"], {}, NOW)["all"]["build_queues"], [])
+        always = flow.Flow(self.s, {"buildQueues": ["acme/quiet"]})     # shown on a day without builds too
+        self.assertEqual(always.compute(["Acme/Quiet"], {}, NOW)["all"]["build_queues"][0]["samples"], 0)
+
         def build(current):
             return self.f.compute([repo], {}, NOW, build_queues={repo: current})["all"]["build_queues"][0]
         b = build({"times": [NOW - 1200, NOW - 2400]})

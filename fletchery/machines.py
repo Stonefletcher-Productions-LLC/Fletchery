@@ -11,7 +11,10 @@ names one of the node's own recipes (node_worker.RECIPES) plus checked parameter
 
 Profile (workers.machines):
     {"listen": "100.64.0.10:8771",            # the worker API: the coordinator's Tailscale address, never 0.0.0.0
-     "assetRoots": ["E:\\lifeshare-scratch\\meshy_export"]}   # PC folders every node mirrors (same path)
+     "assetRoots": ["D:\\shared\\models"],     # PC folders nodes mirror; each node lists the ones it accepts
+     "maxUploadGb": 50,                        # the largest build zip a node may send back
+     "allowPrivateNetwork": false}             # true: also accept another private address, such as 192.168.1.10. The
+                                               # API is plain HTTP; Tailscale encrypts it, an ordinary network does not
 
 A machine also reports what it is doing between jobs (reporter.py, POST /v1/report with the same key): the Live tab
 shows it.
@@ -45,9 +48,11 @@ import hmac
 import json
 import re
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
+import zipfile
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -64,10 +69,14 @@ MAX_ATTEMPTS = 2             # a lost job is queued again once, then fails
 MAX_JOB_BODY = 1024 * 1024  # log batches and structured build results
 MAX_UPLOAD_BODY = 8 * 1024 * 1024   # /v1/upload chunks (base64 of up to 4 MiB)
 JOB_BODY_LIMITS = {"/v1/log": MAX_JOB_BODY, "/v1/result": MAX_JOB_BODY, "/v1/upload": MAX_UPLOAD_BODY}
+TAILSCALE = ("100.64.0.0/10", "fd7a:115c:a1e0::/48")   # the addresses Tailscale gives out
+MAX_UPLOAD_GB = 50           # the largest build zip a node may send (workers.machines.maxUploadGb)
+UNPACK_FACTOR = 4            # and it may unpack to at most this many times that size
+DISK_RESERVE = 5 * 2**30     # a copied build never takes the last of the PC's disk
 UPLOAD_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.zip$")
 LOG_MAX_BYTES = 50 * 1024 * 1024
 # The lines of a job's log that mark its progress (Testing tab): the worker's own steps, the project script's sections
-# ("== Build LifeShareEditor") and each check's result ("PASS  RunSpecs (200s)"). Each is kept with the time it arrived.
+# ("== Build the editor") and each check's result ("PASS  RunSpecs (200s)"). Each is kept with the time it arrived.
 MARK = re.compile(r"^(##\[step\] .+|== .+|(PASS|FAIL|SKIP|WARN)\s+\S.*)$")
 STEP_END = re.compile(r"^##\[step\] (.+): exit (-?\d+)$")
 RESULT = re.compile(r"^(PASS|FAIL|SKIP|WARN)\s+(.+?)(?:\s+\(([^)]*)\))?\s*$")
@@ -77,8 +86,7 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
 LABEL = re.compile(r"^[A-Za-z0-9_.:+-]{1,64}$")
 # A worker that mirrors the PC's asset folders before an import (node_worker.sync_assets) says so with this label. When
-# the profile shares asset folders, an import job only goes to a node that carries it (Alex, 2026-11-13: "Ensure that
-# this is always going to be used"; #1681 failed because the node had no meshy_export).
+# the profile shares asset folders, an import job only goes to a node that carries it: without them it would fail there.
 ASSET_SYNC_LABEL = "cap:asset-sync"
 ASSET_ROOTS_FILE = "asset_roots.json"   # in the state folder, so `machines.py run` (a round's command) sees the profile
 ASSET_CHUNK = 4 * 1024 * 1024
@@ -93,7 +101,7 @@ RECIPES = {
     # Fetch the commit and show it: a quick way to check that a new machine's worker works end to end.
     "checkout-only": {"context": "", "labels": [], "min_ram_gb": 0, "timeout_minutes": 30},
 }
-# Each recipe is one kind of work. Alex can pause a single machine from a single kind (Building -> Machines).
+# Each recipe is one kind of work. A person can pause a single machine from a single kind (Building -> Machines).
 KIND = {"package": "builds", "checkout-only": "builds"}
 NODE_KINDS = ("builds",)
 BUILD_VERSION = re.compile(r"^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$")
@@ -137,9 +145,10 @@ def hash_key(key: str) -> str:
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
-def check_listen(listen: str) -> tuple[str, int]:
+def check_listen(listen: str, allow_private: bool = False) -> tuple[str, int]:
     """host:port for the worker API. A wildcard or public bind is refused: the API must only be on the private
-    network (the coordinator's Tailscale address) or this machine."""
+    network (the coordinator's Tailscale address) or this machine. Keys and builds travel over plain HTTP, so another
+    private address is refused unless the profile says workers.machines.allowPrivateNetwork."""
     host, _, port = (listen or "").rpartition(":")
     host = host.strip("[]")
     if not host or not port.isdigit():
@@ -151,11 +160,22 @@ def check_listen(listen: str) -> tuple[str, int]:
         ip = ipaddress.ip_address(host)
     except ValueError:
         raise ValueError(f"machines.listen must be an IP address, got {host!r}") from None
-    cgnat = ipaddress.ip_network("100.64.0.0/10")  # Tailscale's addresses
-    if not (ip.is_loopback or ip.is_private or ip in cgnat):
-        raise ValueError(f"machines.listen {host} is a public address; use the coordinator's Tailscale IP")
+    if ip.is_loopback or any(ip in net for net in map(ipaddress.ip_network, TAILSCALE)):
+        return host, int(port)
+    if not ip.is_private or ip.is_unspecified or ip.is_multicast or ip.is_link_local:
+        raise ValueError(f"machines.listen {host} is not a private address; use the coordinator's Tailscale IP")
+    if allow_private is not True:
+        raise ValueError(f"machines.listen {host} is not a Tailscale address, and the worker API is not encrypted by "
+                         "itself. Use the coordinator's Tailscale IP, or set workers.machines.allowPrivateNetwork to true "
+                         "on a network you trust")
     return host, int(port)
 
+
+
+def _inside(member: str) -> bool:
+    """A zip member that stays in the folder it is unpacked to."""
+    parts = member.replace("\\", "/").split("/")
+    return not member.startswith(("/", "\\")) and ":" not in member and ".." not in parts
 
 
 def claim_rank(requested_by: str) -> int:
@@ -165,10 +185,10 @@ def claim_rank(requested_by: str) -> int:
 
 
 def goes_first(requested_by: str) -> bool:
-    """A job that takes a node ahead of its local runs: a merge round's, or a build Alex scheduled. 2026-11-20: rounds
-    are retired, so only round jobs had this; build 0.4.6 (job 756) then sat queued for good while GitHub PR checks
-    held SF-NODE-01's heavy lease back to back. Now a build also gets the round marker (LaneGuard holds new local runs)
-    and holds the lease for its whole length once the current run ends."""
+    """A job that takes a node ahead of its local runs: a merge round's, or a build a person scheduled. Without
+    this a build sat queued for good while other runs held the node's queue back to back (2026-11-20). It gets the
+    priority marker (the Fletchery queue holds new ordinary runs back) and has the machine for its whole length once the
+    current run ends."""
     return claim_rank(requested_by) <= 1
 
 class Machines:
@@ -184,6 +204,8 @@ class Machines:
         self.repo = repo
         self.shadow = shadow
         self._lock = threading.RLock()
+        self._upload_lock = threading.Lock()
+        self.max_upload_gb = MAX_UPLOAD_GB
         self._partial: dict[int, str] = {}   # a job's last log line while it is still arriving
         self._steps_cache: dict[int, tuple] = {}
         with self._db() as db:
@@ -265,54 +287,92 @@ class Machines:
                               requested_by[:100], max(0, int(pr or 0))))
             return int(cur.lastrowid)
 
-    # ---- builds copied back from a node (Alex, 2026-11-12: the 0.4.0 zip on the PC was empty) ----
+    # ---- builds copied back from a node ----
     def upload_dir(self) -> Path:
         return Path(getattr(self, "builds_dir", "") or self.dir / "builds")
 
+    def received(self, job_id: int) -> dict | None:
+        """The build this job sent back: {"path", "zip"}, or None. Kept by job, because a folder on this PC may have the
+        same name and hold another build."""
+        with self._db() as db:
+            row = db.execute("SELECT value FROM meta WHERE key=?", (f"upload:{int(job_id)}",)).fetchone()
+        return json.loads(row["value"]) if row else None
+
+    def _room(self, root: Path, need: int) -> None:
+        if shutil.disk_usage(root).free - need < DISK_RESERVE:
+            raise ValueError(f"not enough free disk space on the PC for this build ({need / 2**30:.1f} GiB more)")
+
     def upload(self, machine: str, job_id: int, name: str, offset: int, chunk: bytes, done: bool,
                sha256: str = "") -> dict:
-        """Write one chunk of a packaged build that `machine` made in job `job_id`. On the last chunk check the size
-        and SHA-256, keep <name> and unpack it beside it (<name without .zip>, or with the job id when that folder
-        already has files)."""
-        import hashlib
-        import zipfile
+        """Write one chunk of the packaged build that `machine` makes in job `job_id`. On the last chunk check the size
+        and SHA-256, keep the zip and unpack it beside it. A job sends one build, and never touches another one's: when
+        <name> or its folder is taken, the job id is added to both."""
         if not UPLOAD_NAME.match(name or ""):
             raise ValueError("bad build name")
         job = self.job(job_id)
         if not job or job["machine"] != machine or job["recipe"] != "package":
             raise PermissionError("only the node that packaged a build can send it")
+        have = self.received(job_id)
+        if have:   # its last answer got lost on the way: the build is here
+            return {"ok": True, **have}
+        if job["state"] == "queued":       # finished is fine: `node_worker.py upload` sends a build by hand later
+            raise PermissionError("that job is waiting for a machine")
+        limit = int(float(self.max_upload_gb) * 2**30)
         root = self.upload_dir()
         root.mkdir(parents=True, exist_ok=True)
-        part = root / (name + f".part-{job_id}")
+        part = root / f"job-{int(job_id)}.part"
+        if offset == 0:
+            for old in root.glob("job-*.part"):    # what a node never finished sending
+                if old != part and time.time() - old.stat().st_mtime > 3 * 86400:
+                    old.unlink(missing_ok=True)
         with self._lock:
             size = part.stat().st_size if part.exists() else 0
             if offset != size:
                 return {"ok": False, "offset": size}  # the node resends from here
+            if size + len(chunk) > limit:      # the part stays, so a node that tries again hears the same and gives up
+                raise ValueError(f"the build is larger than {self.max_upload_gb:g} GB (workers.machines.maxUploadGb)")
+            self._room(root, len(chunk))
             with open(part, "ab") as f:
                 f.write(chunk)
         if not done:
             return {"ok": True, "offset": size + len(chunk)}
-        h = hashlib.sha256()
-        with open(part, "rb") as f:
-            for block in iter(lambda: f.read(1 << 20), b""):
-                h.update(block)
-        if sha256 and h.hexdigest() != sha256.lower():
-            part.unlink(missing_ok=True)
-            raise ValueError("the copy does not match the node's file; send it again")
-        final = root / name
-        final.unlink(missing_ok=True)
-        part.replace(final)
-        folder = root / name[:-4]
-        if folder.exists() and any(folder.iterdir()):
-            folder = root / f"{name[:-4]}-job{job_id}"
-        with zipfile.ZipFile(final) as z:
-            for member in z.namelist():  # no absolute paths or .. in a build zip
-                if member.startswith(("/", "\\")) or ".." in Path(member).parts:
-                    raise ValueError(f"unsafe path in the zip: {member}")
-            z.extractall(folder)
-        return {"ok": True, "path": str(folder), "zip": str(final)}
+        with self._upload_lock:   # one build is unpacked at a time, and a repeated last chunk finds the first one's answer
+            have = self.received(job_id)
+            if have:
+                return {"ok": True, **have}
+            h = hashlib.sha256()
+            with open(part, "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+            if h.hexdigest() != sha256.lower():
+                part.unlink(missing_ok=True)
+                raise ValueError("the copy does not match the node's file; send it again")
+            stem = name[:-4]
+            if (root / name).exists() or ((root / stem).exists() and any((root / stem).iterdir())):
+                stem = f"{stem}-job{int(job_id)}"
+            folder, final = root / stem, root / f"{stem}.zip"
+            if final.exists() or (folder.exists() and any(folder.iterdir())):
+                raise ValueError(f"{stem} is already on the PC")
+            try:
+                with zipfile.ZipFile(part) as z:
+                    if any(not _inside(m.filename) for m in z.infolist()):
+                        raise ValueError("unsafe path in the zip")
+                    unpacked = sum(m.file_size for m in z.infolist())
+                    if unpacked > limit * UNPACK_FACTOR:
+                        raise ValueError(f"the build unpacks to {unpacked / 2**30:.0f} GiB, which is over the limit")
+                    self._room(root, unpacked)
+                    z.extractall(folder)
+            except (ValueError, OSError, zipfile.BadZipFile) as e:   # only what this job wrote goes away
+                shutil.rmtree(folder, ignore_errors=True)
+                raise ValueError(f"the build could not be unpacked: {e}") from None
+            part.replace(final)
+            have = {"path": str(folder), "zip": str(final)}
+            with self._lock, self._db() as db:
+                db.execute("INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                           (f"upload:{int(job_id)}", json.dumps(have)))
+            return {"ok": True, **have}
 
-    # ---- asset folders nodes mirror from this PC (Alex, 2026-11-13: a permanent way to share files with nodes) ----
+    # ---- asset folders nodes mirror from this PC ----
     def set_asset_roots(self, roots) -> list[str]:
         """Keep the profile's workers.machines.assetRoots in the state folder: the worker API serves them and a round's
         `machines.py run` checks them before it queues an import."""
@@ -434,7 +494,7 @@ class Machines:
     def claim(self, machine: str, rounds_only: bool = False) -> dict | None:
         """The first queued job this node can run: every label it needs is one of the node's, and the node has the
         RAM. Merge-round jobs go first (a round waits on them), then builds, then PR checks and the rest, oldest first
-        within each (Alex, 2026-11-12: "nodes merge with crit prio"). A node runs one job at a time."""
+        within each. A node runs one job at a time."""
         with self._lock, self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             try:
@@ -452,9 +512,9 @@ class Machines:
                         continue
                     if rounds_only and claim_rank(row["requested_by"]) != 0:
                         # The node is busy with a local run: only a merge round's job waits for it (#208). A build is
-                        # not handed out yet: its worker would stop waiting after 30 min and run beside the local run
-                        # (job 756, 2026-11-20: Package ran next to PR check #2417 on SF-NODE-01). round_waiting keeps
-                        # LaneGuard's marker up instead, so the build is claimed the moment the lease frees.
+                        # not handed out yet: an older worker stops waiting after 30 min and runs beside the local run.
+                        # round_waiting keeps the priority marker up instead, so the build is claimed the moment the
+                        # machine is free.
                         continue
                     if set(json.loads(row["labels"])) <= have and float(row["min_ram_gb"] or 0) <= float(m["ram_gb"] or 0):
                         t = now()
@@ -473,9 +533,9 @@ class Machines:
 
     def round_waiting(self, machine: str) -> bool:
         """A merge round's job is queued that this node could take (labels, RAM, not paused by a person for that
-        kind). The node is told so while it is held off (its heavy lease taken by a local run), and it writes a
-        marker beside the lease that makes the next local LaneGuard run wait its turn: the round goes first
-        (Alex, 2026-11-11, Fletchery #162; 2026-11-16, rounds 213-215 starved by back-to-back local runs)."""
+        kind). The node is told so while it is held off (another run has the machine), and it writes the
+        Fletchery queue's priority marker, so the next ordinary run waits its turn: back-to-back local runs would
+        otherwise starve it."""
         with self._db() as db:
             m = db.execute("SELECT labels, ram_gb FROM machines WHERE name=? AND revoked IS NULL", (machine,)).fetchone()
             if not m:
@@ -822,9 +882,9 @@ def check_params(recipe: str, params: dict) -> dict:
 
 # ---- the worker API ----
 class WorkerApi:
-    def __init__(self, machines: Machines, listen: str, log=print):
+    def __init__(self, machines: Machines, listen: str, log=print, allow_private: bool = False):
         self.machines = machines
-        self.host, self.port = check_listen(listen)
+        self.host, self.port = check_listen(listen, allow_private)
         self.log = log
         self.server: ThreadingHTTPServer | None = None
         self._fails: dict[str, list[float]] = {}
@@ -977,13 +1037,17 @@ class Coordinator:
         out_dir = ((getattr(cfg, "builds", None) or {}).get("outDir") or "")
         if out_dir:   # builds copied back from a node land where Builds says they do (audit 2026-11-18: it was ignored)
             self.machines.builds_dir = out_dir
+        try:
+            self.machines.max_upload_gb = max(0.1, float(conf.get("maxUploadGb") or MAX_UPLOAD_GB))
+        except (TypeError, ValueError):
+            log("machines: workers.machines.maxUploadGb is not a number; using the default")
         self.started = now()
         roots = self.machines.set_asset_roots(conf.get("assetRoots") or [])
         for r in self.machines.missing_asset_roots():
             log(f"machines: shared asset folder {r} is missing or empty on this PC; node imports will refuse to start")
         if roots:
             log(f"machines: nodes mirror {', '.join(roots)} before imports")
-        self.api = WorkerApi(self.machines, conf["listen"], log) if conf.get("listen") else None
+        self.api = WorkerApi(self.machines, conf["listen"], log, conf.get("allowPrivateNetwork") is True) if conf.get("listen") else None
         self._stop = threading.Event()
         self.error = ""
         self._api_up = False

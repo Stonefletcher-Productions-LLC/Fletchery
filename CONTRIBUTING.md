@@ -7,10 +7,9 @@ runners or an existing control already does it.
 ## Before you open a pull request
 
 1. Run the Python tests: `python -m pytest fletchery/test_*.py` (or each file with `python`). They need no network.
-2. Run the page checks: `npm ci --prefix ui`, then `FLETCHERY_BROWSER=<path to Chromium or Edge> node
-   ui/test-portal.cjs`. They serve the page from `ui/test-live-fixture.json`, never a live backend, and cover phone and
-   desktop layouts, light and dark, every control, folding cards and long lists, offline use and
-   read-only mode.
+2. Run the page checks: `npm ci --prefix ui`, then `FLETCHERY_BROWSER=<path to Chromium or Edge> npm
+   test --prefix ui` (Edge is used when it is not set). They serve the page from the made-up data in `ui/demo.cjs`, never a live backend, and cover
+   phone and desktop layouts, light and dark, every control, long lists, offline use and read-only mode.
 3. If the page changed, refresh the pictures: set `FLETCHERY_PORTAL_SHOTS` to a folder, run the page checks again and
    copy the shots the README uses into `docs/images/fletchery/`.
 4. Update the README and `docs/` in the same pull request when what people see or do changes.
@@ -39,4 +38,4 @@ This repository is meant to be safe to publish. Before you commit:
   `*.profile.json` outside `examples/`). Examples use placeholders: `100.64.0.10` for a Tailscale address,
   `your-pc.your-tailnet.ts.net`, `you@example.com`, `NODE-01`, `C:\Users\you`.
 - No real tailnet names, private IPs, email addresses or Windows user names in code, tests, docs or screenshots.
-  Screenshots come from the made-up fixture in `ui/test-live-fixture.json` (`docs/images/README.md`).
+  Screenshots come from the made-up data in `ui/demo.cjs` (`docs/images/README.md`).

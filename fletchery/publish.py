@@ -1,20 +1,20 @@
 """Downloadable builds: after a build finishes, zip it and put it on a private GitHub release, keeping only the newest few.
 
-Alex, 2026-11-13: "I want to be able to have you kick off a build, tell me when it's done, and then I can go on a
-different computer and download the build." The project repository is private, so a release on it is only visible to
+Start a build here, hear when it is done, then download it on another computer. The project repository is private, so a release on it is only visible to
 people with access to the repository: sign in to GitHub on any computer and download it from the release page.
 
 Turned on in the profile, in `workers.builds`:
     "publish": {"to": "github", "keep": 3}
 optional: "repo" (default: the project repository), "partGb" (largest zip, default 1.9: GitHub refuses release files
 of 2 GiB or more), "driveDir" (a folder that a sync app such as Google Drive for desktop uploads, e.g.
-"G:\\My Drive\\LifeShare Builds": the zips are moved there instead of deleted, and only the newest `keep` builds' zips
+"G:\\My Drive\\Harbor Builds": the zips are moved there instead of deleted, and only the newest `keep` builds' zips
 stay in it; share that folder once by link and every build in it can be downloaded without a GitHub account),
-"driveRemote" (preferred over driveDir: an rclone remote and folder, e.g. "gdrive:LifeShare Builds". The zips are uploaded
+"driveRemote" (preferred over driveDir: an rclone remote and folder, e.g. "gdrive:Harbor Builds". The zips are uploaded
 straight to Google Drive with `rclone copyto`, then checked there by size and MD5 before the build counts as copied, and
 older builds' zips are deleted from the remote beyond `keep`. Drive for desktop stalled for hours on a 1.9 GB zip on
 2026-11-14; rclone uploads in resumable chunks and retries. "rclone" names the binary, default "rclone"),
-"driveKeep" (how many builds stay on Drive, default `keep`; Alex 2026-11-15: two at most on Drive).
+"driveKeep" (how many builds stay on Drive, default `keep`),
+"executable" (the program in the package to start, for the download instructions; default "Windows\\<profile name>.exe").
 
 What happens to a finished build (`publish` on its row):
     zipping    the package folder is zipped without debug symbols (*.pdb) or Saved folders (logs, saves and settings
@@ -64,7 +64,7 @@ def files_to_ship(folder: Path) -> list[Path]:
 def make_zips(folder: Path, dest: Path, stem: str, part_bytes: int) -> list[Path]:
     """Zip `folder` into dest/<stem>.zip, or <stem>-part1.zip, -part2.zip ... when one zip would reach `part_bytes`.
     Each part is a whole zip: unzipping every part into one folder gives the whole build. Paths inside start with the
-    folder's own name (LifeShare-0.4.0/Windows/LifeShare.exe)."""
+    folder's own name (Harbor-0.4.0/Windows/Harbor.exe)."""
     dest.mkdir(parents=True, exist_ok=True)
     for old in dest.glob(f"{stem}*.zip"):
         old.unlink()
@@ -97,9 +97,10 @@ def make_zips(folder: Path, dest: Path, stem: str, part_bytes: int) -> list[Path
 
 
 def notes(row: dict, zips: list[Path]) -> str:
-    how = ("Download the zip and unzip it, then run `Windows\\LifeShare.exe`." if len(zips) == 1 else
+    program = str(row.get("executable") or f"Windows\\{row.get('name') or 'Build'}.exe")
+    how = (f"Download the zip and unzip it, then run `{program}`." if len(zips) == 1 else
            f"Download all {len(zips)} parts and unzip each one into the same folder (they fill in different files), "
-           "then run `Windows\\LifeShare.exe`.")
+           f"then run `{program}`.")
     tests = " with the Full tests first" if row.get("tests") == "full" else ""
     return (f"Packaged build {row['version']} of `{row['ref']}` at {row['sha']}{tests}, made by Fletchery on "
             f"{row.get('machine') or 'this PC'} (finished {row.get('finished') or '?'}).\n\n{how}\n\n"

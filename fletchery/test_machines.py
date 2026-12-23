@@ -1,4 +1,7 @@
 """Machines: the node registry, the job queue, the worker API and the node worker, end to end on this machine."""
+import os
+import hashlib
+import zipfile
 import io
 import json
 import subprocess
@@ -8,8 +11,11 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from email.message import Message
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+os.environ["ProgramData"] = tempfile.mkdtemp(prefix="fletchery-test-")   # never this machine's own queue setting
+for _name in [n for n in os.environ if n.startswith(("FLETCHERY_QUEUE_", "LS_"))]:
+    del os.environ[_name]
 sys.path.insert(0, str(Path(__file__).parent))
 import machines  # noqa: E402
 import node_worker  # noqa: E402
@@ -54,12 +60,12 @@ class RegistryTests(Base):
         self.assertFalse(self.m.authenticate("NODE-01", key))
 
     def test_a_build_goes_first_on_a_node_held_by_a_local_run(self):
-        # 2026-11-20, job 756: GitHub PR checks held SF-NODE-01's lease back to back and only round jobs (retired)
+        # 2026-11-20, job 756: other runs held a node's queue back to back and only round jobs (retired)
         # could be claimed meanwhile, so the scheduled build never started.
         self.node()
         other = self.m.enqueue("checkout-only", SHA, {}, requested_by="PR check")
         build = self.m.enqueue("package", SHA, BUILD, requested_by="build 0.4.5")
-        self.assertTrue(self.m.round_waiting("NODE-01"))   # the node keeps LaneGuard's marker: local runs wait
+        self.assertTrue(self.m.round_waiting("NODE-01"))   # the node keeps the priority marker: local runs wait
         # Not handed out while the local run holds the node (it would run beside it); claimed once the lease is free.
         self.assertIsNone(self.m.claim("NODE-01", rounds_only=True))
         got = self.m.claim("NODE-01")
@@ -85,6 +91,16 @@ class RegistryTests(Base):
         for bad in ("0.0.0.0:8771", "[::]:8771", ":8771", "8.8.8.8:8771", "example.com:8771", "100.64.0.10"):
             with self.assertRaises(ValueError, msg=bad):
                 check_listen(bad)
+
+    def test_an_ordinary_private_address_needs_the_profile_to_say_so(self):
+        self.assertEqual(check_listen("[fd7a:115c:a1e0::5]:8771"), ("fd7a:115c:a1e0::5", 8771))
+        for lan in ("192.168.1.10:8771", "10.0.0.5:8771", "172.16.0.9:8771", "[fd00::1]:8771"):
+            with self.assertRaisesRegex(ValueError, "allowPrivateNetwork", msg=lan):
+                check_listen(lan)
+            check_listen(lan, True)
+        for never in ("8.8.8.8:8771", "0.0.0.0:8771", "169.254.1.1:8771"):
+            with self.assertRaises(ValueError, msg=never):
+                check_listen(never, True)
 
 
 class QueueTests(Base):
@@ -352,62 +368,155 @@ class RoundMarkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             lease = Path(d) / "heavy.json"
             cfg = {"machine": "NODE-01", "heavyLeaseFile": str(lease)}
-            marker = node_worker.round_marker_path(cfg)
-            self.assertEqual(marker, Path(d) / "heavy.round-waiting.json")
+            marker = Path(d) / "heavy.round-waiting.json"
             node_worker.mark_round(cfg, True, "a merge round job is queued for this machine")
             self.assertEqual(json.loads(marker.read_text(encoding="utf-8"))["machine"], "NODE-01")
-            self.assertFalse(lease.exists(), "the marker never touches the lease itself")
+            self.assertFalse(lease.exists(), "the marker never touches the hold itself")
             node_worker.mark_round(cfg, False)
             self.assertFalse(marker.exists())
             node_worker.mark_round(cfg, False)   # already gone: no error
-            off = {"roundMarkerFile": "", "heavyLeaseFile": str(lease)}
-            self.assertIsNone(node_worker.round_marker_path(off))
-            node_worker.mark_round(off, True)
+            node_worker.mark_round({**cfg, "roundMarkerFile": ""}, True)
             self.assertFalse(marker.exists(), "an empty roundMarkerFile switches the marker off")
 
 
-class RoundLeaseTests(unittest.TestCase):
-    """2026-11-16, rounds 213-216: NODE-01 has no heavyLeaseFile, so each step of a round job took the lease on its
-    own and local RunSpecs runs got in between (ImportAudio, BuildContent: NO RESULT). A round job now holds it whole."""
+class TurnTests(unittest.TestCase):
+    """Every job holds the machine for its whole length, and nothing runs without that hold."""
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.lease = Path(self.tmp.name) / "heavy.json"
-        self.cfg = {"machine": "NODE-01", "workRoot": self.tmp.name, "roundLeaseFile": str(self.lease),
-                    "roundMarkerFile": ""}
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.lease = Path(self.tmp.name) / "q" / "heavy.json"
+        self.cfg = {"machine": "NODE-01", "workRoot": self.tmp.name, "heavyLeaseFile": str(self.lease),
+                    "repoUrl": "https://example.com/example/harbor.git", "recipes": ["checkout-only"], "queueWaitMinutes": 0}
 
-    def tearDown(self):
-        self.tmp.cleanup()
+    def job(self, **more):
+        return node_worker.Job(None, self.cfg, {"id": 7, "recipe": "checkout-only", "sha": SHA, **more})
 
-    def test_a_round_job_holds_the_lease_and_its_steps_run_under_it(self):
-        job = node_worker.Job(None, self.cfg, {"id": 7, "recipe": "node-checks", "sha": SHA, "round": True})
-        token = job.hold_for_round()
-        self.assertTrue(token)
-        self.assertEqual(json.loads(self.lease.read_text(encoding="utf-8"))["token"], token)
+    def test_a_job_holds_the_machine_and_its_steps_run_under_it(self):
+        hold = self.job().take_turn()
+        self.assertTrue(hold)
+        record = json.loads(self.lease.read_text(encoding="utf-8"))
+        self.assertEqual((record["token"], record["project"], record["owner"]), (hold.token, "harbor", "local"))
         env = node_worker._git_env(self.cfg)
-        self.assertEqual((env["LS_LANE_HOLD"], env["LS_HEAVY_LEASE"]), (token, str(self.lease)))
-        node_worker.drop_lease(self.cfg, token)
+        self.assertEqual((env["LS_LANE_HOLD"], env["FLETCHERY_QUEUE_HOLD"], env["LS_HEAVY_LEASE"]),
+                         (hold.token, hold.token, str(self.lease)))
+        self.assertEqual(node_worker.queue_holder(self.cfg), ("", False))   # its own hold is not someone else's
+        self.assertTrue(hold.release())
         self.assertFalse(self.lease.exists())
         self.assertNotIn("LS_LANE_HOLD", node_worker._git_env(self.cfg))
 
-    def test_other_jobs_and_a_switched_off_lease_take_nothing(self):
-        pr = node_worker.Job(None, self.cfg, {"id": 8, "recipe": "node-checks", "sha": SHA})
-        self.assertEqual(pr.hold_for_round(), "")
-        off = dict(self.cfg, roundLeaseFile="")
-        self.assertEqual(node_worker.Job(None, off, {"id": 9, "recipe": "node-checks", "sha": SHA, "round": True})
-                         .hold_for_round(), "")
-        self.assertFalse(self.lease.exists())
+    def test_a_job_whose_turn_does_not_come_runs_nothing(self):
+        self.lease.parent.mkdir()
+        self.lease.write_text(json.dumps({"runId": "9", "attempt": "1", "purpose": "someone's build"}), encoding="utf-8")
+        job = self.job()
+        job.checkout = Mock(side_effect=AssertionError("must not run"))
+        code, summary, _ = job.run()
+        self.assertEqual(code, 2)
+        self.assertIn("someone's build", summary)
+        self.assertEqual(json.loads(self.lease.read_text(encoding="utf-8"))["runId"], "9")
 
-    def test_a_round_job_waits_for_a_local_holder_and_names_it(self):
-        self.lease.write_text(json.dumps({"owner": "local", "token": "x", "purpose": "Tools\\RunSpecs.ps1"}), encoding="utf-8")
-        said = []
-        got = node_worker.take_lease(self.cfg, {"id": 10}, Path(self.tmp.name), wait=0, path=str(self.lease),
-                                     waiting=said.append, sleep=lambda _: None)
-        self.assertEqual(got, "")
-        stops = iter([False, True])
-        node_worker.take_lease(self.cfg, {"id": 10}, Path(self.tmp.name), wait=60, path=str(self.lease),
-                               waiting=said.append, stop=lambda: next(stops), sleep=lambda _: None)
-        self.assertIn("Tools\\RunSpecs.ps1", said)
-        self.assertEqual(json.loads(self.lease.read_text(encoding="utf-8"))["token"], "x", "the local hold is untouched")
+    @unittest.skipUnless(os.name == "nt", "a Windows machine must say where its queue is")
+    def test_a_machine_whose_queue_nobody_named_runs_nothing(self):
+        del self.cfg["heavyLeaseFile"]
+        job = self.job()
+        job.checkout = Mock(side_effect=AssertionError("must not run"))
+        code, summary, _ = job.run()
+        self.assertEqual(code, 2)
+        self.assertIn("not set up", summary)
+        self.assertTrue(node_worker.stats(self.cfg).get("paused"))
+
+    def test_a_machine_without_a_queue(self):
+        self.cfg["heavyLeaseFile"] = ""
+        self.assertIsNone(self.job().take_turn())
+
+
+class UploadTests(Base):
+    """A node may send the one build its job made, and never touch another one."""
+    def setUp(self):
+        super().setUp()
+        self.node("n", ["os:windows", "role:cook"], 32)
+        self.node("other", ["os:windows", "role:cook"], 32)
+        self.root = self.m.upload_dir()
+
+    def start(self, version="0.4.0"):
+        job = self.m.enqueue("package", SHA, {"version": version})
+        self.assertEqual(self.m.claim("n")["id"], job)
+        return job
+
+    @staticmethod
+    def zip(**files):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            for name, text in files.items():
+                z.writestr(name.replace("__", "/"), text)
+        return out.getvalue()
+
+    def send(self, job, data, name="Harbor-0.4.0.zip", machine="n"):
+        half = len(data) // 2
+        first = self.m.upload(machine, job, name, 0, data[:half], False)
+        self.assertEqual(first, {"ok": True, "offset": half})
+        return self.m.upload(machine, job, name, half, data[half:], True, hashlib.sha256(data).hexdigest())
+
+    def test_a_build_never_replaces_another_ones_zip_or_folder(self):
+        one, two = self.start(), 0
+        a = self.send(one, self.zip(BUILD="first"))
+        self.m.finish("n", one, 0, "done")
+        two = self.start()
+        b = self.send(two, self.zip(BUILD="second"))
+        self.assertNotEqual((a["path"], a["zip"]), (b["path"], b["zip"]))
+        self.assertEqual((Path(a["path"]) / "BUILD").read_text(), "first")
+        self.assertEqual((Path(b["path"]) / "BUILD").read_text(), "second")
+        self.assertEqual(self.m.received(two)["path"], b["path"])
+        # A second build for the same job is not taken: the answer names the first.
+        self.assertEqual(self.m.upload("n", two, "Harbor-9.9.9.zip", 0, b"x", True, "")["path"], b["path"])
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()),
+                         ["Harbor-0.4.0", f"Harbor-0.4.0-job{two}", f"Harbor-0.4.0-job{two}.zip", "Harbor-0.4.0.zip"])
+
+    def test_a_folder_that_was_packaged_on_the_pc_is_left_alone(self):
+        (self.root / "Harbor-0.4.0").mkdir(parents=True)
+        (self.root / "Harbor-0.4.0" / "mine").write_text("x")
+        job = self.start()
+        got = self.send(job, self.zip(BUILD="node"))
+        self.assertTrue(got["path"].endswith(f"-job{job}"))
+        self.assertEqual([p.name for p in (self.root / "Harbor-0.4.0").iterdir()], ["mine"])
+
+    def test_size_paths_owner_and_hash_are_checked(self):
+        job = self.start()
+        with self.assertRaises(PermissionError):
+            self.m.upload("other", job, "a.zip", 0, b"x", False)
+        for bad in ("../a.zip", "a.exe", "a/b.zip", "C:a.zip"):
+            with self.assertRaises(ValueError, msg=bad):
+                self.m.upload("n", job, bad, 0, b"x", False)
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            self.m.upload("n", job, "a.zip", 0, b"x", True, "0" * 64)
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            self.m.upload("n", job, "a.zip", 0, b"x", True, "")
+        for member in ("../x", "/x", "C:/x", "a/../../x", "..\\x"):
+            with self.subTest(member=member):
+                data = self.zip(**{member: "x"})
+                part = self.root / f"job-{job}.part"
+                part.unlink(missing_ok=True)
+                with self.assertRaisesRegex(ValueError, "unsafe path"):
+                    self.m.upload("n", job, "a.zip", 0, data, True, hashlib.sha256(data).hexdigest())
+                self.assertFalse((self.root / "a").exists() or (self.root / "a.zip").exists())
+        (self.root / f"job-{job}.part").unlink()
+        self.m.max_upload_gb = 100 / 2**30
+        self.assertTrue(self.m.upload("n", job, "a.zip", 0, b"x" * 90, False)["ok"])
+        with self.assertRaisesRegex(ValueError, "larger than"):
+            self.m.upload("n", job, "a.zip", 90, b"x" * 90, False)
+        self.m.max_upload_gb = 1000 / 2**30
+        (self.root / f"job-{job}.part").unlink()
+        bomb = io.BytesIO()
+        with zipfile.ZipFile(bomb, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("zeros", b"0" * 200000)
+        with self.assertRaisesRegex(ValueError, "over the limit"):
+            self.m.upload("n", job, "a.zip", 0, bomb.getvalue(), True, hashlib.sha256(bomb.getvalue()).hexdigest())
+
+    def test_a_full_disk_stops_the_copy(self):
+        job = self.start()
+        usage = type("U", (), {"free": machines.DISK_RESERVE})()
+        with patch.object(machines.shutil, "disk_usage", return_value=usage):
+            with self.assertRaisesRegex(ValueError, "free disk space"):
+                self.m.upload("n", job, "a.zip", 0, b"x", False)
 
 
 def git(cwd, *args):
@@ -460,7 +569,7 @@ class EndToEndTests(Base):
 
 class RecipeTests(unittest.TestCase):
     def test_node_checks_mirror_the_workflow(self):
-        ws = Path("E:/w/LifeShare")
+        ws = Path("E:/w/Harbor")
         steps = node_worker.recipe_steps("node-checks", {"only": "RunFlowTest,RunM5aTest", "strict_slots": True}, ws,
                                          {"engine": r"E:\UE_5.8"}, Path("T:/r.json"))
         names = [s[0] for s in steps]
@@ -468,14 +577,20 @@ class RecipeTests(unittest.TestCase):
         tests = steps[2][1]
         self.assertEqual(tests[-7:], ["-Engine", r"E:\UE_5.8", "-ResultJson", str(Path("T:/r.json")), "-Only",
                                       "RunFlowTest,RunM5aTest", "-StrictSlots"][-7:])
-        self.assertEqual([s[2] for s in steps], [False, False, False, True, True, True])
+        self.assertEqual([s[2] for s in steps], [False, False, False, True, True])
+        more = node_worker.recipe_steps("node-checks", {"only": ""}, ws, {"restorePaths": ["Content/Generated"]}, Path("T:/r.json"))
+        self.assertIn(["git", "checkout", "--", "Content/Generated"], [s[1] for s in more])
+        self.assertNotIn("-Engine", more[2][1])               # not configured: the project's script finds the engine
+        for bad in ("../x", "/x", "C:/x", "-f", ""):
+            with self.assertRaises(ValueError, msg=bad):
+                node_worker.recipe_steps("node-checks", {"only": ""}, ws, {"restorePaths": [bad]}, Path("r"))
         with self.assertRaises(ValueError):
             node_worker.recipe_steps("node-checks", {"only": "a;b"}, ws, {}, Path("r"))
         with self.assertRaises(ValueError):
             node_worker.recipe_steps("anything", {}, ws, {}, Path("r"))
 
     def test_stop_processes_quotes_every_path(self):
-        argv = node_worker._stop_processes(Path("E:/it's/LifeShare"))
+        argv = node_worker._stop_processes(Path("E:/it's/Harbor"))
         self.assertIn("it''s", argv[-1])
         self.assertIn("-ProbePath @(", argv[-1])
 

@@ -1,22 +1,24 @@
 """Put back a PR check that was cancelled while it was still waiting for a machine.
 
-Why: a queued check can be cancelled by something that means to re-queue it and then does not. On 2026-11-22 the
-"Tip fix first" step moved nine queued builds behind a tip fix, died on one dropped connection, and re-queued none of
-them (LifeShare #2542). GitHub starts nothing by itself after a cancel, so both build machines sat idle for 48 minutes
-with nine PRs waiting to merge, until a person noticed.
+Why: a queued check can be cancelled by something that means to re-queue it and then does not: a workflow
+that moves queued builds behind an urgent fix can die on one dropped connection and re-queue none of them. GitHub starts nothing by itself after a cancel, so the build machines sit
+idle with the PRs waiting to merge, until a person notices.
 
 What it does, every EVERY seconds, for each repository on the Live page:
 
   - lists the PR checks GitHub shows as cancelled (one call);
   - keeps a check only when all of this is true: it was cancelled QUIET or more seconds ago; it is the newest check on
-    the current commit of an open, non-draft PR that has auto-merge on; and its build job never got a machine
+    the current commit of an open, non-draft PR that is on its way in (GitHub's auto-merge is on, or Fletchery merges
+    into that branch: workers.mergeHelper.mergeRepos); and its build job never got a machine
     (a build that was running when it was cancelled was stopped by someone on purpose and is never restarted here);
-  - waits while a "Tip fix first" run is under way: that run re-queues what it moved when the fix is building;
+  - waits while a run of the `mover` workflow is under way: that run re-queues what it moved;
   - re-runs the check (the same call as the "Re-run" button), at most PER_TICK a round and PER_RUN times a day for one
     check, so something that keeps cancelling a check cannot make this spin.
 
-To keep a PR's check from coming back, turn the PR's auto-merge off or make it a draft. Turn the whole thing off with
-`"autoRequeue": false` in the profile's workers.portal.live block. Standard library only."""
+To keep a PR's check from coming back, make it a draft (or turn its auto-merge off). Off unless the profile sets
+`"autoRequeue": true` in its workers.portal.live block. The names it looks for are a project's own, set beside it:
+`"requeue": {"workflow": "pr-check.yml", "job": "Compile and test", "mover": "tip-fix-first.yml"}` (these are the
+defaults; "" for `mover` when nothing moves builds). Standard library only."""
 from __future__ import annotations
 
 import json
@@ -32,9 +34,7 @@ AGE = 3 * 86400      # older cancelled checks are history, not a waiting PR
 PER_TICK = 5         # checks re-queued in one round
 PER_RUN = 2          # automatic re-queues of one check in a day
 DAY = 86400
-WORKFLOW = "pr-check.yml"
-MOVER = "tip-fix-first.yml"
-BUILD_JOB = "Compile and test"
+NAMES = {"workflow": "pr-check.yml", "job": "Compile and test", "mover": "tip-fix-first.yml"}
 
 
 def _ts(text) -> float:
@@ -45,8 +45,13 @@ def _ts(text) -> float:
 
 
 class Requeue:
-    def __init__(self, gh, log, state_dir=None, repos=None, clock=time.time, enabled=True):
-        """`repos()` lists the "owner/name" repositories to look at."""
+    def __init__(self, gh, log, state_dir=None, repos=None, clock=time.time, enabled=False, merges=None, names=None):
+        """`repos()` lists the "owner/name" repositories to look at; `merges(repo, base)`: Fletchery merges green PRs into
+        that branch;
+        `names`: the profile's own workflow and job names (NAMES)."""
+        given = names if isinstance(names, dict) else {}
+        self.names = {k: given[k] if isinstance(given.get(k), str) else v for k, v in NAMES.items()}
+        self.merges = merges or (lambda repo, base: False)
         self.gh, self.log, self.repos, self.clock = gh, log, repos, clock
         self.enabled = bool(enabled)
         self.path = Path(state_dir) / "requeue.json" if state_dir else None
@@ -95,10 +100,12 @@ class Requeue:
         return self.gh.api(path, fresh=True)
 
     def _moving(self, repo: str) -> bool:
-        """True while a Tip fix first run is queued or under way: it re-queues what it moved."""
+        """True while a run of the mover workflow is queued or under way: it re-queues what it moved."""
+        if not self.names["mover"]:
+            return False
         for status in ("in_progress", "queued"):
             try:
-                got = self._get(f"repos/{repo}/actions/workflows/{MOVER}/runs?status={status}&per_page=5")
+                got = self._get(f"repos/{repo}/actions/workflows/{self.names['mover']}/runs?status={status}&per_page=5")
             except Exception:
                 return False              # the repository has no such workflow
             if isinstance(got, dict) and got.get("workflow_runs"):
@@ -108,7 +115,7 @@ class Requeue:
     def stranded(self, repo: str, at: float) -> tuple[list[dict], str]:
         """([{"repo", "pr", "run"}], why nothing can be done now) for one repository."""
         try:
-            got = self._get(f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?status=cancelled&event=pull_request&per_page=50")
+            got = self._get(f"repos/{repo}/actions/workflows/{self.names['workflow']}/runs?status=cancelled&event=pull_request&per_page=50")
         except Exception:
             return [], ""                 # the repository has no PR check workflow
         runs = [r for r in (got or {}).get("workflow_runs") or []
@@ -117,18 +124,18 @@ class Requeue:
             return [], ""
         pulls = self.gh.api(f"repos/{repo}/pulls?state=open&per_page=100", paginate=True, fresh=True) or []
         heads = {str((p.get("head") or {}).get("sha")): p for p in pulls
-                 if isinstance(p, dict) and p.get("auto_merge") and not p.get("draft")}
+                 if isinstance(p, dict) and (p.get("auto_merge") or self.merges(repo, str((p.get("base") or {}).get("ref") or ""))) and not p.get("draft")}
         out = []
         for run in sorted(runs, key=lambda r: r.get("id") or 0):
             sha = str(run.get("head_sha"))
             pr = heads.get(sha)
             if not pr:
                 continue
-            same = self._get(f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?head_sha={sha}&event=pull_request&per_page=30")
+            same = self._get(f"repos/{repo}/actions/workflows/{self.names['workflow']}/runs?head_sha={sha}&event=pull_request&per_page=30")
             if max((r.get("id") or 0 for r in (same or {}).get("workflow_runs") or []), default=0) != run.get("id"):
                 continue                  # a newer check on this commit exists
             jobs = (self._get(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=50") or {}).get("jobs") or []
-            job = next((j for j in jobs if BUILD_JOB in str(j.get("name") or "")), None)
+            job = next((j for j in jobs if self.names["job"] in str(j.get("name") or "")), None)
             if job and job.get("runner_name"):
                 continue                  # it was building when it was cancelled: on purpose, never restarted here
             try:

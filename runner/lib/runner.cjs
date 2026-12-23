@@ -9,7 +9,7 @@ const { Store, writeAtomic } = require('./store.cjs');
 const { GitHub } = require('./github.cjs');
 const { ApiProxy } = require('./proxy.cjs');
 const { ActionCache } = require('./actioncache.cjs');
-const { JobRunner } = require('./executor.cjs');
+const { JobRunner, foreignPr } = require('./executor.cjs');
 const workflow = require('./workflow.cjs');
 const { interpolate, evaluateIf, str } = require('./expr.cjs');
 const cron = require('./cron.cjs');
@@ -80,7 +80,7 @@ class LocalRunner {
     await this.proxy.listen(this.c.apiPort || 0);
     this.recoverInterrupted();
     this.housekeep();
-    this.log(`Buildlane local runner for ${this.c.repo} as ${this.login}, mode ${this.mode}, local API ${this.proxy.url}`);
+    this.log(`Buildlane local runner for ${this.c.repo} as ${this.login}, mode ${this.mode}, local API ${this.proxy.origin}`);
     this.writeHeartbeat();
   }
 
@@ -89,7 +89,7 @@ class LocalRunner {
   writeHeartbeat(extra = {}) {
     const runs = this.store.list().slice(0, 30).map(r => ({ id: r.id, name: r.name, title: r.display_title, event: r.event, status: r.status, conclusion: r.conclusion, sha: r.head_sha, branch: r.head_branch, created: r.created_at, updated: r.updated_at,
       jobs: r.jobs.map(j => ({ id: j.id, name: j.name, status: j.status, conclusion: j.conclusion, step: (j.steps.find(s => s.status === 'in_progress') || {}).name || '' })) }));
-    writeAtomic(path.join(this.c.root, 'runner-status.json'), JSON.stringify({ at: new Date().toISOString(), pid: process.pid, mode: this.mode, repo: this.c.repo, login: this.login, api: this.proxy && this.proxy.url, paused: this.paused(), runs, ...extra }, null, 1));
+    writeAtomic(path.join(this.c.root, 'runner-status.json'), JSON.stringify({ at: new Date().toISOString(), pid: process.pid, mode: this.mode, repo: this.c.repo, login: this.login, api: this.proxy && this.proxy.origin, paused: this.paused(), runs, ...extra }, null, 1));
   }
 
   // Keeps the data folder from growing without bound: old runs, answered requests, stale job temp
@@ -254,7 +254,7 @@ class LocalRunner {
     return { contexts: {
       github: { event_name: run.event, event: run.payload || {}, ref, ref_name: isPr ? `${pr.number}/merge` : ref.replace(/^refs\/(heads|tags)\//, ''), head_ref: isPr ? pr.head.ref : '', base_ref: isPr ? pr.base.ref : '',
         sha: run.github_sha || run.head_sha, run_id: String(run.id), run_number: String(run.run_number), run_attempt: String(run.run_attempt), actor: run.actor.login, triggering_actor: run.triggering_actor.login,
-        repository: run.repository.full_name, repository_owner: run.repository.owner.login, workflow: wf.name, server_url: 'https://github.com', api_url: this.proxy ? this.proxy.url : '' },
+        repository: run.repository.full_name, repository_owner: run.repository.owner.login, workflow: wf.name, server_url: 'https://github.com', api_url: this.proxy ? this.proxy.origin : '' },
       inputs: run.inputs || {}, vars: this.c.vars || {}, env: {}, secrets: {},
     } };
   }
@@ -332,6 +332,7 @@ class LocalRunner {
   async rerun(id, failedOnly) {
     const old = this.store.get(id);
     if (!old || old.status !== 'completed') throw new Error('Only a completed run can be re-run');
+    if (foreignPr(old.payload && old.payload.pull_request)) throw new Error('This run belongs to a pull request from another repository; it is not run here');
     const wfs = await this.workflowsAt(old.workflow_sha || old.head_sha);
     const wf = wfs.find(w => w.path === old.path);
     if (!wf) throw new Error('The workflow file is gone');
@@ -468,7 +469,7 @@ class LocalRunner {
     this.store.save(run);
     this.postStatus(run, job, 'pending');
     const runner = new JobRunner({ run, wf, jobKey: entry.key, jobDef: part.def, matrix: part.matrix, needs: part.needsCtx, store: this.store, config: this.c, pool: part.pool.pool, slot: part.slot,
-      apiUrl: this.proxy.url, token: this.c.token, secrets: this.c.secrets || {}, vars: this.c.vars || {}, job, actionCache: this.actionCache,
+      apiUrl: this.proxy.url, apiToken: this.proxy.token, token: this.c.token, secrets: this.c.secrets || {}, vars: this.c.vars || {}, job, actionCache: this.actionCache,
       onUpdate: () => this.store.save(run) });
     part.runner = runner;
     this.log(`run ${run.id} job ${part.name} started on pool ${part.pool.name}`);
@@ -548,6 +549,12 @@ class LocalRunner {
     const seen = new Set();
     for (const pr of prs) {
       seen.add(String(pr.number));
+      // Jobs run as this Windows user, with the runner's GitHub sign-in and secrets: only branches of this repository.
+      if (foreignPr(pr)) {
+        if (!s.prs[pr.number] || !s.prs[pr.number].foreign) this.log(`PR #${pr.number} comes from another repository; its workflows are not run here`);
+        s.prs[pr.number] = { head: pr.head.sha, foreign: true };
+        continue;
+      }
       const prev = s.prs[pr.number];
       const labels = (pr.labels || []).map(l => l.name);
       s.prs[pr.number] = { head: pr.head.sha, base: pr.base.ref, draft: pr.draft, labels };
@@ -561,6 +568,7 @@ class LocalRunner {
       }
       if (!actions.length) continue;
       const full = await this.gh.get(`${this.gh.base}/pulls/${pr.number}`);
+      if (foreignPr(full)) continue;
       let files;
       try { const list = await this.gh.paginate(`${this.gh.base}/pulls/${pr.number}/files`, null, 30); files = list.flatMap(f => [f.filename, f.previous_filename].filter(Boolean)); } catch {}
       for (const a of actions) {

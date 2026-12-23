@@ -3,7 +3,7 @@
 Why this exists (2026-11-16): Fletchery and its node worker run windowless (pythonw, logon task). On Windows 11 a
 console program (git, powershell, cmd, python, UnrealEditor-Cmd) started from a windowless parent gets a brand new
 console, and with Windows Terminal as the default terminal that is a visible window that takes focus. Every git call of
-a PR check opened one, all day, on top of Alex's game. `install()` makes every subprocess.Popen in this process (asyncio
+a PR check opened one, all day, on top of a running game. `install()` makes every subprocess.Popen in this process (asyncio
 and the agent SDK included) default to CREATE_NO_WINDOW unless the caller asked for a console or a detached process.
 
 `busy_with()` names the first running program from a "yield to" list (games), so the loop and the node worker start

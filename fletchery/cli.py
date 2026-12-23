@@ -41,9 +41,25 @@ def dashboard_priority() -> None:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="fletchery", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("command", choices=["run", "config", "live"])
+    ap.add_argument("command", choices=["run", "config", "live", "collect"])
     ap.add_argument("--profile", default=os.environ.get("FLETCHERY_PROFILE", ""))
+    ap.add_argument("--apply", action="store_true", help="Apply a collection plan (default is read-only)")
     a = ap.parse_args(argv)
+    if a.command == "collect":
+        if not a.profile:
+            ap.error("collect requires --profile with a machine collection policy")
+        import collector
+        profile = Path(a.profile).resolve()
+        if not a.apply:
+            return collector.run(profile, False)
+        try:
+            lock = take_lock(profile.parent / "collection")
+        except Busy:
+            return BUSY_EXIT
+        try:
+            return collector.run(profile, True)
+        finally:
+            lock.unlink(missing_ok=True)
     cfg = Config.load(Path(a.profile) if a.profile else None)
     if a.command == "config":
         print(cfg.dump())

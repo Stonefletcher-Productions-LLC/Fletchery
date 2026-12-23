@@ -33,6 +33,9 @@ function expandPaths(workspace, spec) {
   return files;
 }
 
+// The separator matters: C:\work\out-other starts with C:\work\out and is not in it.
+function inside(folder, target) { const top = path.resolve(folder); return path.resolve(target).startsWith(top.endsWith(path.sep) ? top : top + path.sep); }
+
 const uploadArtifact = {
   async run({ job, inputs, stepOutputs }) {
     const name = inputs.name || 'artifact';
@@ -66,9 +69,10 @@ const downloadArtifact = {
     const separate = !inputs.name && !(String(inputs['merge-multiple']) === 'true');
     for (const a of arts) {
       const out = separate ? path.join(dest, a.name) : dest;
+      if (out !== dest && !inside(dest, out)) throw new Error(`Unsafe artifact name ${a.name}`);
       for (const e of zip.unzip(fs.readFileSync(path.join(s.artifactDir(run.id), a.file)))) {
         const target = path.resolve(out, e.name);
-        if (!target.startsWith(path.resolve(out))) throw new Error(`Unsafe artifact entry ${e.name}`);
+        if (!inside(out, target)) throw new Error(`Unsafe artifact entry ${e.name}`);
         fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, e.data);
       }
       job.log.write(`Downloaded artifact ${a.name} to ${out}`);
@@ -104,4 +108,4 @@ function localAction(uses) { const a = LOCAL_ACTIONS[String(uses).split('@')[0].
 
 function find(uses) { return TABLE[String(uses).split('@')[0].toLowerCase()] || null; }
 
-module.exports = { find, localAction, expandPaths };
+module.exports = { find, localAction, expandPaths, inside };

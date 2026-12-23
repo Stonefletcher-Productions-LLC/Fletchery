@@ -170,13 +170,13 @@ function fakeGitHub() {
     let body = ''; for await (const c of req) body += c;
     const send = (code, data) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(data)); };
     const base = `/repos/${OWNER}/${REPO}`;
-    if (p === '/user') return send(200, { login: 'ProjektPayne' });
+    if (p === '/user') return send(200, { login: 'octo-dev' });
     if (p === `${base}/branches`) return send(200, url.searchParams.get('page') === '1' ? Object.entries(st.branches).map(([name, sha]) => ({ name, commit: { sha } })) : []);
     let m;
     if ((m = new RegExp(`^${base}/branches/(.+)$`).exec(p))) return send(200, { name: m[1], commit: { sha: st.branches[decodeURIComponent(m[1])] } });
     if (p === `${base}/contents/.github/workflows`) return send(200, files());
     if ((m = new RegExp(`^${base}/contents/\\.github/workflows/(.+)$`).exec(p))) return send(200, { content: Buffer.from(W[m[1]]).toString('base64') });
-    if ((m = new RegExp(`^${base}/compare/`).exec(p))) return send(200, { files: [{ filename: 'Docs/readme.md' }], commits: [{ sha: st.branches.main, commit: { message: 'docs', committer: { date: '' }, author: {} }, author: { login: 'ProjektPayne' } }] });
+    if ((m = new RegExp(`^${base}/compare/`).exec(p))) return send(200, { files: [{ filename: 'Docs/readme.md' }], commits: [{ sha: st.branches.main, commit: { message: 'docs', committer: { date: '' }, author: {} }, author: { login: 'octo-dev' } }] });
     if (p === `${base}/pulls`) return send(200, url.searchParams.get('page') === '1' ? st.prs : []);
     if ((m = new RegExp(`^${base}/pulls/(\\d+)/files$`).exec(p))) return send(200, url.searchParams.get('page') === '1' ? [{ filename: 'Source/x.cpp' }] : []);
     if ((m = new RegExp(`^${base}/pulls/(\\d+)$`).exec(p))) return send(200, st.prs.find(x => String(x.number) === m[1]));
@@ -225,7 +225,7 @@ const api = process.env.GITHUB_API_URL, repo = process.env.GITHUB_REPOSITORY, H 
   if (process.env.EXPECT_WRITE && String(w.status) !== process.env.EXPECT_WRITE) throw Error('write ' + w.status);
 })().catch(e => { console.error(e.message); process.exit(1); });
 `);
-  const cfg = { repo: `${OWNER}/${REPO}`, root, token: 'test-token', api: gh.url, mode: 'shadow', quiet: true, commandIssue: 7, dispatchers: ['ProjektPayne'],
+  const cfg = { repo: `${OWNER}/${REPO}`, root, token: 'test-token', api: gh.url, mode: 'shadow', quiet: true, commandIssue: 7, dispatchers: ['octo-dev'],
     pools: { heavy: { labels: ['self-hosted', 'heavy'], max: 1 } }, env: { SCRIPTS: scripts, EXPECT_WRITE: '403' }, replyInShadow: true };
   const r = new LocalRunner(cfg);
   await r.start();
@@ -234,8 +234,11 @@ const api = process.env.GITHUB_API_URL, repo = process.env.GITHUB_REPOSITORY, H 
 
   // A push to main + a new PR + a due schedule + a command comment, all in one poll.
   gh.st.branches.main = 'b'.repeat(40);
-  gh.st.prs.push({ number: 5, title: 'Add a thing', draft: false, labels: [], head: { sha: 'c'.repeat(40), ref: 'feature' }, base: { ref: 'Test-Staging' }, user: { login: 'stonefletcher' }, merge_commit_sha: 'd'.repeat(40), mergeable: true });
-  gh.st.comments.push({ id: 11, created_at: new Date().toISOString(), user: { login: 'ProjektPayne' }, body: '/buildlane run second.yml foo=bar' });
+  gh.st.prs.push({ number: 5, title: 'Add a thing', draft: false, labels: [], head: { sha: 'c'.repeat(40), ref: 'feature', repo: { full_name: `${OWNER}/${REPO}` } }, base: { ref: 'Test-Staging', repo: { full_name: `${OWNER}/${REPO}` } }, user: { login: 'octo-agent' }, merge_commit_sha: 'd'.repeat(40), mergeable: true });
+  // The same from a fork, and from a fork that is gone: nothing of theirs runs.
+  gh.st.prs.push({ ...gh.st.prs[0], number: 6, title: 'From a fork', head: { sha: 'e'.repeat(40), ref: 'feature', repo: { full_name: `someone/${REPO}` } } });
+  gh.st.prs.push({ ...gh.st.prs[0], number: 7, title: 'Fork gone', head: { sha: 'f'.repeat(40), ref: 'feature', repo: null } });
+  gh.st.comments.push({ id: 11, created_at: new Date().toISOString(), user: { login: 'octo-dev' }, body: '/buildlane run second.yml foo=bar' });
   gh.st.comments.push({ id: 12, created_at: new Date().toISOString(), user: { login: 'mallory' }, body: '/buildlane run second.yml foo=bar' });
   const s = r.loadState(); s.lastSchedule = new Date(Date.now() - 120000).toISOString(); r.saveState(s);
   await r.poll();
@@ -271,12 +274,92 @@ const api = process.env.GITHUB_API_URL, repo = process.env.GITHUB_REPOSITORY, H 
   const fails = byKey('Fails/push')[0];
   assert.strictEqual(fails.conclusion, 'failure');
   assert.deepStrictEqual(fails.jobs[0].steps.map(x => x.conclusion), ['success', 'failure', 'success', 'skipped', 'success']);
+  assert.ok(!runs.some(x => /^[ef]{40}$/.test(x.head_sha)), 'a pull request from another repository started a run');
+  // A stored run of such a PR is not run again either.
+  const kept = r.store.get(ciPr.id); const own = kept.payload.pull_request.head;
+  kept.payload.pull_request.head = { ...own, repo: { full_name: `someone/${REPO}` } }; r.store.save(kept);
+  await assert.rejects(r.rerun(ciPr.id), /another repository/);
+  // The local API's token is given to jobs only: not in the status file or the runner's log.
+  const token = r.proxy.token;
+  assert.ok(!fs.readFileSync(path.join(root, 'runner-status.json'), 'utf8').includes(token));
+  for (const run of runs) for (const j of run.jobs) { const f = r.store.logPath(run.id, j.id); if (fs.existsSync(f)) assert.ok(!fs.readFileSync(f, 'utf8').includes(token), 'token in a job log'); }
   // statuses: shadow prefix, PR status on the PR head
   assert.ok(gh.st.statuses.some(x => x.sha === 'c'.repeat(40) && x.context === 'buildlane-shadow / build' && x.state === 'success'));
   assert.ok(gh.st.statuses.some(x => x.sha === 'b'.repeat(40) && x.context === 'buildlane-shadow / a' && x.state === 'failure'));
   assert.ok(!gh.st.statuses.some(x => x.context.includes('never')));
   await r.stop(); gh.server.close();
   console.log(`PASS e2e: ${runs.length} local runs (push, PR, schedule + cancel-in-progress, workflow_run, dispatch from a job and a comment, artifacts, check runs, statuses, shadow write refusal)`);
+}
+
+// What is refused: other people's pull requests, local API calls without this start's token or under another name,
+// artifact names that lead out of the folder; and the GitHub token stays off git's command line.
+async function hardening() {
+  const { foreignPr, JobRunner } = require('../lib/executor.cjs');
+  const side = name => ({ repo: name ? { full_name: name } : null });
+  assert.strictEqual(foreignPr({ head: side('O/R'), base: side('o/r') }), false);
+  assert.strictEqual(foreignPr(undefined), false, 'not a pull request');
+  for (const pr of [{ head: side('x/r'), base: side('o/r') }, { head: side(null), base: side('o/r') }, { head: side(null), base: side(null) }, {}]) assert.strictEqual(foreignPr(pr), true);
+  for (const event of ['pull_request', 'pull_request_target']) {
+    const jr = new JobRunner({ run: { event, payload: { pull_request: { head: side('x/r'), base: side('o/r') } } }, wf: { doc: {} }, jobDef: {} });
+    jr.prepare = () => assert.fail('the job was prepared');
+    await assert.rejects(jr.execute({}), /another repository/);
+  }
+
+  const { ApiProxy } = require('../lib/proxy.cjs');
+  const lines = [], started = [];
+  const make = () => new ApiProxy({ store: { list: () => [], get: () => null }, upstream: 'http://127.0.0.1:9', repos: ['o/r'], mode: 'shadow', log: m => lines.push(m), onDispatch: async w => { started.push(w); }, onCancel() {}, onRerun() {} });
+  const proxy = make(), other = make();
+  await proxy.listen(0);
+  assert.ok(/^[0-9a-f]{48}$/.test(proxy.token) && proxy.token !== other.token, 'a new token each start');
+  assert.strictEqual(proxy.url, `${proxy.origin}/${proxy.token}`);
+  const ask = (p, host) => new Promise((res, rej) => {
+    const q = http.request({ host: '127.0.0.1', port: proxy.port, path: p, method: 'POST', headers: { host: host || `127.0.0.1:${proxy.port}`, 'content-type': 'application/json' } }, a => { a.resume(); a.on('end', () => res(a.statusCode)); });
+    q.on('error', rej); q.end(JSON.stringify({ ref: 'main' }));
+  });
+  const p = '/repos/o/r/actions/workflows/x.yml/dispatches';
+  for (const bad of [p, `/${other.token}${p}`, `/${proxy.token.slice(1)}${p}`, `/${proxy.token}0${p}`, `/x/${proxy.token}${p}`, `//${proxy.token}${p}`, '/']) assert.strictEqual(await ask(bad), 403, bad);
+  for (const host of ['evil.example', `evil.example:${proxy.port}`, '127.0.0.1', `127.0.0.1:${proxy.port + 1}`]) assert.strictEqual(await ask(`/${proxy.token}${p}`, host), 403, host);
+  assert.deepStrictEqual(started, [], 'a refused call started something');
+  assert.strictEqual(await ask(`/${proxy.token}${p}`), 204);
+  assert.strictEqual(started.length, 1);
+  assert.ok(!proxy.hide(`x ${proxy.url} y`).includes(proxy.token) && !lines.join().includes(proxy.token));
+  await proxy.close();
+
+  const builtins = require('../lib/builtins.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bl-hard-'));
+  const out = path.join(root, 'out');
+  assert.ok(builtins.inside(out, path.join(out, 'a', 'b')));
+  for (const t of [out, `${out}-other`, path.join(`${out}-other`, 'x'), root, path.join(out, '..', 'x')]) assert.ok(!builtins.inside(out, t), t);
+  const download = async (name, entry) => {
+    const file = path.join(root, 'a.zip'); fs.writeFileSync(file, 'zip');
+    const zipLib = require('../lib/zip.cjs'); const real = zipLib.unzip;
+    zipLib.unzip = () => [{ name: entry, data: Buffer.from('x') }];
+    try { return await builtins.find('actions/download-artifact@v4').run({ inputs: { path: 'out' }, job: { workspace: root, log: { write() {} }, o: { run: { id: 1 }, store: { get: () => ({ id: 1, artifacts: [{ name, file: 'a.zip' }] }), artifactDir: () => root } } } }); } finally { zipLib.unzip = real; }
+  };
+  assert.strictEqual(await download('good', 'dir/f.txt'), 'success');
+  assert.ok(fs.existsSync(path.join(out, 'good', 'dir', 'f.txt')));
+  await assert.rejects(download('good', '../good-other/f.txt'), /Unsafe artifact entry/);
+  await assert.rejects(download('../out-other', 'f.txt'), /Unsafe artifact name/);
+  assert.ok(!fs.existsSync(path.join(out, 'good-other')) && !fs.existsSync(`${out}-other`));
+
+  // git, started for real through a stand-in for spawnSync that only records.
+  const cp = require('child_process'); const realSpawn = cp.spawnSync; const calls = [];
+  const key = require.resolve('../lib/actioncache.cjs'); const cached = require.cache[key];
+  delete require.cache[key]; cp.spawnSync = (cmd, args, o) => { calls.push({ args, env: o.env }); return { status: 0 }; };
+  try { new (require(key).ActionCache)(root, { token: 'secret-token' }).resolve('o/act@v1'); } finally { cp.spawnSync = realSpawn; require.cache[key] = cached; }
+  const b64 = Buffer.from('x-access-token:secret-token').toString('base64');
+  assert.ok(calls.length >= 3);
+  for (const c of calls) {
+    assert.ok(!c.args.join(' ').includes('secret-token') && !c.args.join(' ').includes(b64), 'token on a command line');
+    assert.ok(Object.entries(c.env).some(([k, v]) => /^GIT_CONFIG_VALUE_\d+$/.test(k) && v.endsWith(b64)));
+  }
+  // Real git reads the header from there, and for github.com only.
+  const { ActionCache } = require('../lib/actioncache.cjs');
+  const got = u => realSpawn('git', ['config', '--get-urlmatch', 'http.extraheader', u], { cwd: root, env: new ActionCache(root, { token: 'secret-token' }).gitEnv({ ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }), encoding: 'utf8' }).stdout.trim();
+  assert.ok(got('https://github.com/o/act.git').endsWith(b64));
+  assert.strictEqual(got('https://example.org/o/act.git'), '');
+  fs.rmSync(root, { recursive: true, force: true });
+  console.log('PASS hardening: foreign pull requests, local API token and Host, artifact paths, git token');
 }
 
 // Node action inputs: a null default is empty, defaults are expressions, GITHUB_STATE reaches the post
@@ -317,9 +400,9 @@ function retention() {
   const r = new LocalRunner({ repo: 'o/r', root, token: 'x', pools: {}, quiet: true });
   r.housekeep();
   assert.ok(!fs.existsSync(mine) && fs.existsSync(other));
-  const rp = new LocalRunner({ repo: 'o/r', root, token: 'x', quiet: true, replacePools: true, pools: { lane: { labels: ['windows', 'lifeshare-lane'], disabled: true }, quick: { labels: ['windows'], jobs: ['ci.yml:quick'] } } });
-  assert.strictEqual(rp.poolFor(['self-hosted', 'Windows', 'lifeshare-lane'], { file: 'ci.yml', key: 'quick' }).name, 'quick');
-  assert.strictEqual(rp.poolFor(['self-hosted', 'Windows', 'lifeshare-lane'], { file: 'lane.yml', key: 'quick' }).name, 'lane');
+  const rp = new LocalRunner({ repo: 'o/r', root, token: 'x', quiet: true, replacePools: true, pools: { lane: { labels: ['windows', 'harbor-lane'], disabled: true }, quick: { labels: ['windows'], jobs: ['ci.yml:quick'] } } });
+  assert.strictEqual(rp.poolFor(['self-hosted', 'Windows', 'harbor-lane'], { file: 'ci.yml', key: 'quick' }).name, 'quick');
+  assert.strictEqual(rp.poolFor(['self-hosted', 'Windows', 'harbor-lane'], { file: 'lane.yml', key: 'quick' }).name, 'lane');
   assert.strictEqual(rp.poolFor(['self-hosted', 'Windows'], { file: 'ci.yml', key: 'other' }).name, 'lane');
   // Holds: schedule and workflow_run starts are skipped while held; dispatches are not; holds expire.
   const hr = new LocalRunner({ repo: 'o/r', root, token: 'x', pools: {}, quiet: true });
@@ -406,4 +489,4 @@ async function stalls() {
   console.log('PASS stalls: loop watchdog trips after 15 min, GitHub requests time out');
 }
 
-(async () => { unit(); await retention(); await tidyShallow(); await stalls(); await actionInputs(); await e2e(); })().catch(e => { console.error(e); process.exit(1); });
+(async () => { unit(); await retention(); await tidyShallow(); await stalls(); await hardening(); await actionInputs(); await e2e(); })().catch(e => { console.error(e); process.exit(1); });

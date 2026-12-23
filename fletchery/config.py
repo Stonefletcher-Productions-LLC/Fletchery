@@ -2,15 +2,15 @@
 agents and merge rounds are ignored, so an existing profile keeps working).
 
     {
-      "name": "LifeShare", "repo": "owner/LifeShare",
+      "name": "Harbor", "repo": "example/harbor",
       "workers": {
-        "baseBranch": "Test-Staging",
+        "baseBranch": "main",
         "dashboardPort": 8770,                       # the desktop window: http://127.0.0.1:8770
-        "stateDir": "E:\\lifeshare-scratch\\foreman",  # "" = %LOCALAPPDATA%\\Fletchery\\<name>
+        "stateDir": "",                              # "" = %LOCALAPPDATA%\\Fletchery\\<name>
         "portal": {"port": 8772, "users": ["you@example.com"], "push": {...}, "live": {...}},   # portal.py
         "machines": {"listen": "100.64.0.10:8771", "assetRoots": [...]},                   # machines.py
         "builds": {"outDir": "...", "nodeLabels": [...], "publish": {...}},                 # builds.py
-        "scratchRoots": ["E:\\lifeshare-scratch"], "scratchMode": "trim", ...               # scratch.py
+        "scratchRoots": ["D:\\scratch"], "scratchMode": "trim", ...               # scratch.py
       }
     }
 """
@@ -34,10 +34,12 @@ def default_state_dir(name: str) -> str:
 # profile key (in "workers") -> Config field
 WORKER_KEYS = {
     "baseBranch": "base_branch", "stateDir": "state_dir", "dashboardPort": "dashboard_port",
-    "heavyLeaseFile": "heavy_lease_file", "builds": "builds", "machines": "machines", "portal": "portal",
+    "builds": "builds", "machines": "machines", "portal": "portal",
     "scratchRoots": "scratch_roots", "scratchMode": "scratch_mode", "scratchKeep": "scratch_keep",
     "scratchTrimHours": "scratch_trim_hours", "scratchRemoveDays": "scratch_remove_days",
     "scratchDisposable": "scratch_disposable", "scratchBackupDir": "scratch_backup_dir",
+    "scratchPlanHours": "scratch_plan_hours", "scratchQuarantineDir": "scratch_quarantine_dir",
+    "scratchQuarantineDays": "scratch_quarantine_days",
     "mergeHelper": "merge_helper",
 }
 # profile key (top level) -> Config field
@@ -51,7 +53,6 @@ class Config:
     base_branch: str = "main"                # what a build packages when no branch is named
     state_dir: str = ""                      # "" = %LOCALAPPDATA%\Fletchery\<name>
     dashboard_port: int = 8770               # the desktop window's page, on 127.0.0.1 only
-    heavy_lease_file: str = ""               # LaneGuard's heavy.json on this PC (shown on Live by the reporter)
     builds: dict = None                      # builds.py: {"outDir", "nodeLabels", "timeoutMinutes", "publish"}
     machines: dict = None                    # machines.py: {"listen": "<Tailscale IP>:8771", "assetRoots": [...]}
     portal: dict = None                      # portal.py: {"port": 8772, "users": [...], "push": {...}, "live": {...}}
@@ -68,6 +69,9 @@ class Config:
     scratch_remove_days: float = 7
     scratch_disposable: list = None
     scratch_backup_dir: str = ""
+    scratch_plan_hours: float = 24
+    scratch_quarantine_dir: str = ""         # "" = "fletchery-quarantine" beside each root
+    scratch_quarantine_days: float = 7
 
     @staticmethod
     def load(path: Path | None = None) -> "Config":

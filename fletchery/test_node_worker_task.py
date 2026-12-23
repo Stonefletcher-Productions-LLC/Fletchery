@@ -12,7 +12,7 @@ NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
 class TaskXmlTests(unittest.TestCase):
     def setUp(self):
         xml = node_worker.task_xml(r"C:\Py & Co\pythonw.exe", r"E:\node\node_worker.py", r"E:\node\node.json",
-                                   r"SF-NODE-01\stone", "2026-11-29T11:00:00")
+                                   r"NODE-01\worker", "2026-11-29T11:00:00")
         self.root = ET.fromstring(xml.split("\n", 1)[1])   # ElementTree refuses the UTF-16 declaration on a str
 
     def text(self, path):
@@ -20,7 +20,7 @@ class TaskXmlTests(unittest.TestCase):
 
     def test_logon_trigger_is_for_this_user_only(self):
         # A logon trigger without a user is "any user" and needs administrator rights: that install failed
-        self.assertEqual(self.text("t:Triggers/t:LogonTrigger/t:UserId"), r"SF-NODE-01\stone")
+        self.assertEqual(self.text("t:Triggers/t:LogonTrigger/t:UserId"), r"NODE-01\worker")
         self.assertEqual(self.text("t:Principals/t:Principal/t:RunLevel"), "LeastPrivilege")
 
     def test_runs_for_good_and_comes_back(self):

@@ -56,7 +56,7 @@ function Test-RefersToWorkspace([string]$CommandLine) {
     if (-not $CommandLine) { return $false }
     $Text = $CommandLine -replace '/','\'
     if ($Text.IndexOf($WorkspacePrefix, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
-    # Also accept the bare path when it ends a token, as in -project "...\LifeShare.uproject".
+    # Also accept the bare path when it ends a token, as in -project "...\Harbor.uproject".
     $At = $Text.IndexOf($WorkspacePath, [StringComparison]::OrdinalIgnoreCase)
     while ($At -ge 0) {
         $Next = $At + $WorkspacePath.Length

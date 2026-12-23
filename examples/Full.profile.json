@@ -1,0 +1,52 @@
+{
+  "name": "Harbor",
+  "repo": "example/harbor",
+  "workers": {
+    "baseBranch": "main",
+    "stateDir": "",
+    "dashboardPort": 8770,
+    "portal": {
+      "port": 8772,
+      "hosts": ["your-pc.your-tailnet.ts.net"],
+      "users": ["you@example.com"],
+      "controls": true,
+      "push": {"contact": "mailto:you@example.com"},
+      "live": {
+        "owners": ["example"],
+        "activeDays": 21,
+        "names": {"MY-PC": "Main PC"},
+        "people": ["sam"],
+        "projects": {"Harbor": ["example/harbor", "example/harbor-art"], "Quarry": ["example/quarry"]},
+        "diskFreeGb": 30,
+        "agents": [{"name": "Claude", "branches": ["claude/"]}, {"name": "Codex", "branches": ["codex/"], "logins": ["codex"]}],
+        "bases": {"example/harbor": ["main", "staging"]},
+        "alerts": {"disk": {"for": 5}, "flow": {"keepFiring": 10}},
+        "flow": {"buildQueues": ["example/harbor"]},
+        "pipeline": {"kinds": {"Map change": ["area: map", "map ", "roads", "terrain"]}}
+      }
+    },
+    "machines": {
+      "listen": "100.64.0.10:8771",
+      "assetRoots": ["D:\\shared\\models"],
+      "maxUploadGb": 50,
+      "allowPrivateNetwork": false
+    },
+    "builds": {
+      "outDir": "D:\\Builds",
+      "engine": "D:\\UE_5.8",
+      "timeoutMinutes": 300,
+      "nodeLabels": ["unreal:5.8.4"],
+      "publish": {
+        "to": "github",
+        "keep": 3,
+        "executable": "Windows\\Harbor.exe",
+        "driveRemote": "gdrive:Harbor Builds",
+        "driveKeep": 2
+      }
+    },
+    "scratchRoots": ["D:\\scratch"],
+    "scratchMode": "trim",
+    "scratchKeep": ["*rescue*"],
+    "scratchDisposable": ["*-builds"]
+  }
+}

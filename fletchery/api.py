@@ -6,7 +6,7 @@
 - `GET /metrics`: the same numbers in Prometheus text format, for Grafana or any scraper.
 
 All three answer only who the page answers (portal.py `allowed`). They hold names, numbers and times: no logs, tokens,
-paths or file contents. Standard library only."""
+paths or file contents. `GET /api/v2/job/<id>` and its log are in portal.py and work.py. Standard library only."""
 from __future__ import annotations
 
 import re

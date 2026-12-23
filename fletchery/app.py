@@ -7,8 +7,11 @@
   - runs the build machines' job queue (machines.py) and scheduled builds with their downloads (builds.py, publish.py);
   - keeps scratch folders from filling the disk (scratch.py).
 
-It writes nothing to GitHub except build releases and the Actions controls (cancel, re-run) someone presses. `python -m fletchery run --profile <file>` starts it; it exits with
-75 when its own code changed on disk (an install), so its supervisor starts the new code at once.
+By itself it writes nothing to GitHub except build releases and the Actions controls (cancel, re-run) someone presses.
+The helpers that do more are off until the project's profile turns each one on: the merge helper (workers.mergeHelper,
+mergehelp.py), and `autoRerun` (recheck.py), `autoRequeue` (requeue.py) and `autoUnjam` (unjam.py, machine restarts) in
+workers.portal.live. `python -m fletchery run --profile <file>` starts it; it exits with 75 when its own code changed on
+disk (an install), so its supervisor starts the new code at once.
 """
 from __future__ import annotations
 
@@ -20,6 +23,8 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
+
+import profilefile
 
 HERE = Path(__file__).parent
 RESTART_EXIT = 75       # new code on disk, or Restart pressed: the supervisor starts it again at once
@@ -106,6 +111,32 @@ def pid_alive(pid: int) -> bool:
         return True
 
 
+def changed_defaults(cfg, page: dict) -> list[str]:
+    """What an older setup got without asking, that its profile must now ask for: one line for the activity log per
+    subject, naming the keys. `page`: the choices saved in the window (merge-helper.json), which count as asked."""
+    mh = cfg.merge_helper if isinstance(getattr(cfg, "merge_helper", None), dict) else {}
+    portal = cfg.portal if isinstance(getattr(cfg, "portal", None), dict) else {}
+    out = []
+    if page.get("enabled", mh.get("enabled", True)):
+        keys = [k for k in ("enabled", "fixChecks") if k not in mh and k not in page] + \
+               [k for k in ("fixConflicts", "repos") if k not in mh]
+        if keys:
+            out.append("Defaults changed: the merge helper fixes PRs only when the profile asks, in its own repository unless "
+                       f"told otherwise. Not set in workers.mergeHelper: {', '.join(keys)}.")
+        if mh.get("autoMerge", True) and not mh.get("mergeRepos"):
+            out.append("Defaults changed: Fletchery merges only in repositories named in full, once every check passed. Not set "
+                       "in workers.mergeHelper: " + ("" if "autoMerge" in mh else "autoMerge (true), ") + "mergeRepos ([{\"repo\": \"owner/name\", \"base\": \"branch\"}]).")
+        if page.get("backend", mh.get("backend", "api")) == "api" and not mh.get("budgetUntil"):
+            out.append("Defaults changed: the API backend has no built-in total or end date and stays on the API. To cap it or move "
+                       "off it, set budgetUsd, budgetUntil or backend (\"subscription\") in workers.mergeHelper.")
+    live = portal.get("live")
+    if live is not False:
+        keys = [k for k in ("autoRerun", "autoRequeue", "autoUnjam") if k not in (live if isinstance(live, dict) else {})]
+        if keys:
+            out.append(f"Defaults changed: these helpers are off until workers.portal.live sets them to true: {', '.join(keys)}.")
+    return out
+
+
 class Busy(RuntimeError):
     pass
 
@@ -188,6 +219,7 @@ class App:
         self.builds = Builds(self)
         from recheck import Recheck
         live_conf = (cfg.portal or {}).get("live") if isinstance(getattr(cfg, "portal", None), dict) else None
+        on = lambda key: isinstance(live_conf, dict) and live_conf.get(key) is True   # noqa: E731
         live = lambda: self.portal.live if self.portal and self.portal.live is not None else None   # noqa: E731
         # Every repository Live watches: the merge helper, unjam and requeue all take the same list.
         watched = lambda: [str(r.get("repo") or r.get("full_name") or "") for r in (live().repos if live() else [])   # noqa: E731
@@ -196,20 +228,36 @@ class App:
         self.merge = MergeHelper(cfg, self.gh, self.log, repos=watched)
         self.recheck = Recheck(self.gh, self.log, self.state_dir,
                                snapshot=lambda: self.portal.live.snapshot() if self.portal and self.portal.live is not None else None,
-                               enabled=not (isinstance(live_conf, dict) and live_conf.get("autoRerun") is False))
+                               enabled=on("autoRerun"))
         from unjam import Unjam
         self.unjam = Unjam(self.gh, self.log, self.state_dir,
                            snapshot=lambda: live().snapshot() if live() else None,
-                           # When idle, never forced: an automatic restart must not end a running build (LifeShare #2530).
+                           # When idle, never forced: an automatic restart must not end a running build.
                            restart=lambda name, reason: live().restart_machine(name, by="Fletchery", reason=reason, when_idle=True)["message"],
                            repos=watched,
-                           enabled=not (isinstance(live_conf, dict) and live_conf.get("autoUnjam") is False))
+                           enabled=on("autoUnjam"))
         from requeue import Requeue
         self.requeue = Requeue(self.gh, self.log, self.state_dir,
                                repos=watched,
-                               enabled=not (isinstance(live_conf, dict) and live_conf.get("autoRequeue") is False))
+                               enabled=on("autoRequeue"), merges=self.merge.merges,
+                               names=live_conf.get("requeue") if isinstance(live_conf, dict) else None)
+        self._tell_changed_defaults()
 
     # ---- activity ----
+    def _tell_changed_defaults(self) -> None:
+        """Once, on the first start after the upgrade: which keys this profile must set to keep what it had. A state
+        folder with no activity yet is a new setup, which had nothing. This does not write the profile."""
+        told = self.state_dir / "defaults-notice.json"
+        if told.exists():
+            return
+        lines = changed_defaults(self.cfg, self.merge.page) if self.lines else []
+        try:
+            told.write_text(json.dumps({"at": now_iso(), "told": lines}, indent=1), encoding="utf-8")
+        except OSError:
+            pass
+        for line in lines:
+            self.log(line)
+
     def _load_activity(self) -> None:
         try:
             with open(self.state_dir / "activity.jsonl", encoding="utf-8") as f:
@@ -326,7 +374,8 @@ class App:
                                    trim_hours=c.scratch_trim_hours, remove_days=c.scratch_remove_days,
                                    disposable=list(c.scratch_disposable or []), protected=[str(self.state_dir)],
                                    backup_dir=c.scratch_backup_dir or str(self.state_dir / "scratch-backups"),
-                                   plan_file=str(self.state_dir / "scratch-plan.json"))
+                                   plan_file=str(self.state_dir / "scratch-plan.json"), plan_hours=c.scratch_plan_hours,
+                                   quarantine_dir=c.scratch_quarantine_dir, quarantine_days=c.scratch_quarantine_days)
             self.scratch_last = {"checked_at": found["checked_at"], "mode": found["mode"], "error": found["error"],
                                  "waiting": found.get("waiting") or "",
                                  "freed_gb": round(found["freed_bytes"] / 1024 ** 3, 1), "trimmed": len(found["trimmed"]),
@@ -413,7 +462,8 @@ class App:
                 "version": self.version,
                 "at": now_iso(), "errors": dict(self.errors), "builds": builds, "machines": machines,
                 "scratch": self.scratch_last, "log": list(self.lines)[-120:], "restarting": self.restart_reason,
-                "merge": self.merge.view(), "recheck": self.recheck.view(), "unjam": self.unjam.view(), "requeue": self.requeue.view()}
+                "merge": {**self.merge.view(), "fix_conflicts": self.merge.prof.get("fixConflicts") is True},
+                "automation_can_set": profilefile.can_set(getattr(self.cfg, "_path", None), getattr(self.cfg, "portal", None)), "recheck": self.recheck.view(), "unjam": self.unjam.view(), "requeue": self.requeue.view()}
 
     # ---- the controls (portal.py decides who may use them: the window always, the phone unless controls are off) ----
     def actions(self) -> dict:
@@ -517,6 +567,18 @@ class App:
             self.log(self.restart_reason)
             return {"ok": True}
 
+        def automation(d):
+            """An automatic repair on or off: saved in the profile, and it counts from its next look."""
+            name, on = d.get("name"), d.get("enabled")
+            if not isinstance(name, str) or name not in profilefile.SWITCHES:
+                raise ValueError("Unknown automatic repair.")
+            if not isinstance(on, bool):
+                raise ValueError("enabled is true or false.")
+            profilefile.set_switch(getattr(self.cfg, "_path", None), name, on, self.state_dir / "profile-before-switch.json")
+            getattr(self, name).enabled = on
+            self.log(f"automatic repair: {name} turned {'on' if on else 'off'} (from {src(d)})")
+            return {"name": name, "enabled": on}
+
         def add(d):
             return self.builds.add({k: v for k, v in d.items() if k != "_from"})
 
@@ -567,7 +629,7 @@ class App:
                 "/api/actions/rerun-job": lambda d: run_action(d, "rerun-job"),
                 "/api/merge/settings": merge_set, "/api/merge/key": merge_key, "/api/merge/test": merge_test,
                 "/api/merge/now": merge_now,
-                "/api/github/account": switch_account, "/api/live/refresh": live_refresh, "/api/alerts/snooze": alert_snooze, "/api/restart": restart}
+                "/api/github/account": switch_account, "/api/automation": automation, "/api/live/refresh": live_refresh, "/api/alerts/snooze": alert_snooze, "/api/restart": restart}
 
     def job_log(self, job_id: int) -> str:
         return self.machines.machines.log_text(job_id, tail_bytes=256 * 1024) if self.machines else ""

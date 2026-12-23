@@ -1,8 +1,8 @@
 # Agent presence: which coding agents are working right now
 
-The Live tab's **Agents** card lists the Claude and Codex agents that are working **now**: what each one is on (issue
+The Work list names the Claude and Codex agents that are working **now**: what each one is on (issue
 or PR), its current step and when it last checked in. An agent that says it is done, or stops checking in, leaves the
-card. This note is the design; the code is `fletchery/presence.py`, `fletchery/agent_status.py`, the `/v1/agent` route
+list. This note is the design; the code is `fletchery/presence.py`, `fletchery/agent_status.py`, the `/v1/agent` route
 in `fletchery/machines.py` and `DevWatch._agents()` in `fletchery/devwatch.py`.
 
 ## Why not something simpler
@@ -67,7 +67,7 @@ Cloud threads run on no machine of ours, so they still need the status issue bel
 - **Who may report.** The endpoint: a registered, unrevoked machine key. The relay: only comments whose author is the
   repository's `OWNER`, `MEMBER` or `COLLABORATOR`; anything else on the issue is ignored.
 - **What is accepted.** `agent` from a fixed list; `session` 1-80 of `A-Z a-z 0-9 . _ : -`; `work` must look like
-  `#123` or `owner/repo#123`, and is linked only when the repository is one the Live tab watches; `branch` a plain git
+  `#123` or `owner/repo#123`, and is linked only when the repository is one Fletchery watches; `branch` a plain git
   branch name; `step` at most 200
   characters, with folder paths removed like everything else on Live; `state` from a fixed list. Anything else is a
   `400` (endpoint) or skipped (relay). Bodies over 1 MB are refused before parsing.
