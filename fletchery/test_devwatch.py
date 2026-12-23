@@ -1013,8 +1013,12 @@ class Feed(unittest.TestCase):
         self.assertEqual([(b["kind"], b["title"]) for b in full], [("stuck", "WORK-NODE-01: PR runner offline: disk full")])
         self.assertIn("actions.runner.unreal-pr", full[0]["detail"])
 
-        w.report("NODE-01", {"host": "WORK-NODE-01", "disk_guard": {**guard, "freeGB": 120, "state": "ok"}})
-        self.assertFalse([b for b in w.snapshot()["blockers"] if "WORK-NODE-01" in b["title"]])
+        # Under the guard's own tidying line and fine: only a drive that is really short (diskFreeGb) needs somebody.
+        for free, shown in ((120, 0), (45, 0), (28, 1)):
+            w.report("NODE-01", {"host": "WORK-NODE-01", "disk_guard": {**guard, "freeGB": free, "state": "ok"}})
+            s = w.snapshot()
+            self.assertEqual(len([b for b in s["blockers"] if "WORK-NODE-01" in b["title"]]), shown, free)
+            self.assertEqual(next(x for x in s["machines"] if x["host"] == "WORK-NODE-01")["disk_guard"]["low"], bool(shown))
 
     def test_a_filling_drive_is_forecast_and_alerts_wait_their_turn(self):
         w = self.watch()
@@ -1119,10 +1123,18 @@ class Feed(unittest.TestCase):
             h = pipeline.History(f)
             self.assertEqual(sorted(h.samples), ["quick|Acme/Game"])
 
-    def test_nothing_merging_is_a_signal(self):
+    def test_nothing_merging_is_a_signal_only_when_something_should_have_merged(self):
+        def ready(**over):
+            return [{**p, "draft": False, "auto_merge": {"merge_method": "squash"}, "created_at": ago(60 * 5), "head": {**p["head"], "sha": "9" * 40}, **over}
+                    for p in given]
         w = self.watch()
+        given = w.prs[REPO]
         w.flow_now = lambda prs, at: {"all": {}, "repos": {REPO: {"since_merge": 4 * 3600, "last": [{"at": at - 4 * 3600}],
                                                                   "verdict": {"state": "stopped", "why": "Nothing merged for 4 h while 3 changes wait."}}}}
+        for quiet in (given, ready(auto_merge=None), ready(draft=True), ready(created_at=ago(5)), []):
+            w.prs = {REPO: quiet}
+            self.assertFalse([x for x in w.snapshot()["blockers"] if x["kind"] == "flow"])
+        w.prs = {REPO: ready()}
         b = next(x for x in w.snapshot()["blockers"] if x["kind"] == "flow")
         self.assertEqual((b["key"], b["repo"]), (f"flow:{REPO}", REPO))
         self.assertIn("for 4 h", b["title"])

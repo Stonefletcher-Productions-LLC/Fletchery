@@ -186,6 +186,30 @@ class OneRow(Base):
         self.live.runs = {REPO: [old, run(6, "completed", conclusion="success", event="push", head_branch="main", pull_requests=[])]}
         self.assertEqual({(r["state"], r["group"]) for r in self.rows()}, {("failed", "done"), ("done", "done")})
 
+    def test_a_draft_waits_for_its_author_whatever_its_checks_say(self):
+        for conclusion in ("failure", "cancelled", "success"):
+            for draft in (True, False):
+                with self.subTest(conclusion=conclusion, draft=draft):
+                    self.live.prs = {REPO: [pull(1, "a", "1" * 40, title="Boats", draft=draft)]}
+                    self.live.checks = {(REPO, "1" * 40): [{"id": 1, "name": "Test", "conclusion": conclusion, "status": "completed", "completed_at": at(5)}]}
+                    r = self.one()
+                    self.assertEqual(r["group"], "waiting" if draft or conclusion == "success" else "attention")
+                    if draft:
+                        self.assertEqual((r["state"], r["step"], r["waitingFor"]), ("waiting", "Draft", "its author"))
+                    if conclusion == "failure":
+                        self.assertEqual([f["name"] for f in self.w.job(r["id"])["failures"]], ["Test"])
+
+    def test_a_run_started_by_hand_clears_a_scheduled_failure(self):
+        base = {"head_branch": "main", "pull_requests": []}
+        old = run(5, "completed", conclusion="failure", event="schedule", updated_at=at(90), **base)
+        cases = [("PR check", "success", "done"), ("PR check", "failure", "attention"), ("Try the south pier", "success", "attention")]
+        for title, conclusion, group in cases:
+            with self.subTest(title=title, conclusion=conclusion):
+                new = run(6, "completed", conclusion=conclusion, event="workflow_dispatch", display_title=title, **base)
+                self.live.runs = {REPO: [old, new]}
+                first = next(r for r in self.rows() if r["url"].endswith("/5"))
+                self.assertEqual((first["state"], first["group"]), ("failed", group))
+
     def test_a_build_and_its_machine_job_are_one_row(self):
         self.status = {"repo": REPO, "project": "Harbor", "builds": {"builds": [{"id": "b1", "version": "1.4", "state": "running", "job": 4, "machine": "Slipway", "started": at(9), "ref": "main"}]},
                        "machines": {"machines": [{"name": "Slipway", "online": True, "job": {"id": 4}}],
@@ -491,9 +515,15 @@ class Rules(unittest.TestCase):
                           ({"runners_online": 0}, "waiting"), ({"idle_for": 400, "waited": 400}, "runner-idle"), ({"idle_for": 400}, "waiting"),
                           ({"holder": "film", "holder_alive": False}, "holder-gone"), ({"holder": "film", "holder_alive": None}, "waiting"),
                           ({"waited": 7200, "usual_wait": 60}, "long-wait"), ({"waited": 1700, "usual_wait": 60}, "waiting"), ({"waited": 7200}, "waiting"),
-                          ({"waited": 90000, "usual_wait": 60, "normal_wait": True}, "normal-wait")):
+                          ({"waited": 90000, "usual_wait": 60, "normal_wait": True}, "normal-wait"),
+                          ({"waited": 90000, "usual_wait": 60, "holder": "film", "holder_alive": True}, "normal-wait")):
             with self.subTest(f):
                 self.assertEqual(self.says(state="waiting", **f)[1], expect)
+
+    def test_a_reason_that_already_says_waiting_for(self):
+        self.assertTrue(stuck.NORMAL_WAIT.search('Waiting for "harbor film" to finish'))
+        v = stuck.judge({"state": "waiting", "waited": 9000, "usual_wait": 60, "normal_wait": True, "waiting_for": 'Waiting for "harbor film" to finish.'})
+        self.assertEqual((v["state"], v["why"]), ("waiting", 'Waiting for "harbor film" to finish. 2 h 30 min so far.'))
 
     def test_the_evidence_holds_only_what_is_known(self):
         v = stuck.judge({"state": "running", "log_age": 1200})
@@ -552,6 +582,17 @@ class Local(Base):
         self.put(waitingFor={"reason": "a game to close", "since": at(300)})
         r = self.one()
         self.assertEqual((r["state"], r["waitingFor"], r["health"]), ("waiting", "a game to close", "waiting"))
+
+    def test_a_remote_job_says_how_long_it_may_be_silent(self):
+        for lane, age, state in (("remote", 18, "running"), ("remote", 23, "offline"), ("light", 18, "offline")):
+            with self.subTest(lane=lane, age=age):
+                self.put(lane=lane, machine="Elsewhere", quietLimitSeconds=1200, updatedAt=at(age))
+                self.now += 10     # past the reader's own pause between looks
+                self.assertEqual(self.one()["state"], state)
+
+    def test_a_reason_never_says_waiting_for_twice(self):
+        self.put(waitingFor={"reason": 'Waiting for "Film the harbor" to finish.', "since": at(300)})
+        self.assertEqual(self.one()["waitingFor"], '"Film the harbor" to finish')   # the screens add their own "for"
 
     def test_why_it_is_on_its_machine(self):
         self.put(state="waiting", waitingFor={"reason": "a free PC"}, machineWhy="It stays on Slipway: D:\\Harbor\\film is only there\n" + "x" * 400)

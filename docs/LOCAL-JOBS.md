@@ -33,7 +33,8 @@ The file is `<dir>/<source>/<jobId>.json`. Names use letters, digits, `.`, `_` a
 1. Write to a temporary file in the same folder that does not end in `.json`, then move it over the old one. On Windows
    the move can fail for an instant while a reader has the file open: wait a moment and try again.
 2. While the job waits or runs, write it again at least every 30 seconds with a new `updatedAt`. After 2 minutes without
-   that it shows as "Not reporting".
+   that it shows as "Not reporting". A job with `"lane": "remote"` runs on another machine and may be reported only when
+   something changes: it shows as "Not reporting" after its `quietLimitSeconds` instead.
 3. When it ends, set `state`, `endedAt`, and `exitCode` or `verdict`. Remove your own files after 24 hours.
 
 | Field | |

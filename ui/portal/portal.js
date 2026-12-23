@@ -103,6 +103,7 @@
 
   // ---- Work: the list ----
   const GROUP = {attention: 'Needs attention', running: 'Running', waiting: 'Waiting', coding: 'Coding', done: 'Finished today'};
+  const closed = new Set((read('fletchery-closed') || '').split(' ').filter(g => GROUP[g]));   // sections folded away on this device
   const CAP = 30;
   const WORD = {stuck: 'Stuck', failed: 'Failed', offline: 'Not reporting', running: 'Running', waiting: 'Waiting', coding: 'Coding', done: 'Finished',
     cancelled: 'Cancelled', starved: 'Almost no processor time', slow: 'Slow', look: 'Needs a look', needs: 'Needs attention'};
@@ -182,8 +183,12 @@
     const groups = Object.keys(GROUP).map(g => [g, folded.rows.filter(r => r.group === g)]).filter(([, l]) => l.length);
     const broken = model.broken ? el('p', {class: 'sub', key: 'broken', id: 'broken', text: 'Fletchery could not put the full list together just now. This is what GitHub and the machines report; jobs that run elsewhere, and whether a check is stuck, may be missing.'}) : null;
     patch($('groups'), [broken, ...(groups.length ? groups.map(([g, l]) => el('section', {key: g, 'aria-labelledby': 'g-' + g},
-      el('h2', {class: 'g', id: 'g-' + g}, GROUP[g] + ' ', el('span', {class: 'count', text: String(l.length)})),
-      el('ul', null, capped('g-' + g, l.map(r => rowOf(r, current, folded.under.get(r.id))), CAP, draw)))) :
+      el('h2', {class: 'g', id: 'g-' + g}, el('button', {type: 'button', 'aria-expanded': String(!closed.has(g)), 'aria-controls': 'l-' + g, on: {click: () => {
+        if (!closed.delete(g)) closed.add(g);
+        keep('fletchery-closed', [...closed].join(' '));
+        draw();
+      }}}, GROUP[g] + ' ', el('span', {class: 'count', text: String(l.length)}))),
+      el('ul', {id: 'l-' + g, hidden: closed.has(g)}, closed.has(g) ? [] : capped('g-' + g, l.map(r => rowOf(r, current, folded.under.get(r.id))), CAP, draw)))) :
       [el('p', {class: 'empty', text: project || kind ? 'Nothing here with these filters.' : none('Nothing is running, waiting or failing. New work appears here by itself.')})])]);
     const d = live.data || {}, idle = (d.counts || {}).agents_idle || 0, parked = list(d.parked).filter(x => inProject(x.repo)), pr = prCount(d);
     const signedIn = live.data && !['out', 'reading'].includes(github);
@@ -509,7 +514,7 @@
     const bad = doing.some(r => r.state === 'stuck') || (mem != null && mem >= 92) || sk.locked > 0 || sk.zombies > 0;
     const [mark, word] = !m.online ? ['offline', 'Not reporting'] : bad ? ['stuck', 'Needs attention'] : m.busy || doing.length ? ['running', 'Busy'] : ['idle', 'Free'];
     const notes = join(
-      g && (g.state === 'full' || list(g.runner_stopped).length) ? chip('Disk full: takes no builds', 'bad') : g && g.low ? chip('Under ' + Math.round(g.warn_gb) + ' GB free', 'need') : '',
+      g && (g.state === 'full' || list(g.runner_stopped).length) ? chip('Disk full: takes no builds', 'bad') : g && g.low ? chip('Low disk: ' + Math.round(g.free_gb) + ' GB free', 'need') : '',
       mem >= 80 ? chip('Memory and page file ' + mem + '% full', mem >= 92 ? 'bad' : 'need') : '',
       list(pr.games).length ? chip('Slowed down for ' + pr.games.slice(0, 2).join(', '), 'wait') : '',
       sk.zombies > 0 ? chip(plural(sk.zombies, 'program') + ' will not close: restart this machine', 'bad') : sk.locked > 0 ? chip(plural(sk.locked, 'file') + ' stuck in use', 'bad') : '');

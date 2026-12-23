@@ -33,18 +33,18 @@
 </svg>
 <a class="skip" href="#main" id="skip">Skip to the page</a>
 <header class="top">
-  <a class="brand" href="#work" aria-label="Fletchery, Work"><svg class="i mark" aria-hidden="true"><use href="#i-mark"/></svg><span>Fletchery</span></a>
+  <a class="brand" href="#activity" aria-label="Fletchery, Activity"><svg class="i mark" aria-hidden="true"><use href="#i-mark"/></svg><span>Fletchery</span></a>
   <div class="fresh" id="fresh">
     <span class="link-state"><span class="dot" id="dot" aria-hidden="true"></span><span id="freshText">Connecting…</span></span>
     <span class="link-state" id="ghState" hidden><span class="dot" id="ghDot" aria-hidden="true"></span><span id="ghText"></span></span>
   </div>
   <button type="button" class="icon-btn" id="refreshTop" aria-label="Refresh now" title="Refresh now"><svg class="i" aria-hidden="true"><use href="#i-refresh"/></svg></button>
   <nav class="tabs" aria-label="Pages">
-    <a href="#work" id="tab-work" aria-current="page">Work<span class="badge" id="b-work" hidden></span></a>
+    <a href="#activity" id="tab-activity" aria-current="page">Activity<span class="badge" id="b-activity" hidden></span></a>
+    <a href="#work" id="tab-work">Work<span class="badge" id="b-work" hidden></span></a>
     <a href="#machines" id="tab-machines">Machines</a>
     <a href="#issues" id="tab-issues">Issues</a>
     <a href="#builds" id="tab-builds">Builds<span class="badge" id="b-builds" hidden></span></a>
-    <a href="#activity" id="tab-activity">Activity<span class="badge" id="b-activity" hidden></span></a>
     <a href="#settings" id="tab-settings" class="gear" aria-label="Settings" title="Settings"><svg class="i" aria-hidden="true"><use href="#i-gear"/></svg></a>
   </nav>
 </header>
@@ -53,8 +53,9 @@
   <div class="notice" id="liveStale" hidden></div>
   <div id="alerts"></div>
 
-  <section class="view" id="view-work" aria-label="Work">
-    <section class="gate" id="gate" aria-label="Getting started" hidden></section>
+  <section class="gate" id="gate" aria-label="Getting started" hidden></section>
+
+  <section class="view" id="view-work" aria-label="Work" hidden>
     <div class="two" id="two">
       <div class="list" id="listPane">
         <div class="pick" id="filters">
@@ -98,7 +99,7 @@
     <section id="otherJobsCard" hidden><h2>Other machine jobs</h2><ul class="box rows" id="jobs"></ul></section>
   </section>
 
-  <section class="view page" id="view-activity" aria-labelledby="h-activity" hidden>
+  <section class="view page" id="view-activity" aria-labelledby="h-activity">
     <h1 id="h-activity">Activity</h1>
     <div id="flow"></div>
     <div class="cols">
