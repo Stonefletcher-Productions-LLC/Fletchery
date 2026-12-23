@@ -138,7 +138,6 @@ class Served(unittest.TestCase):
                 ports.append(s.getsockname()[1])
         conf["port"], self.desk = ports
         self.calls = []
-        self.answered = []
 
         def action(name):
             def run(d):
@@ -150,8 +149,7 @@ class Served(unittest.TestCase):
         acts = {p: action(p) for p in ("/api/builds/add", "/api/builds/cancel", "/api/jobs/cancel", "/api/machines/hold", "/api/restart")}
         self.p = portal.Portal(lambda: STATUS, conf, self.tmp.name, desktop_port=self.desk, actions=acts,
                                job_log=lambda job: f"job {job} ran in E:\\harbor-scratch\\slot-1",
-                               layout=layout.Layout(Path(self.tmp.name) / "Harbor.layout.json"),
-                               answered=lambda: self.answered.append(1))
+                               layout=layout.Layout(Path(self.tmp.name) / "Harbor.layout.json"))
         self.p.push.start = lambda: None
         self.p.live.start = lambda: None      # never reads the real GitHub in tests (test_devwatch.py fakes it)
         self.p.start()
@@ -171,13 +169,6 @@ class Served(unittest.TestCase):
 
     def remote(self, **extra):
         return {"Host": HOSTNAME, "X-Forwarded-For": "100.64.0.9", "Tailscale-User-Login": USER, **extra}
-
-    def test_the_backend_is_told_once_when_it_first_answers(self):
-        self.assertEqual(self.answered, [])
-        self.assertEqual(self.ask("/")[0], 200)
-        self.assertEqual(self.answered, [1])
-        self.assertEqual(self.ask("/")[0], 200)
-        self.assertEqual(self.answered, [1])
 
     def test_the_stable_read_api(self):
         self.p.live.snapshot = lambda: {"at": "x", "schema": 2, "machines": [{"name": "NODE", "online": True}]}

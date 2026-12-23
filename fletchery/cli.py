@@ -11,7 +11,6 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-import threading
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -25,71 +24,21 @@ from app import App, BUSY_EXIT, Busy, take_lock  # noqa: E402
 from config import Config  # noqa: E402
 
 
-NORMAL_PRIORITY = 0x00000020
-BELOW_NORMAL_PRIORITY = 0x00004000
-STARTUP_PRIORITY_SECONDS = 120
-
-
-def set_priority(priority: int) -> bool:
-    if os.name != "nt":
-        return False
-    try:
-        import ctypes
-        # Explicit HANDLE width matters on 64-bit Windows; an untyped -1 is truncated.
-        return bool(ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), priority))
-    except Exception:
-        return False
-
-
 def dashboard_priority() -> None:
-    """Normal priority and the fast cores while the backend starts; nowindow keeps spawned work below normal."""
+    """Keep HTTP requests responsive; nowindow keeps spawned work below normal."""
     if os.name == "nt":
-        set_priority(NORMAL_PRIORITY)
-        machine_queue.use_fast_cores()
+        try:
+            import ctypes
+            # Explicit HANDLE width matters on 64-bit Windows; an untyped -1 is truncated.
+            ctypes.windll.kernel32.SetPriorityClass(ctypes.c_void_p(-1), 0x00000020)
+            machine_queue.use_fast_cores()
+        except Exception:
+            pass
     else:
         try:
             os.nice(10)
         except Exception:
             pass
-
-
-def rest_priority() -> None:
-    """Back to below normal once the first page is answered, or after two minutes at the latest."""
-    if os.name == "nt":
-        set_priority(BELOW_NORMAL_PRIORITY)
-
-
-class StartupPriority:
-    """Normal priority and the fast cores until the backend has answered its first page, or for two minutes at most."""
-
-    def __init__(self, seconds: int = STARTUP_PRIORITY_SECONDS, timer_factory=threading.Timer,
-                 boost=dashboard_priority, rest=rest_priority):
-        self.seconds = seconds
-        self._timer_factory = timer_factory
-        self._boost = boost
-        self._rest = rest
-        self._lock = threading.Lock()
-        self._done = False
-        self._timer = None
-
-    def start(self) -> "StartupPriority":
-        self._boost()
-        timer = self._timer_factory(self.seconds, self.answered)
-        timer.daemon = True
-        self._timer = timer
-        timer.start()
-        return self
-
-    def answered(self) -> bool:
-        with self._lock:
-            if self._done:
-                return False
-            self._done = True
-            timer = self._timer
-        if timer is not None:
-            timer.cancel()
-        self._rest()
-        return True
 
 
 def main(argv=None) -> int:
@@ -114,7 +63,8 @@ def main(argv=None) -> int:
             return collector.run(profile, True)
         finally:
             lock.unlink(missing_ok=True)
-    priority = StartupPriority().start() if a.command == "run" else None
+    if a.command == "run":
+        dashboard_priority()
     cfg = Config.load(Path(a.profile) if a.profile else None)
     if a.command == "config":
         print(cfg.dump())
@@ -131,7 +81,7 @@ def main(argv=None) -> int:
     except Busy as e:
         print(str(e), flush=True)
         return BUSY_EXIT
-    app = App(cfg, answered=priority.answered)
+    app = App(cfg)
     code = 0
     try:
         app.start()

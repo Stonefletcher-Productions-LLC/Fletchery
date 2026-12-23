@@ -190,9 +190,12 @@ internal static class Cores
 // Starts and watches `python -m fletchery run --profile <p>`. Never touches a process it did not start.
 internal sealed class Backend
 {
+    private const string WaitingText = "Waiting for the Fletchery backend. Its scheduled task (\"Fletchery\") starts it at sign-in and checks it every 10 minutes.";
+    private static readonly TimeSpan StartWait = TimeSpan.FromMinutes(3);
     private readonly Settings settings;
     private Process process;
     private readonly List<DateTime> crashes = new List<DateTime>();
+    private DateTime? waitingSince;
     private bool stopping;
     public string LastError = "";
     public event Action Changed;
@@ -228,12 +231,24 @@ internal sealed class Backend
 
     public bool Owned { get { return process != null && !process.HasExited; } }
 
+    private static string ManagedWait(TimeSpan waited)
+    {
+        return waited >= StartWait ? WaitingText : "";
+    }
+
     public void EnsureRunning()
     {
-        if (Answers() || Owned) return;   // already up (perhaps started by Start-Fletchery.ps1): attach, never start a second
+        if (Answers())
+        {
+            waitingSince = null;
+            if (LastError == WaitingText) LastError = "";
+            return;   // already up (perhaps started by Start-Fletchery.ps1): attach, never start a second
+        }
+        if (Owned) return;
         if (settings.Managed)
         {
-            LastError = "";   // while the scheduled task starts it, the window says Starting rather than an error
+            if (waitingSince == null) waitingSince = DateTime.UtcNow;
+            LastError = ManagedWait(DateTime.UtcNow - waitingSince.Value);   // Starting for 3 minutes, then a hint
             return;
         }
         if (string.IsNullOrEmpty(settings.Profile) || !File.Exists(settings.Profile))

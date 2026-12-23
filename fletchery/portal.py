@@ -270,8 +270,7 @@ class Portal:
     action gets `_from` in its data: "the window" or "the phone (<login>)", for the activity log."""
 
     def __init__(self, status_fn, conf: dict, state_dir=None, log=None, repo: str = "", host: str = "127.0.0.1",
-                 desktop_port: int = 0, actions: dict | None = None, job_log=None, layout=None, accounts=None,
-                 answered=None):
+                 desktop_port: int = 0, actions: dict | None = None, job_log=None, layout=None, accounts=None):
         self.status_fn = status_fn
         self.conf = conf
         self.port = int(conf.get("port") or 0)
@@ -281,9 +280,6 @@ class Portal:
         self.job_log = job_log
         self.accounts = accounts
         self.layout = layout       # layout.Layout: where the cards sit (GET/POST /api/layout)
-        self.answered = answered   # called once, after the first response is sent (the backend's startup priority ends)
-        self._answered = False
-        self._answered_lock = threading.Lock()
         self.host = host
         self.log = log or (lambda line: None)
         self.servers: list[ThreadingHTTPServer] = []
@@ -541,19 +537,6 @@ class Portal:
         # The page's own address: what this request was sent to, or one of the portal's names (a proxy may rewrite Host).
         return parts.netloc == host or (parts.hostname or "").rstrip(".") in self.conf["hosts"]
 
-    def note_answered(self) -> None:
-        """Tell the backend once that it has answered its first page."""
-        with self._answered_lock:
-            if self._answered:
-                return
-            self._answered = True
-            done = self.answered
-        if done is not None:
-            try:
-                done()
-            except Exception:
-                pass
-
     # ---- server ----
     def _handler(self, port: int):
         portal = self
@@ -593,8 +576,6 @@ class Portal:
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(body)
-                if code < 400:
-                    portal.note_answered()
 
             def _json(self, code: int, obj) -> None:
                 self._send(code, json.dumps(obj).encode("utf-8"))

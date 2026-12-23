@@ -25,8 +25,9 @@ Fletchery's own builds ─┘     store.py (SQLite history, 90 days)      └─
   GitHub's ETag lets the poll reuse unchanged results. The newest attempt for each check determines the PR's state.
 - On a CPU with two kinds of cores, the backend, reporter, node worker, queue `run` and clean-up pass keep themselves
   and what they start on the fast cores. Windows otherwise runs hidden work on the slow ones alone. The desktop app
-  and the scheduled task start the backend at normal priority on the fast cores; it returns to below normal once it
-  has answered its first page, or after two minutes at the latest.
+  and the scheduled task start the backend at normal priority on the fast cores, and the backend takes the fast cores
+  before its other imports; it stays at normal priority so a busy PC answers pages, while what it starts runs below
+  normal.
 
 ## Records
 
