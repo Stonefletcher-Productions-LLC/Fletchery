@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -454,15 +456,112 @@ class ProcessListTest(unittest.TestCase):
     def test_only_a_whole_list_is_used_and_a_passing_program_is_waited_out(self):
         blind = scratch.Blind("hidden", ["seen"], ["bash.exe"])
         with patch.object(scratch, "LOOK_PAUSE", 0):
-            with patch.object(scratch, "_ask_command_lines", side_effect=[blind, blind, ["whole"]]):
+            with patch.object(scratch, "_ask_command_lines", side_effect=[blind, ["whole"]]):
                 self.assertEqual(scratch.command_lines(), ["whole"])
             with patch.object(scratch, "_ask_command_lines", side_effect=[blind] * 9) as ask:
                 with self.assertRaises(scratch.Blind):
                     scratch.command_lines()
                 self.assertEqual(ask.call_count, scratch.LOOKS)
-            with patch.object(scratch, "_ask_command_lines", side_effect=RuntimeError("Cannot list")):
+            with patch.object(scratch, "_ask_command_lines", side_effect=RuntimeError("Cannot list")) as ask:
                 with self.assertRaisesRegex(RuntimeError, "Cannot list"):
                     scratch.command_lines()
+                self.assertEqual(ask.call_count, 2)     # one more try, not more
+            with patch.object(scratch, "_ask_command_lines", side_effect=[RuntimeError("Cannot list"), ["whole"]]):
+                self.assertEqual(scratch.command_lines(), ["whole"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows processes")
+    def test_windows_shows_real_programs_and_what_they_run_under(self):
+        named = "X:/Some  Folder/film"      # two spaces: a name must come through exactly as it is
+        child = subprocess.Popen([sys.executable, "-c", "input()", named], stdin=subprocess.PIPE)
+        try:
+            started = time.monotonic()
+            rows = {row[0]: row for row in scratch._windows_processes()}
+            self.assertLess(time.monotonic() - started, 30)
+            self.assertIn(named, rows[child.pid][2])
+            self.assertEqual(rows[child.pid][3][0].lower(), rows[os.getpid()][1].lower())
+            self.assertTrue(rows[os.getpid()][2])
+        finally:
+            child.communicate(b"\n")
+        self.assertNotIn(child.pid, [row[0] for row in scratch._windows_processes()])
+        with patch.object(scratch, "_windows_processes", side_effect=OSError("no answer")):
+            with self.assertRaisesRegex(RuntimeError, "Cannot list running processes: no answer"):
+                scratch._ask_command_lines()
+
+    def test_a_parent_younger_than_its_child_is_not_its_parent(self):
+        found = {1: ("services.exe", 0, 10), 2: ("agent.exe", 1, 20), 3: ("shell.exe", 2, 30), 4: ("tool.exe", 5, 30),
+                 5: ("agent.exe", 1, 40), 6: ("loop.exe", 7, 5), 7: ("loop2.exe", 6, 5)}
+        self.assertEqual(scratch._above(3, found), ("agent.exe", "services.exe"))
+        self.assertEqual(scratch._above(4, found), ())
+        self.assertEqual(scratch._above(6, found), ("loop2.exe",))
+
+
+class UnreadableTest(Base):
+    """A program that cannot be read holds everything, or exactly the folders its owner says it can use."""
+
+    def setUp(self):
+        super().setUp()
+        self.agent = self.tmp / "agent"
+        self.agent.mkdir()
+        scratch._links_out.cache_clear()
+
+    def lines(self, *uses, name="powershell.exe", parents=("agent.exe", "services.exe"), under="agent.exe"):
+        rules = [{"program": "powershell.exe", "under": under, "uses": [str(u) for u in uses]}]
+        return scratch.readable_lines([(1, "me", "me"), (2, name, "", parents)], 1, rules)
+
+    def test_without_a_rule_that_fits_everything_is_held(self):
+        for change in ({"parents": ()}, {"parents": ("other.exe",)}, {"name": "git.exe"}):
+            with self.assertRaises(scratch.Blind, msg=str(change)):
+                self.lines(self.agent, **change)
+        with self.assertRaisesRegex(scratch.Blind, "powershell.exe under agent.exe"):
+            scratch.readable_lines([(1, "me", "me"), (2, "powershell.exe", "", ("agent.exe",))], 1)
+        with self.assertRaises(scratch.Blind):      # one program is covered, the other is not
+            scratch.readable_lines([(1, "me", "me"), (2, "powershell.exe", "", ()), (3, "git.exe", "", ())], 1,
+                                   [{"program": "powershell.exe", "uses": [str(self.agent)]}])
+
+    def test_the_used_folder_what_is_in_it_and_what_holds_it_are_in_use(self):
+        lines = self.lines(self.agent)
+        for busy in (self.agent, self.agent / "work" / "deep", self.tmp):
+            self.assertTrue(scratch.named_by(busy, lines), busy)
+        for free in (self.root, self.tmp / "agent-2", self.tmp / "agen"):
+            self.assertFalse(scratch.named_by(free, lines), free)
+        self.assertTrue(scratch.named_by(self.tmp / "town", [scratch.Uses(self.tmp / "town-logs")]))   # its job's output
+
+    def test_junctions_to_and_from_a_used_folder_do_not_hide_it(self):
+        junction(self.tmp / "way-in", self.agent)
+        self.assertTrue(scratch.named_by(self.tmp / "way-in" / "x", self.lines(self.agent)))
+        self.assertTrue(scratch.named_by(self.agent / "x", self.lines(self.tmp / "way-in")))
+        folder = self.film("a")
+        (self.agent / "work").mkdir()
+        self.assertFalse(scratch.named_by(folder, self.lines(self.agent)))
+        junction(self.agent / "work" / "films", self.root)
+        scratch._links_out.cache_clear()
+        self.assertTrue(scratch.named_by(folder, self.lines(self.agent)))
+        scratch._links_out.cache_clear()
+        with patch.object(scratch.os, "scandir", side_effect=PermissionError("denied")):
+            with self.assertRaisesRegex(RuntimeError, "Cannot see where the links"):
+                self.lines(self.agent)
+
+    def test_only_films_outside_the_used_folder_are_thinned(self):
+        busy, free = self.film("lane/a"), self.film("other/a")
+        lines = self.lines(self.root / "lane")
+        result = self.go(thin="on", lines=lines)
+        self.assertTrue(self.status(result, busy, "thin").startswith("busy"))
+        self.assertEqual((len(self.names(busy)), len(self.names(free))), (62, 7))
+        late = self.film("late")        # the program starts after the plan was made
+        self.assertEqual(self.go(thin="on", view=lambda: self.lines(self.root))["freed_bytes"], 0)
+        self.assertEqual(len(self.names(late)), 62)
+
+    def test_vague_rules_are_refused(self):
+        here = str(self.agent)
+        for bad in ({"program": "*", "uses": [here]}, {"program": "power*", "uses": [here]}, {"uses": [here]},
+                    {"program": "git.exe"}, {"program": "git.exe", "uses": []}, {"program": "git.exe", "uses": here},
+                    {"program": "git.exe", "uses": ["agent"]}, {"program": "git.exe", "uses": [here + "-typo"]},
+                    {"program": "git.exe", "uses": [here], "undr": "x"}, {"program": "git.exe", "under": "*", "uses": [here]}, "x"):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                scratch.command_lines([bad])
+        with self.assertRaises(ValueError):
+            scratch.command_lines({"program": "git.exe"})
+        scratch.check_unreadable([{"program": "*", "under": "agent.exe", "uses": [here], "note": "CI"}])
 
 
 class RunTest(Base):
@@ -542,6 +641,33 @@ class RunTest(Base):
             _, report = self.pass_()
         self.assertEqual(len(self.names(folder)), 62)
         self.assertIn("Cannot read git.exe", "\n".join(report["summary"]))
+
+    def test_no_process_list_changes_nothing_but_still_looks_and_is_an_error(self):
+        folder = self.film("a", root=self.second)
+        with patch.object(scratch, "command_lines", side_effect=RuntimeError("Cannot list running processes: no answer")):
+            code, report = self.pass_()
+        self.assertEqual((code, len(self.names(folder))), (1, 62))
+        self.assertIn("Sample: Cannot list running processes: no answer", report["errors"])
+        self.assertEqual(report["projects"]["Sample"]["frames"][1]["thin"]["groups"]["ready"]["folders"], 1)
+
+    def test_a_described_unreadable_program_holds_only_its_folders(self):
+        busy, free = self.film("agent/a", root=self.second), self.film("b", root=self.second)
+        rows = [(os.getpid(), "me", "me"), (2, "git.exe", "", ("agent.exe",))]
+        rules = [{"program": "git.exe", "under": "agent.exe", "uses": [str(self.second / "agent")]}]
+        real, wanted = json.dumps, {}
+
+        def look(unreadable=()):
+            wanted["rules"] = unreadable
+            return scratch.readable_lines(rows, os.getpid(), unreadable)
+        with patch.object(scratch, "command_lines", side_effect=look), \
+                patch.object(json, "dumps", lambda o, **k: real({**o, "unreadable": rules} if "projects" in o and "drives" in o
+                                                                 and "schema" not in o else o, **k)):
+            code, report = self.pass_()
+        self.assertEqual((code, wanted["rules"]), (0, rules))
+        self.assertEqual((len(self.names(busy)), len(self.names(free))), (62, 7))
+        self.assertEqual(report["projects"]["Sample"]["unreadable"],
+                         [{"program": "git.exe under agent.exe", "uses": [(self.second / "agent").as_posix().lower()]}])
+        self.assertEqual(report["projects"]["Sample"]["waiting"], "")
 
     def test_maintenance_log_errors(self):
         (self.tmp / "2.log").write_text("fine\n  error: would be overwritten by checkout:\nerror text\n")

@@ -386,6 +386,56 @@ class ScratchTest(unittest.TestCase):
         self.assertIn("Cannot list", summary["error"])
         self.assertTrue((wt / "Intermediate").exists())
 
+    def test_the_folders_of_an_unreadable_program_are_kept_and_the_rest_is_not(self):
+        """Also: the same pass never takes unsaved or unpushed work, or a worktree with a junction in it."""
+        import collector
+        names = ("busy", "idle", "unsaved", "unpushed", "linked")
+        made = {n: self.worktree(n, pushed=n != "unpushed") for n in names}
+        for wt in made.values():
+            scratch._remove_tree(wt / "Saved")      # a scoped pass keeps a worktree with ignored files of its own
+        (made["unsaved"] / "Work.cpp").write_text("changed", encoding="utf-8")
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "film.bin").write_bytes(b"x")
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(made["linked"] / "Intermediate" / "out"))
+            self.addCleanup(lambda: os.path.lexists(link) and os.rmdir(link))
+            link = made["linked"] / "Intermediate" / "out"
+        else:
+            os.symlink(outside, made["linked"] / "Intermediate" / "out", target_is_directory=True)
+        rows = [(1, "me", "me"), (2, "powershell.exe", "", ("agent.exe",))]
+        rules = [{"program": "powershell.exe", "under": "agent.exe", "uses": [str(made["busy"] / "Intermediate")]}]
+        policy = dict(repository=str(self.host), roots=[str(self.root)], mode="remove")
+
+        def go(at, rules):
+            with patch.object(scratch, "command_lines", side_effect=lambda r=(): scratch.readable_lines(rows, 1, r)), \
+                    patch.object(collector.time, "time", return_value=at):
+                return collector.collect(policy, self.tmp / "state", True, unreadable=rules)
+        held = go(self.later, ())                   # nobody has said what it uses: nothing at all changes
+        self.assertIn("powershell.exe under agent.exe", held["waiting"])
+        self.assertTrue(all((wt / "Binaries").exists() for wt in made.values()))
+        first = go(self.later, rules)
+        self.assertEqual([Path(p["path"]).name for p in first["planned"]], ["idle"])
+        self.assertFalse((made["idle"] / "Intermediate").exists())
+        go(self.later + 60 * 86400, rules)          # past the day on the plan
+        self.assertFalse(made["idle"].exists())
+        go(self.later + 120 * 86400, rules)         # past the quarantine
+        for name in ("busy", "unsaved", "linked"):
+            self.assertTrue((made[name] / "Binaries" / "Win64" / "big.bin").exists(), name)
+        self.assertEqual((made["unsaved"] / "Work.cpp").read_text(encoding="utf-8"), "changed")
+        self.assertTrue((made["unpushed"] / "Work.cpp").exists())
+        self.assertTrue((outside / "film.bin").exists())
+        self.assertEqual(git(self.host, "branch", "--list", "claude/idle").strip(), "claude/idle")
+
+    def test_a_program_that_starts_just_before_the_move_stops_it(self):
+        wt = self.worktree("late")
+        plan = str(self.tmp / "p.json")
+        self.run_pass(mode="remove", plan_file=plan)
+        summary = self.run_pass(mode="remove", plan_file=plan, now=self.later + 60 * 86400, view=lambda: [scratch.Uses(wt)])
+        self.assertIn("Became busy", self.reason(summary, wt))
+        self.assertTrue(wt.exists())
+
     def test_a_process_list_with_hidden_command_lines_is_not_trusted(self):
         rows = [(10, "pythonw.exe", r"pythonw C:\node\node_worker.py"), (11, "svchost.exe", ""), (4, "System", "")]
         self.assertEqual(scratch.readable_lines(rows, 10), ["pythonw c:/node/node_worker.py"])
