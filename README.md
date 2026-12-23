@@ -107,7 +107,8 @@ of using `-New`. If the queue cannot tell whether the machine is free, it starts
 - **Fletchery's own builds** go to the first online machine that has the labels a build needs and asks for work. Each
   build machine runs a small worker that connects out to your PC and only runs commands from its own settings. Add a
   game: [BUILDS.md](docs/BUILDS.md). Add a machine:
-  [MACHINES.md](docs/MACHINES.md).
+  [MACHINES.md](docs/MACHINES.md). A machine can be turned off with one button, and a laptop may
+  [come and go](docs/MACHINES.md#a-machine-that-comes-and-goes).
 - **What a machine is doing** comes from a small reporter you install on it: [PORTAL.md](docs/PORTAL.md#each-machine-reports).
 - **A local runner** in [`runner/`](runner/README.md) can run a repository's workflows on your PC without GitHub's
   runners. Those jobs run as you, so read its warning first.

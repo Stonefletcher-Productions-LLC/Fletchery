@@ -16,7 +16,7 @@ The installer copies the profile to `%APPDATA%\Fletchery\Projects`; change that 
 | `stateDir` | Where Fletchery keeps its state, logs and history. Empty means `%LOCALAPPDATA%\Fletchery\<name>` |
 | `dashboardPort` | The desktop window's port on `127.0.0.1` (8770) |
 | `portal` | The phone page and what is watched ([below](#under-workersportallive)); set-up in [PORTAL.md](PORTAL.md) |
-| `machines` | The worker API for build machines: [MACHINES.md](MACHINES.md) |
+| `machines` | The worker API for build machines: [MACHINES.md](MACHINES.md). `comesAndGoes` names the ones that may be away, such as a laptop ([more](MACHINES.md#a-machine-that-comes-and-goes)) |
 | `builds.projects` | The games on Builds, and how each is built: [BUILDS.md](BUILDS.md). Without it, Builds has the profile's own project |
 | the rest of `builds` | Where finished builds go, the labels a machine needs, and publishing: [MACHINES.md](MACHINES.md#builds) |
 | `mergeHelper` | Fixing and merging pull requests: [MERGE-HELPER.md](MERGE-HELPER.md) |

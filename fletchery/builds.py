@@ -158,6 +158,9 @@ class Builds:
         ready = [m for m in able if m["online"] and not m["paused"]]
         if not ready:
             m = next((m for m in able if m["online"]), able[0])
+            now = {"off": "turned off", "battery": "on battery", "in use": "in use", "away": "away"}.get(m.get("why") or "")
+            if now:
+                return {"can": True, "text": f"{m['name']} is {now}: the build waits until it takes work again."}
             return {"can": True, "text": f"{m['name']} is {'paused' if m['online'] else 'not connected'}: the build waits until it is back."}
 
         def held(m: dict) -> bool:      # someone else's heavy work has the machine; a light build runs beside it

@@ -488,6 +488,13 @@ async function checkAlertRows() {
     await turn.click();
     await until(() => lastPost()[0] === '/api/machines/pause', 'resume is sent');
     assert.deepEqual(lastPost(), ['/api/machines/pause', {name: 'Desk PC', kind: 'builds', on: false}]);
+    // A laptop that is away is no alarm, and each machine has one Off switch.
+    const card = name => page.locator('.m', {has: page.locator('h2', {hasText: name})});
+    assert.match(await card('Spare laptop').innerText(), /Spare laptop\s*Away[\s\S]*comes and goes/);
+    assert.doesNotMatch(await card('Spare laptop').innerText(), /Not reporting/);
+    await card('Spare laptop').getByRole('button', {name: 'Turn off'}).click();
+    await until(() => lastPost()[0] === '/api/machines/off', 'off is sent');
+    assert.deepEqual(lastPost(), ['/api/machines/off', {name: 'Spare laptop', on: false}]);
     await page.click('#holdAll');
     await until(() => lastPost()[0] === '/api/machines/hold', 'pause all is sent');
 
@@ -567,7 +574,7 @@ async function checkAlertRows() {
     assert.equal(await page.$$eval('#flow .hours i', l => l.length), 24);
     assert.match(await text(page, '#cancelled'), /PR check #12\s*cancelled by @robin[\s\S]*PR check #22\s*replaced by a newer run/);
     assert.match(await text(page, '#cleared'), /Desk PC stopped reporting cleared/);
-    assert.match(await text(page, '#health'), /Fletchery on the PC\s*Up 3 h[\s\S]*version abc12345[\s\S]*3 repositories watched[\s\S]*4,000 requests left[\s\S]*Taking jobs · 2 of 2 online · 1 running, 0 queued[\s\S]*Temporary files/);
+    assert.match(await text(page, '#health'), /Fletchery on the PC\s*Up 3 h[\s\S]*version abc12345[\s\S]*3 repositories watched[\s\S]*4,000 requests left[\s\S]*Taking jobs · 2 of 3 online · 1 running, 0 queued[\s\S]*Temporary files/);
     const said = await page.textContent('#log');
     assert.ok(said.includes(hostile.text) && said.includes(hostile.markup), 'markup in the log is shown as text');
     assert.equal(await page.evaluate(() => window.hacked), undefined);

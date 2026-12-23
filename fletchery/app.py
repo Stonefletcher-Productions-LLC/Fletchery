@@ -7,7 +7,8 @@
   - runs the build machines' job queue (machines.py) and scheduled builds with their downloads (builds.py, publish.py);
   - keeps scratch folders from filling the disk (scratch.py).
 
-By itself it writes nothing to GitHub except build releases and the Actions controls (cancel, re-run) someone presses.
+By itself it writes nothing to GitHub except build releases, the Actions controls (cancel, re-run) someone presses, and the
+labels of the runners on a machine someone turned off (parking.py).
 The helpers that do more are off until the project's profile turns each one on: the merge helper (workers.mergeHelper,
 mergehelp.py), and `autoRerun` (recheck.py), `autoRequeue` (requeue.py) and `autoUnjam` (unjam.py, machine restarts) in
 workers.portal.live. `python -m fletchery run --profile <file>` starts it; it exits with 75 when its own code changed on
@@ -68,14 +69,20 @@ def job_waits_for(job: dict, machines: list) -> list[tuple[str, str]]:
         if job.get("recipe") == "build" and not any(b.get("project") == params.get("project") and b.get("kind") == params.get("kind") for b in m.get("builds") or []):
             continue        # its own settings do not list this game
         st = m.get("stats") or {}
-        if not m.get("online"):
-            why = "its build worker is not calling in"
+        if m.get("off"):
+            why = "turned off (Machines card)"
+        elif not m.get("online"):
+            why = "away" if m.get("roams") else "its build worker is not calling in"
+        elif m.get("rest") == "battery" and not m.get("job"):
+            why = "on battery: it takes no new work until it is plugged in"
         elif JOB_KIND.get(job.get("recipe"), "") in (m.get("paused_work") or []):
             why = "builds are paused on this machine (Machines card)"
         elif m.get("job"):
             why = f"running job #{m['job'].get('id')} first"
         elif st.get("yield"):
             why = f"someone is playing ({st['yield']})"
+        elif st.get("hold_file"):
+            why = "in use: it must be left alone just now"
         elif st.get("pause_file"):
             why = "paused by its pause file"
         elif st.get("lease"):
@@ -251,6 +258,8 @@ class App:
                                repos=watched,
                                enabled=on("autoRequeue"), merges=self.merge.merges,
                                names=live_conf.get("requeue") if isinstance(live_conf, dict) else None)
+        from parking import Parking
+        self.parking = Parking(self.gh, self.log, machines=lambda: self.machines.machines if self.machines else None, live=live)
         self._tell_changed_defaults()
 
     # ---- activity ----
@@ -326,6 +335,9 @@ class App:
         if self.portal.live is not None:
             self.portal.live.extra = self.machine_blockers
             self.portal.live.own_builds = self.machine_jobs
+            if self.machines is not None:
+                self.portal.live.resting = self.machines.machines.resting
+                self.portal.live.parked = self.parking.labels
             api = getattr(self.machines, "api", None)
             if api is not None:
                 api.reports = self.portal.live
@@ -370,6 +382,11 @@ class App:
                 self.requeue.tick()
             except Exception as e:
                 self.requeue.error = f"{type(e).__name__}: {e}"[:300]
+            try:
+                self.parking.tick()
+                self.errors.pop("parking", None)
+            except Exception as e:
+                self.errors["parking"] = f"GitHub runners of a machine that is off: {type(e).__name__}: {e}"[:300]
             if self.cfg.scratch_roots and self.cfg.scratch_mode != "off" and time.monotonic() - last_scratch > SCRATCH_EVERY:
                 last_scratch = time.monotonic()
                 threading.Thread(target=self._scratch, name="fletchery-scratch", daemon=True).start()
@@ -405,14 +422,15 @@ class App:
     # ---- what the screens read ----
     def machine_blockers(self) -> list:
         """For Live: what only this backend knows. A build machine whose worker stopped calling in (it cannot take
-        builds), and a build or job that waits with no machine able to take it."""
+        builds), and a build or job that waits with no machine able to take it. A machine that a person turned off, or
+        that comes and goes, may be silent: that is no news."""
         out = []
         if self.machines is None:
             return out
         view = self.machines.machines.view(jobs=60)
         waiting = [j for j in view["jobs"] if j.get("state") == "queued"]
         for m in view["machines"]:
-            if m.get("revoked") or m.get("online"):
+            if m.get("revoked") or m.get("online") or m.get("off") or m.get("roams"):
                 continue
             seen = _age(m.get("last_seen") or "")
             if m.get("last_seen") and WORKER_DOWN_MINUTES * 60 < seen < 7 * 86400:
@@ -441,8 +459,8 @@ class App:
         for j in sorted((j for j in view["jobs"] if j.get("state") == "queued"), key=lambda j: j.get("id") or 0):
             what = job_words(j)
             where = job_waits_for(j, view["machines"])
-            online = {m["name"] for m in view["machines"] if m.get("online")}
-            where = [w for w in where if w[0] in online] or where   # an offline machine only when no online one fits
+            online = {m["name"] for m in view["machines"] if m.get("online") and not m.get("off") and not m.get("rest")}
+            where = [w for w in where if w[0] in online] or where   # one that is away, off or on battery only when no other fits
             for name, why in where or [("no build machine", "no registered machine has the labels it needs")]:
                 out.append({"machine": name, "kind": "queued", "since": j.get("created") or "",
                             "title": f"{what} (job #{j.get('id')})",
@@ -466,6 +484,9 @@ class App:
                 self.errors["machines"] = self.machines.error
             else:
                 self.errors.pop("machines", None)
+            says = self.parking.says()
+            for m in machines["machines"]:
+                m["github"] = says.get(m["name"])
         return {"project": self.cfg.name, "repo": self.cfg.repo, "github_login": self.accounts.login, "pid": os.getpid(), "started": self.started,
                 "version": self.version,
                 "at": now_iso(), "errors": dict(self.errors), "builds": builds, "machines": machines,
@@ -494,6 +515,16 @@ class App:
             out = need_machines().set_paused(name, str(d.get("kind") or "builds"), on)
             self.log(f"machines: {name} {'paused' if on else 'resumed'} (from {src(d)})")
             return {"paused": out}
+
+        def machine_off(d):
+            name, on = str(d.get("name") or ""), d.get("on")
+            if not isinstance(on, bool):
+                raise ValueError("on is true or false.")
+            off = need_machines().set_off(name, not on)
+            self.log(f"machines: {name} turned {'off: no new work, a running job finishes' if off else 'on'} (from {src(d)})")
+            self.parking.again()
+            self.wake()
+            return {"off": off}
 
         def job_retry(d):
             job = need_machines().retry(int(d.get("id") or 0), f"run again from {src(d)}")
@@ -647,6 +678,7 @@ class App:
                 "/api/builds/retry": build(self.builds.retry, "build again"), "/api/builds/folder": build_folder,
                 "/api/jobs/cancel": job_cancel, "/api/jobs/retry": job_retry,
                 "/api/machines/pause": machine_pause, "/api/machines/hold": hold,
+                "/api/machines/off": machine_off,
                 "/api/machines/restart": machine_restart,
                 "/api/actions/cancel": lambda d: run_action(d, "cancel"),
                 "/api/actions/rerun": lambda d: run_action(d, "rerun-failed" if d.get("failed") else "rerun"),

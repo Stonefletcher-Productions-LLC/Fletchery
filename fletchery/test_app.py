@@ -242,9 +242,9 @@ class AppTests(unittest.TestCase):
         self.assertEqual([(k["plan_hours"], k["quarantine_dir"], k["quarantine_days"]) for k in seen], [(48, "D:/kept", 14), (24, "", 7)])
 
     def test_machine_controls_need_build_machines(self):
-        for path in ("/api/jobs/cancel", "/api/jobs/retry", "/api/machines/pause", "/api/machines/hold"):
+        for path in ("/api/jobs/cancel", "/api/jobs/retry", "/api/machines/pause", "/api/machines/hold", "/api/machines/off"):
             with self.assertRaises(ValueError, msg=path):
-                self.acts[path]({"id": 1})
+                self.acts[path]({"id": 1, "on": True})
 
     def test_machine_controls_log_who_used_them(self):
         fake = FakeMachines()
@@ -257,6 +257,23 @@ class AppTests(unittest.TestCase):
         self.assertIn("machines: job 7 stopping (from the window)", self.lines())
         self.assertIn("machines: NODE-01 paused (from the window)", self.lines())
         self.assertTrue(any(line.startswith("machines: all paused") for line in self.lines()))
+
+    def test_the_off_switch_logs_who_used_it_and_reaches_the_card(self):
+        from machines import Machines
+        m = Machines(self.tmp.name, "example/harbor")
+        m.add_machine("NODE-01")
+        self.app.machines = SimpleNamespace(machines=m, error="")
+        self.assertEqual(self.acts["/api/machines/off"]({"name": "NODE-01", "on": False, "_from": "the window"}), {"off": True})
+        card = self.app.status()["machines"]["machines"][0]
+        self.assertEqual((card["off"], card["github"]["state"]), (True, "open"))
+        self.assertIn("not covered", card["github"]["text"])
+        self.assertEqual(self.acts["/api/machines/off"]({"name": "NODE-01", "on": True, "_from": "the window"}), {"off": False})
+        self.assertIsNone(self.app.status()["machines"]["machines"][0]["github"])
+        self.assertIn("machines: NODE-01 turned off: no new work, a running job finishes (from the window)", self.lines())
+        self.assertIn("machines: NODE-01 turned on (from the window)", self.lines())
+        for bad in ({"name": "NODE-01"}, {"name": "NODE-01", "on": "no"}, {"name": "NODE-09", "on": True}):
+            with self.assertRaises(ValueError, msg=bad):
+                self.acts["/api/machines/off"](bad)
 
     def test_actions_runs_only_in_watched_repositories(self):
         posted = []
@@ -307,6 +324,20 @@ class AppTests(unittest.TestCase):
         keys = [b["key"] for b in self.app.machine_blockers()]
         self.assertEqual(keys, ["worker:NODE-01", "job:3"])
 
+    def test_a_machine_that_is_off_or_away_is_no_alert(self):
+        for flag in ("off", "roams"):
+            fake = FakeMachines()
+            view = fake.view()
+            view["machines"][0][flag] = True
+            fake.view = lambda jobs=40, view=view: view
+            self.app.machines = SimpleNamespace(machines=fake)
+            self.assertNotIn("worker:NODE-01", [b["key"] for b in self.app.machine_blockers()], flag)
+
+    def test_a_job_says_why_a_machine_does_not_take_it(self):
+        job = {"id": 3, "recipe": "checkout-only", "labels": [], "state": "queued"}
+        for m, why in (({"online": True, "off": True}, "turned off"), ({"online": False, "roams": True}, "away"), ({"online": True, "rest": "battery"}, "on battery"),
+                       ({"online": True, "stats": {"hold_file": True, "pause_file": True}}, "in use")):
+            self.assertIn(why, app.job_waits_for(job, [{"name": "NODE-01", "labels": [], **m}])[0][1], m)
 
     def test_live_shows_the_builds_this_backend_runs(self):
         self.app.machines = SimpleNamespace(machines=FakeMachines())

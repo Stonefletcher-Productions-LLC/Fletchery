@@ -92,6 +92,7 @@ A kind in the worker config:
 | `env` | Environment variables for the commands |
 | `heavy` | `true` waits for its turn in the [Fletchery queue](QUEUE.md). Use `false` only for small builds |
 | `minFreeGB` | Free disk it needs before it starts (30, or 5 when not heavy) |
+| `repeat` | `false` when running it twice could do harm, for example because its commands publish something. If the machine then disappears during such a build, it is not started again but waits for a person ([MACHINES.md](MACHINES.md#when-a-machine-disappears-during-a-job)) |
 | `timeoutMinutes` | The machine's own limit |
 
 Commands may use `{version}`, `{out}` (a new folder in `buildsDir`), `{sha}`, `{engine}` and `{checkout}` (this game's

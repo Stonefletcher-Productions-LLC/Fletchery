@@ -10,6 +10,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 os.environ["ProgramData"] = tempfile.mkdtemp(prefix="fletchery-test-")   # never this machine's own queue setting
 for _name in [n for n in os.environ if n.startswith(("FLETCHERY_QUEUE_", "LS_"))]:
@@ -170,6 +171,17 @@ class WhereTests(Base):
         self.assertEqual(self.says(), (True, "Desk, starts now"), "a light build does not wait for the queue")
         self.machine("Desk", pause_file=True, paused=True)
         self.assertEqual(self.says(), (True, "Build-box is paused: the build waits until it is back."))
+
+    def test_off_in_use_on_battery_and_away(self):
+        self.machine(hold_file=True, pause_file=True, paused=True)
+        self.assertEqual(self.says(), (True, "Build-box is in use: the build waits until it takes work again."))
+        self.m.roaming = {"build-box"}
+        self.m.seen("Build-box", "100.64.0.20", stats={"on_battery": True})
+        self.assertEqual(self.says(), (True, "Build-box is on battery: the build waits until it takes work again."))
+        self.m.set_off("Build-box", True)
+        self.assertEqual(self.says(), (True, "Build-box is turned off: the build waits until it takes work again."))
+        self.machine("Desk")
+        self.assertEqual(self.says(), (True, "Desk, starts now"))
 
     def test_a_game_with_no_kind_that_works_says_why(self):
         self.machine()
@@ -567,6 +579,40 @@ class WorkerTests(unittest.TestCase):
         self.assertGreaterEqual(int(node_worker.VERSION), 12)
         self.assertEqual(node_worker.repo_name("git@github.com:example/Harbor.git"), "example/harbor")
         self.assertEqual(node_worker.repo_name("https://github.com/example/Harbor"), "example/harbor")
+
+    def test_a_kind_can_say_it_is_not_safe_twice(self):
+        self.kind["repeat"] = False
+        self.assertEqual(node_worker.can_build(self.cfg), [{"project": "Orchard", "kind": "Test", "heavy": False, "tests": False, "repeat": False}])
+
+    def test_a_job_that_was_taken_back_stops_here(self):
+        sent = []
+
+        def gone(path, body, timeout=30):
+            sent.append((path, body))
+            raise RuntimeError("HTTP 409: That job is not running on this machine")
+        self.talk.call = gone
+        job = node_worker.Job(self.talk, self.cfg, self.job(run="abc"), lambda line: None)
+        with self.assertRaises(RuntimeError):
+            job.post("/v1/heartbeat", {"waiting": False})
+        self.assertEqual(sent, [("/v1/heartbeat", {"job_id": 7, "run": "abc", "waiting": False})])
+        self.assertTrue(job.gone and job.cancelled)
+
+    def test_the_hold_file_takes_no_new_work(self):
+        hold = self.root / "in-use"
+        cfg = {**self.cfg, "holdFile": str(hold)}
+        with patch.object(node_worker, "on_battery", return_value=False):
+            self.assertNotIn("hold_file", node_worker.stats(cfg))
+            hold.write_text("")
+            st = node_worker.stats(cfg)
+            self.assertEqual((st["paused"], st["hold_file"]), (True, True))
+            hold.unlink()
+            self.assertNotIn("hold_file", node_worker.stats(cfg))
+        self.assertFalse(node_worker.in_use(self.cfg))
+
+    def test_battery_and_comes_and_goes_are_reported(self):
+        with patch.object(node_worker, "on_battery", return_value=True):
+            st = node_worker.stats({**self.cfg, "comesAndGoes": True, "workOnBattery": False})
+        self.assertEqual((st["on_battery"], st["roams"], st["battery_ok"]), (True, True, False))
 
     def test_refuses_what_its_own_settings_do_not_list(self):
         for over, said in (({"params": {"project": "Lantern"}}, "do not list Lantern"), ({"params": {"kind": "Release"}}, "do not list Orchard Release"),

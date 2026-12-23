@@ -26,7 +26,7 @@ are only ever **added**: a reader that ignores fields it does not know keeps wor
 | `queue` | Runner pools (workers, busy, wait p50/p90, utilisation), what runs and waits with estimates, holds, cancelled runs and who cancelled them. Each entry of `holds` has its `project`, and `why` it waits |
 | `alerts` | `firing`, `pending` (with `fires_in`) and `cleared` alerts; each with `key`, `kind`, `group`, `title`, `notify`, `snoozed_until` |
 | `blockers`, `parked` | Stuck or blocked items, each with its `alert` state |
-| `machines`, `runners`, `building` | Machines (CPU, RAM, disks with `full_in`, disk guard, activities), runners, everything building now. Activities have the same `project` and `why` as `queue.holds` |
+| `machines`, `runners`, `building` | Machines (CPU, RAM, disks with `full_in`, disk guard, activities), runners, everything building now. A machine has `off` and `away`, a runner of a machine that is off has `stopped`. Activities have the same `project` and `why` as `queue.holds` |
 | `agents`, `changes` | Coding agents working now; changes on their way with their steps |
 | `prs`, `issues` | Open pull requests with checks and cause, open issues |
 | `work` | The Work list: `{"v": 1, "jobs": [...], "partial": [...]}`, one row per piece of work ([below](#the-work-list)); `null` when it could not be made |

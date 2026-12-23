@@ -47,6 +47,18 @@ class Summary(unittest.TestCase):
     def setUp(self):
         self.s = portal.summary(STATUS)
 
+    def test_a_machine_that_is_off_away_or_in_use(self):
+        m = self.s["machines"][0]
+        self.assertEqual((m["off"], m["roams"], m["rest"], m["github"]), (False, False, "", None))
+        status = json.loads(json.dumps(STATUS))
+        status["machines"]["machines"][0].update({"off": True, "roams": True, "stats": {"hold_file": True},
+                                                  "github": {"state": "open", "text": r"GitHub can still send jobs to C:\Users\you\runner."}})
+        m = portal.summary(status)["machines"][0]
+        self.assertEqual((m["off"], m["roams"], m["rest"], m["github"]["state"]), (True, True, "in use", "open"))
+        self.assertNotIn("Users", m["github"]["text"])
+        status["machines"]["machines"][0]["rest"] = "battery"
+        self.assertEqual(portal.summary(status)["machines"][0]["rest"], "battery")
+
     def test_builds_machines_and_jobs(self):
         done = next(b for b in self.s["builds"] if b["version"] == "0.4.5")
         self.assertEqual([l["label"] for l in done["links"]], ["GitHub download", "Google Drive", "Google Drive part 2"])

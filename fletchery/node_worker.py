@@ -24,6 +24,10 @@ Config (JSON, e.g. C:\\FletcheryNode\\fletchery-worker.json):
      "buildsDir": "D:\\\\builds",                       # where `package` writes; default <workRoot>\\builds
      "uploadBuilds": true,                             # send a finished build back to the PC
      "pauseFile": "C:\\\\FletcheryNode\\\\PAUSED",       # while it exists, take no new job
+     "holdFile": "D:\\\\locks\\\\in-use",              # the same, for a file (or folder) other programs make while this
+                                                       # machine must be left alone; the card says "In use"
+     "comesAndGoes": true,                             # a laptop: away is normal, so nobody is alerted about it
+     "workOnBattery": false,                           # take new jobs on battery? Default: no when comesAndGoes, else yes
      "yieldTo": ["SomeGame.exe"],                      # while one of these runs, take no new job
      "heavyLeaseFile": "...\\\\heavy.json",            # this machine's Fletchery queue when it has no queue.json (docs/QUEUE.md);
                                                        # "" = this machine has no queue, jobs run without one
@@ -37,9 +41,10 @@ game and a kind; the commands, folders and settings are the ones written here, a
                   "keep": ["Intermediate", "Binaries"],   # folders not cleaned between builds
                   "kinds": [{"name": "Test", "commands": [["powershell", "-File", "Scripts/Build.ps1", "-Out", "{out}"]],
                              "testCommands": [], "env": {}, "output": [], "heavy": true, "minFreeGB": 60,
-                             "timeoutMinutes": 240}]}]
+                             "timeoutMinutes": 240, "repeat": true}]}]
 A command is a list of arguments, never one line of text, and may use {version}, {out}, {sha}, {engine} and
-{checkout} (this game's checkout).
+{checkout} (this game's checkout). "repeat": false: when this machine disappears in the middle of it, the build is not started
+again by itself but waits for a person. For commands that do more than make files.
 
 Asset folders: the PC shares workers.machines.assetRoots (folders a project's imports read by absolute path). The worker
 mirrors them before every import job, and also when it starts and every ASSET_IDLE_SECONDS while idle, so a new node
@@ -82,7 +87,9 @@ except ImportError:
     raise SystemExit("node_worker.py needs machine_queue.py, FletcheryQueue.psm1 and fletchery-queue.ps1 beside it "
                      "(docs/MACHINES.md): without them it cannot share this machine safely") from None
 
-VERSION = "12"  # 12: builds any game its own config lists under "projects" and says which ones; light builds run beside
+VERSION = "13"  # 13: names its run of a job in all it sends, and stops when the job was taken back from it; "holdFile",
+                #     "comesAndGoes", "workOnBattery" and a kind's "repeat"; no idle chores while it is off or on battery;
+                # 12: builds any game its own config lists under "projects" and says which ones; light builds run beside
                 #     the queue; checks for free disk space first;
                 # 11: the Fletchery queue (machine_queue.py): no built-in folder, waits its turn, never runs without it;
                 #     fills only asset folders its own config lists ("assetFolders");
@@ -410,7 +417,7 @@ def read_project(cfg: dict, entry) -> dict:
         if any(isinstance(n, bool) or not isinstance(n, (int, float)) or n < 0 for n in (free, limit)):
             raise ValueError(f"{what}: `minFreeGB` and `timeoutMinutes` are numbers")
         kinds[k["name"]] = {"name": k["name"], "commands": commands, "tests": _commands(k.get("testCommands") or [], f"{what}: `testCommands`"),
-                            "env": env, "output": output, "heavy": heavy, "free": float(free), "timeout": float(limit) or 1440.0}
+                            "env": env, "output": output, "heavy": heavy, "repeat": k.get("repeat") is not False, "free": float(free), "timeout": float(limit) or 1440.0}
     if not kinds:
         raise ValueError(f"{name}: it has no kinds")
     return {"name": name, "repo": repo_name(url), "cfg": own, "keep": keep, "submodules": entry.get("submodules") is True,
@@ -437,7 +444,7 @@ def read_projects(cfg: dict) -> tuple[dict, list[str]]:
 
 def can_build(cfg: dict) -> list[dict]:
     """What this machine tells the coordinator it can build: names, never commands."""
-    return [{"project": p["name"], "kind": k["name"], "heavy": k["heavy"], "tests": bool(k["tests"])}
+    return [{"project": p["name"], "kind": k["name"], "heavy": k["heavy"], "tests": bool(k["tests"]), **({} if k["repeat"] else {"repeat": False})}
             for p in read_projects(cfg)[0].values() for k in p["kinds"].values()]
 
 
@@ -681,10 +688,46 @@ def scratch_pass(cfg: dict, log=print) -> dict:
 
 
 # ---- machine stats ----
+def in_use(cfg: dict) -> bool:
+    """The config's "holdFile" is there: something on this machine must not be disturbed. A path that cannot be looked at
+    counts as there: taking a job by mistake is the worse error."""
+    if not cfg.get("holdFile"):
+        return False
+    try:
+        os.stat(str(cfg["holdFile"]))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError):
+        return True
+    return True
+
+
+def on_battery(supplies: str = "/sys/class/power_supply") -> bool:
+    """Running on its battery now. False when plugged in, without a battery, or when the system does not say."""
+    if WINDOWS:
+        import ctypes
+
+        class Power(ctypes.Structure):      # SYSTEM_POWER_STATUS
+            _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte), ("BatteryLifePercent", ctypes.c_ubyte),
+                        ("SystemStatusFlag", ctypes.c_ubyte), ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong)]
+        p = Power()
+        return bool(ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(p))) and p.ACLineStatus == 0
+    plugged = []
+    try:
+        for d in sorted(Path(supplies).iterdir()):
+            if (d / "type").read_text().strip() in ("Mains", "USB") and (d / "online").exists():
+                plugged.append((d / "online").read_text().strip() != "0")
+    except OSError:
+        pass
+    return bool(plugged) and not any(plugged)
+
+
 def stats(cfg: dict) -> dict:
     out = {"paused": bool(cfg.get("pauseFile")) and Path(cfg["pauseFile"]).exists()}
     if out["paused"]:
         out["pause_file"] = True   # paused by a person: the coordinator never counts this node as free
+    if in_use(cfg):                # another program needs the whole machine: like the pause file, and the card says why
+        out["paused"], out["pause_file"], out["hold_file"] = True, True, True
     holder, broken = queue_holder(cfg)
     if holder:  # someone else has the PC: show as paused and take no job until it is free
         out["paused"], out["lease"] = True, holder
@@ -696,6 +739,12 @@ def stats(cfg: dict) -> dict:
     if game:  # someone is playing on this machine: paused like a person's pause file, so nothing counts on it
         out["paused"], out["pause_file"], out["yield"] = True, True, game
         out.pop("lease_only", None)
+    if cfg.get("comesAndGoes") is True:
+        out["roams"] = True
+    if on_battery():               # the coordinator decides with this and the two settings (machines.Machines._rest)
+        out["on_battery"] = True
+    if isinstance(cfg.get("workOnBattery"), bool):
+        out["battery_ok"] = cfg["workOnBattery"]
     try:
         out["disk_free_gb"] = shutil.disk_usage(cfg.get("workRoot") or ".").free / 2**30
     except OSError:
@@ -790,7 +839,12 @@ class Coordinator:
 UPLOAD_CHUNK = 4 * 1024 * 1024
 
 
-def upload_build(coord, job_id: int, folder, log=print, chunk: int = UPLOAD_CHUNK) -> str:
+def taken_back(e: Exception) -> bool:
+    """The coordinator's answer to a run of a job that is not the current one any more (409)."""
+    return "HTTP 409" in str(e)
+
+
+def upload_build(coord, job_id: int, folder, log=print, chunk: int = UPLOAD_CHUNK, run: str = "") -> str:
     """Zip a packaged build folder and send it to the coordinator in chunks (builds made on the node must land
     on the PC). Returns where the PC unpacked it, or "" when the copy failed (the build stays on the node)."""
     import base64
@@ -819,13 +873,13 @@ def upload_build(coord, job_id: int, folder, log=print, chunk: int = UPLOAD_CHUN
                 data = f.read(chunk)
                 last = offset + len(data) >= total
                 try:
-                    answer = coord.call("/v1/upload", {"job_id": job_id, "name": zpath.name, "offset": offset,
+                    answer = coord.call("/v1/upload", {"job_id": job_id, "run": run, "name": zpath.name, "offset": offset,
                                                        "data": base64.b64encode(data).decode("ascii"), "done": last,
                                                        "sha256": digest if last else ""}, timeout=300)
                     tries = 0
                 except Exception as e:
                     tries += 1
-                    if tries > 5:
+                    if tries > 5 or taken_back(e):
                         log(f"upload: gave up: {e}")
                         return ""
                     time.sleep(5 * tries)
@@ -1154,6 +1208,7 @@ class Job:
         self.lock = threading.Lock()
         self.proc: subprocess.Popen | None = None
         self.cancelled = False
+        self.gone = False                  # the job was taken back: this machine was away too long, and it runs elsewhere now
         self.waiting, self.waited = False, 0.0      # for its turn in the Fletchery queue: now, and how long it took (s)
         self.done = threading.Event()
         self.pc_copy = ""
@@ -1163,15 +1218,29 @@ class Job:
         with self.lock:
             self.buf.append(text if text.endswith("\n") else text + "\n")
 
+    def post(self, path: str, body: dict) -> dict:
+        """Tell the coordinator something about this run of the job. When the job is not this run's any more, stop: nothing
+        it makes counts, and another machine may be doing the same work."""
+        try:
+            return self.coord.call(path, {"job_id": self.job["id"], **({"run": self.job["run"]} if self.job.get("run") else {}), **body})
+        except Exception as e:
+            if taken_back(e) and not self.gone:
+                self.log(f"job {self.job['id']}: taken back by Fletchery while this machine was away; stopping it here")
+                self.gone = self.cancelled = True
+                self.kill()
+            raise
+
     def flush(self) -> None:
         with self.lock:
             text, self.buf = "".join(self.buf), []
         while text:
             chunk, text = text[:256 * 1024], text[256 * 1024:]
             try:
-                self.coord.call("/v1/log", {"job_id": self.job["id"], "text": chunk})
+                self.post("/v1/log", {"text": chunk})
             except Exception as e:  # keep running; the log has a gap
                 self.log(f"log upload failed: {e}")
+                if self.gone:
+                    return
 
     def _beat(self) -> None:
         last_log = time.monotonic()
@@ -1182,7 +1251,7 @@ class Job:
             if time.monotonic() - last_log >= HEARTBEAT_SECONDS - LOG_FLUSH_SECONDS:
                 last_log = time.monotonic()
                 try:
-                    if self.coord.call("/v1/heartbeat", {"job_id": self.job["id"], "stats": stats(self.cfg), "waiting": self.waiting}).get("cancel"):
+                    if self.post("/v1/heartbeat", {"stats": stats(self.cfg), "waiting": self.waiting}).get("cancel"):
                         self.cancelled = True
                         self.kill()
                 except Exception as e:
@@ -1273,6 +1342,8 @@ class Job:
                 steps.append(("Fetch submodules", ["git", "submodule", "update", "--init", "--recursive", "--force"]))
             steps.append(("Clean the checkout", ["git", "clean", "-ffdx", "--quiet", *[a for k in keep for a in ("-e", "/" + k.replace("\\", "/").strip("/"))]]))
         for name, argv in steps:
+            if self.cancelled:
+                return 130
             if argv[1] == "lfs" and not shutil.which("git-lfs"):
                 self.out("git-lfs is not installed; skipping LFS files")
                 continue
@@ -1327,7 +1398,7 @@ class Job:
                 summary = f"Not started: {full}"
                 self.out(f"##[error] {summary}")
             elif code:
-                summary = "Checkout failed"
+                summary = "Cancelled from Fletchery" if self.cancelled else "Checkout failed"
             elif self.plan:
                 code, summary, out_dir = self.build_game(env, build_out(self.plan, builds_dir, job["sha"]), deadline)
             else:
@@ -1365,7 +1436,7 @@ class Job:
                     code, summary = code or 130, "Cancelled from Fletchery"
                 elif out_dir and code == 0 and cfg.get("uploadBuilds", True):
                     self.out(f"==> Copy the build to the PC")
-                    self.pc_copy = upload_build(self.coord, int(job["id"]), out_dir, self.out)
+                    self.pc_copy = upload_build(self.coord, int(job["id"]), out_dir, self.out, run=self.job.get("run") or "")
                     self.out(f"Copied to the PC: {self.pc_copy}" if self.pc_copy else "Not copied; the build stays here")
                 elif time.monotonic() > deadline and code:
                     summary = "Timed out"
@@ -1425,7 +1496,7 @@ class Job:
             shutil.rmtree(out, ignore_errors=True)       # it does not follow links or junctions
         if not code and self.cfg.get("uploadBuilds", True):
             self.out("==> Copy the build to the PC")
-            self.pc_copy = upload_build(self.coord, int(self.job["id"]), out, self.out)
+            self.pc_copy = upload_build(self.coord, int(self.job["id"]), out, self.out, run=self.job.get("run") or "")
             self.out(f"Copied to the PC: {self.pc_copy}" if self.pc_copy else "Not copied; the build stays here")
         return code, summary, "" if code else str(out)
 
@@ -1519,6 +1590,7 @@ def run(cfg: dict, once: bool = False) -> int:
                     finally:
                         mark_round(cfg, False)   # the next claim says again if another such job waits
                     log(f"job {job['id']}: exit {code}: {summary}")
+                    ran = {"job_id": job["id"], **({"run": job["run"]} if job.get("run") else {})}
                     bad_checkouts = bad_checkouts + 1 if summary == "Checkout failed" else 0
                     rest = checkout_backoff(bad_checkouts)
                     if rest:
@@ -1526,10 +1598,13 @@ def run(cfg: dict, once: bool = False) -> int:
                         log(f"{bad_checkouts} checkouts in a row failed; taking no job for {rest // 60} min")
                     for attempt in range(10):
                         try:
-                            coord.call("/v1/result", {"job_id": job["id"], "exit_code": code, "summary": summary,
+                            coord.call("/v1/result", {**ran, "exit_code": code, "summary": summary,
                                                       "result": result, "stats": stats(cfg)})
                             break
                         except Exception as e:
+                            if taken_back(e):   # given to another machine meanwhile, or this result arrived already
+                                log(f"job {job['id']}: its result is not wanted any more")
+                                break
                             log(f"result not sent yet: {e}")
                             time.sleep(min(60, 5 * (attempt + 1)))
                     if once:
@@ -1537,6 +1612,9 @@ def run(cfg: dict, once: bool = False) -> int:
                     continue
                 if once:
                     return 0
+                if answer.get("rest"):     # turned off, or on battery: no copying, tidying or compacting either
+                    time.sleep(poll)
+                    continue
                 if st.get("lease") and time.monotonic() >= next_reclaim:
                     next_reclaim = time.monotonic() + RECLAIM_SECONDS
                     clear_dead_hold(cfg, log)

@@ -28,6 +28,7 @@
     "machines": {
       "listen": "100.64.0.10:8771",
       "assetRoots": ["D:\\shared\\models"],
+      "comesAndGoes": ["LAPTOP"],
       "maxUploadGb": 50,
       "allowPrivateNetwork": false
     },
