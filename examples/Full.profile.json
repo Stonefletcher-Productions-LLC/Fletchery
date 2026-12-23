@@ -36,13 +36,17 @@
       "engine": "D:\\UE_5.8",
       "timeoutMinutes": 300,
       "nodeLabels": ["unreal:5.8.4"],
-      "publish": {
-        "to": "github",
-        "keep": 3,
-        "executable": "Windows\\Harbor.exe",
-        "driveRemote": "gdrive:Harbor Builds",
-        "driveKeep": 2
-      }
+      "projects": [
+        {"name": "Harbor", "repo": "example/harbor", "engine": "Unreal 5.8", "branch": "main",
+         "publish": {"to": "github", "keep": 3, "executable": "Windows\\Harbor.exe", "driveRemote": "gdrive:Harbor Builds", "driveKeep": 2},
+         "kinds": [{"name": "Release", "recipe": "package"}]},
+        {"name": "Orchard", "repo": "example/orchard", "engine": "Electron",
+         "kinds": [
+           {"name": "Test", "version": "optional", "labels": ["os:windows"], "timeoutMinutes": 30},
+           {"name": "Console", "disabled": "The console tools are not installed anywhere yet."}]},
+        {"name": "Lantern", "repo": "example/lantern", "engine": "Java",
+         "kinds": [{"name": "Installer", "workflow": "installer.yml", "version": "required", "inputs": {"version": "{version}"}, "defaultBranchOnly": true}]}
+      ]
     },
     "scratchRoots": ["D:\\scratch"],
     "scratchMode": "trim",

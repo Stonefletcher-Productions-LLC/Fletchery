@@ -12,8 +12,9 @@ asked for it. The backend's own logs are in the state folder and in `%LOCALAPPDA
 | A runner says **Not needed** | Its run's pull request is closed but the run is still going. **Cancel run** stops it |
 | A runner says **Step too long** | One step has run over 60 minutes. Open the run on GitHub; **Cancel run** if it is stuck |
 | A machine shows **Offline** | Its worker (`Fletchery node worker` task) or reporter stopped. Both restart themselves (a worker task installed before 2026-11-29 does not: re-run `python node_worker.py install --config <file>` there); on that machine, `python node_worker.py check --config <file>` signs in once and prints what the PC answers |
-| A build waits and never starts | No online, unpaused machine has the labels it needs (`os:windows`, `role:cook`, plus `workers.builds.nodeLabels`). Check **Pause all machines** is off |
-| A build failed | Its **Log** link opens the machine's output; **Build again** queues it again |
+| A game has no Build button | Its row says what is missing. "No machine is set up to build this yet" means no worker config lists that game and kind: [BUILDS.md](BUILDS.md) |
+| A build waits and never starts | No online, unpaused machine can take it: the form says which one it waits for. Check **Pause all machines** is off |
+| A build failed | Select it for its steps and log. "Refused" means the machine's own config does not allow it; **Build again** queues it again |
 | Next build fails to link or write into the workspace | A cancelled run left a process holding the files. See [Cancelled builds and leftover processes](CANCELLATION.md) |
 | "Can't reach Fletchery's backend" in the window | The supervisor restarts it by itself. If it stays, quit from the tray and reopen |
 | The backend stopped after an install and never came back | It exits (code 75) to reload new code, and only the supervisor (`shell\Start-Fletchery.ps1`, started by the **Fletchery** scheduled task) starts it again. A backend started bare with `python -m fletchery run` has no supervisor. Run the installer with `-AutoStart` once |

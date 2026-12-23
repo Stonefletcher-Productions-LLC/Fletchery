@@ -120,6 +120,21 @@ runners have the labels), `last` (`machine`, `why`, `at`), `ordered` and `editab
 publishes no reason, so `ordered` is `false` and `why` says "GitHub chose a free runner with these labels" when that is
 all that is known. `editable` is `false`: this is read-only.
 
+## Builds
+
+`GET /api/summary` has `games`: what Builds can build ([BUILDS.md](BUILDS.md)). A game has `name`, `repo`, `engine`,
+`branch`, `can`, `why` (what is missing when `can` is `false`) and `kinds`. A kind has `name`, `how` (`machine`, `github`,
+`package` or `off`), `version` (`required`, `optional` or `none`), `next` (the version to suggest), `tests`,
+`default_branch_only`, `can`, and `text`: where it would run and what is ahead of it, or why it cannot. `private: true`
+marks a game that shows only a summary. Each entry of `builds` names its `project` and `kind`; one that names neither is of
+the profile's own project. How a machine builds something is never in an answer.
+
+| Path | Body |
+|---|---|
+| `/api/builds/add` | `project`, `kind`, `version`, `ref`, `at` (empty is now), `repeat` (`daily` or empty), `tests` (`full` or empty). Without `project`: the profile's own |
+| `/api/builds/cancel`, `/now`, `/retry` | `id` |
+| `/api/builds/folder` | `id`: opens the build's folder on the PC. Only from the window |
+
 ## The page's switches
 
 `GET /api/summary` has `automation`: the automatic repairs `recheck`, `unjam` and `requeue`, each with `enabled` and
