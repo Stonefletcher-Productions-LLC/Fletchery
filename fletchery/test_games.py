@@ -314,6 +314,116 @@ class QueueTests(Base):
                 os.startfile = had
 
 
+class ReleaseTests(Base):
+    """A game built from what its release file names (`releaseFile`), never from a branch."""
+    def setUp(self):
+        super().setUp()
+        self.file = Path(self.tmp.name) / "orchard.json"
+        self.game = {"name": "Orchard", "repo": "example/orchard", "releaseFile": str(self.file),
+                     "kinds": [{"name": "Build (does not publish)", "note": "For looking at only."}]}
+        self.engine.cfg.builds = {"projects": [HARBOR, self.game]}
+        self.machine(can=(("Orchard", "Build (does not publish)"),))
+
+    def write(self, version="1.4", branch="release/1.4", commit=OTHER, **more):
+        self.file.write_text(json.dumps({"version": version, "branch": branch, "commit": commit, **more}), encoding="utf-8")
+
+    def add(self, **over):
+        return self.b.add({"project": "Orchard", "kind": "Build (does not publish)", "at": NOW.isoformat(), **over})
+
+    def test_builds_exactly_the_commit_the_file_names_when_the_build_starts(self):
+        self.write()
+        card = self.card("Orchard")
+        self.assertEqual((card["can"], card["released"], card["release"], card["kinds"][0]["note"]), (True, True, "1.4", "For looking at only."))
+        row = self.add()
+        self.write("1.5", "release/1.5", SHA)       # a newer release before it starts
+        self.b.tick(NOW)
+        row = self.b.rows[0]
+        self.assertEqual((row["version"], row["ref"], row["sha"], row["state"]), ("1.5", "release/1.5", SHA, "queued"))
+        job = self.m.job(row["job"])
+        self.assertEqual((job["sha"], job["repo"], job["params"]), (SHA, "example/orchard",
+                         {"project": "Orchard", "kind": "Build (does not publish)", "version": "", "tests": ""}))
+        self.assertFalse([x for x in self.gh.asked if "orchard" in x], "GitHub is not asked for a branch or a tag of it")
+        self.b.cancel(row["id"])
+        self.write("1.6")
+        self.assertEqual(self.b.retry(row["id"])["version"], "1.6", "build again means the release of now")
+
+    def test_a_request_cannot_choose_what_is_built(self):
+        self.write()
+        for over in ({"version": "1.3"}, {"ref": "main"}, {"ref": SHA}):
+            with self.assertRaisesRegex(ValueError, "last release"):
+                self.add(**over)
+        self.add(releaseFile=str(Path(self.tmp.name) / "other.json"), commit=SHA)
+        self.b.tick(NOW)
+        self.assertEqual(self.b.rows[0]["sha"], OTHER)
+
+    def test_no_file_or_a_wrong_one_turns_the_button_off_and_says_why(self):
+        def said():
+            card = self.card("Orchard")
+            self.assertFalse(card["can"])
+            self.assertNotIn(self.tmp.name, json.dumps(card), "never the path")
+            with self.assertRaisesRegex(ValueError, "Orchard cannot be built"):
+                self.add()
+            return card["why"]
+        self.assertIn("No release is recorded yet", said())
+        for text, part in (("", "JSON"), ("[1]", "JSON"), ("{" * 3000, "JSON"), (" " * 5000 + "{}", "too large"), ("{}", "version")):
+            self.file.write_text(text)
+            self.assertIn(part, said())
+        self.file.write_bytes(b"\xff\xfe\x00")
+        self.assertIn("JSON", said())
+        for bad, part in (({"version": 14}, "version"), ({"version": "1.4\n"}, "version"), ({"version": "1.4; x"}, "version"), ({"version": "1.2.3.4.5"}, "version"),
+                          ({"branch": "../x"}, "branch"), ({"branch": "-x"}, "branch"), ({"branch": "a b"}, "branch"), ({"branch": "main\n"}, "branch"),
+                          ({"branch": SHA}, "branch"), ({"branch": None}, "branch"), ({"commit": "b" * 39}, "commit"), ({"commit": "b" * 40 + "\n"}, "commit"),
+                          ({"commit": "main"}, "commit"), ({"commit": ["b" * 40]}, "commit")):
+            self.write(**bad)
+            self.assertIn(f"the {part} is not", said())
+        self.file.unlink()
+        self.file.mkdir()
+        self.assertIn("cannot be read", said())
+
+    def test_a_release_that_went_wrong_before_the_start_ends_the_build(self):
+        self.write()
+        self.add()
+        self.file.write_text("{}")
+        self.b.tick(NOW)
+        self.assertEqual((self.b.rows[0]["state"], self.b.rows[0]["job"]), ("failed", 0))
+        self.assertIn("release file is not valid", self.b.rows[0]["reason"])
+
+    def test_the_setting_itself(self):
+        for bad in ("orchard.json", "../orchard.json", 7, "", str(self.file) + ".txt", "//server/share/x.json"):
+            self.engine.cfg.builds = {"projects": [{**self.game, "releaseFile": bad}]}
+            self.assertIn("`releaseFile` is the full path", games.read(self.engine.cfg)[0]["disabled"])
+        for kind in ({"name": "Installer", "workflow": "x.yml"}, ):
+            self.engine.cfg.builds = {"projects": [{**self.game, "kinds": [kind]}]}
+            self.assertIn("your own machines", games.read(self.engine.cfg)[0]["disabled"])
+        # A kind whose command takes the version gets the release's.
+        self.write()
+        self.engine.cfg.builds = {"projects": [{**self.game, "kinds": [{**self.game["kinds"][0], "version": "required"}]}]}
+        self.add()
+        self.b.tick(NOW)
+        self.assertEqual(self.m.job(self.b.rows[0]["job"])["params"]["version"], "1.4")
+
+    def test_a_private_one_shows_its_release_and_its_reason_and_nothing_else(self):
+        self.write()
+        self.engine.cfg.builds["projects"][1] = {**self.game, "engine": "Secret engine", "branch": "hidden-branch", "buildWhenPrivate": True}
+        self.add()
+        self.b.tick(NOW)
+        p = portal.Portal(lambda: {"project": "Harbor", "repo": "example/harbor", "builds": self.b.view(), "machines": self.m.view(),
+                                   "log": [{"at": "", "line": x} for x in self.logs]}, {"users": [], "live": None}, state_dir=self.tmp.name, job_log=lambda job: "a log")
+        p.privacy = portal.Privacy({"Orchard": "summary"}, None)
+
+        def seen():
+            text = json.dumps(p.summary())
+            for secret in ("release/1.4", OTHER[:10], "Secret engine", "hidden-branch", "example/orchard", "orchard.json", Path(self.tmp.name).name):
+                self.assertNotIn(secret, text)
+            return next(g for g in p.summary()["games"] if g["name"] == "Orchard")
+        self.assertEqual((seen()["can"], seen()["release"]), (True, "1.4"))
+        self.assertTrue(p.log_hidden(self.b.rows[0]["job"]))
+        self.file.unlink()
+        self.assertEqual((seen()["can"], seen()["why"]), (False, "No release is recorded yet: its release file is missing."))
+        self.engine.cfg.builds["projects"][1]["disabled"] = "The build box is not set up yet."
+        self.assertEqual(seen()["why"], "The build box is not set up yet.")
+
+
 class GitHubBuildTests(Base):
     RUNS = "repos/example/lantern/actions/workflows/installer.yml/runs"
 
@@ -516,6 +626,20 @@ class WorkerTests(unittest.TestCase):
         steps = [s["name"] for s in machines.parse_steps([("", line) for line in "".join(self.talk.log).splitlines() if machines.MARK.match(line)])]
         self.assertIn("Clean the checkout", steps)
         self.assertIn("Build", steps)
+
+    def test_a_tools_folder_inside_the_checkout(self):
+        """A script that wants its own work folder gets one with {checkout}: the tools stay, what a build left there does not."""
+        make = ("import sys, pathlib, uuid; t = pathlib.Path(sys.argv[1]); (t / 'bin').mkdir(parents=True, exist_ok=True); "
+                "n = t / 'bin' / 'uses.txt'; n.write_text((n.read_text() if n.exists() else '') + 'x'); "
+                "s = t / ('build-' + uuid.uuid4().hex); s.mkdir(); (s / 'game.bin').write_text(n.read_text())")
+        self.kind.update(name="Build (does not publish)", commands=[[sys.executable, "-c", make, "{checkout}/.tools"]], output=[".tools/build-*/game.bin"])
+        self.entry["keep"] = [".tools/bin"]
+        for uses in ("x", "xx"):
+            code, summary, _ = self.run_job(params={"kind": "Build (does not publish)", "version": ""})
+            self.assertEqual(code, 0, "".join(self.talk.log))
+            self.assertEqual((Path(builds._out_from(summary)) / "game.bin").read_text(), uses)
+        tools = self.root / "work" / "fletchery" / "build-Orchard" / ".tools"
+        self.assertEqual(len(list(tools.glob("build-*"))), 1, "the first build's folder was cleaned away")
 
     def test_a_link_out_of_the_checkout_is_removed_and_never_followed(self):
         self.assertEqual(self.run_job()[0], 0)

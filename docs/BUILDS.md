@@ -59,9 +59,10 @@ A game in the profile:
 | `name`, `repo`, `kinds` | Required. `repo` is `owner/name` |
 | `engine` | Text for the page, such as `Unreal 5.8` or `Electron` |
 | `branch` | The branch the form starts with (`main`) |
+| `releaseFile` | Builds the last release instead of a branch, see [below](#build-the-last-release) |
 | `disabled` | Why this game cannot be built; the page shows it instead of the button |
 | `publish` | As in [MACHINES.md](MACHINES.md#builds), for this game only. Off unless set, and never used for a public repository |
-| `buildWhenPrivate` | Allows builds of a project that shows only a summary. The page then shows its builds' states, and still no branch, log or reason |
+| `buildWhenPrivate` | Allows builds of a project that shows only a summary. The page then shows its builds' states, the version, and why the game is off, and still no branch, log or path |
 
 A kind in the profile:
 
@@ -74,12 +75,12 @@ A kind in the profile:
 | `tests` | `true` when the machine has `testCommands` for it: the form then offers to run them first |
 | `workflow`, `inputs` | The file in `.github/workflows` and its inputs, which may use `{version}` and `{branch}` |
 | `defaultBranchOnly` | Only builds the game's `branch` |
+| `note` | A line for the form, such as "For looking at only" |
 | `disabled` | Why this kind cannot be built |
 
 A game in the worker config: `name` and `repoUrl` (required), `engine`, `gitSshKey`, `lfs` (`true`), `submodules`
-(`false`), `keep` (folders that are not cleaned between builds), `buildsDir` (another place for its builds than the worker's own) and
-`checkoutName`. Each game has its own checkout,
-`<workRoot>\fletchery\build-<name>`.
+(`false`), `keep` (folders that are not cleaned between builds), `buildsDir` (another place for its builds than the
+worker's own) and `checkoutName`. Each game has its own checkout, `<workRoot>\fletchery\build-<name>`.
 
 A kind in the worker config:
 
@@ -93,7 +94,23 @@ A kind in the worker config:
 | `minFreeGB` | Free disk it needs before it starts (30, or 5 when not heavy) |
 | `timeoutMinutes` | The machine's own limit |
 
-Commands may use `{version}`, `{out}` (a new folder in `buildsDir`), `{sha}` and `{engine}`.
+Commands may use `{version}`, `{out}` (a new folder in `buildsDir`), `{sha}`, `{engine}` and `{checkout}` (this game's
+checkout). A script that wants its own tools folder can have one in there: pass `{checkout}/.tools`, and list only what
+should stay in `keep`, such as `.tools/bin`.
+
+## Build the last release
+
+A game with `releaseFile` has no version or branch to choose. The file is on the PC that runs Fletchery, and whatever
+makes your releases writes it:
+
+```json
+{"version": "1.4", "branch": "release/1.4", "commit": "<the full 40-character commit>"}
+```
+
+Fletchery reads it again each time a build starts, and the machine gets exactly that commit, even when the branch has
+moved on. **Build again** builds the release of that moment too. While the file is missing or not valid, the button is
+off and the page says why. The path is a full path to a `.json` file in the profile; no request can name another. Every
+kind of such a game is built on your own machines.
 
 ## What a machine refuses
 

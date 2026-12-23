@@ -746,14 +746,17 @@
   function askFields() {      // after another kind or time was picked
     const g = askGame(), k = askKind(g), when = $('bWhen').value, three = k.how === 'package';
     $('bKindRow').hidden = g.kinds.length < 2;
-    $('bVersionRow').hidden = k.version === 'none';
-    $('bVersion').required = k.version === 'required';
-    $('bVersion').disabled = k.version === 'none';
+    const fixed = g.released || k.version === 'none';      // a released game: its version, branch and commit are the release's
+    $('bRefRow').hidden = $('bRef').disabled = !!g.released;
+    $('bVersionRow').hidden = $('bVersion').disabled = fixed;
+    $('bVersion').required = !fixed && k.version === 'required';
+    $('bNote').hidden = !k.note;
+    $('bNote').textContent = k.note || '';
     $('bVersion').pattern = three ? '\\d+\\.\\d+\\.\\d+' : '\\d+(\\.\\d+){0,3}';
     $('bVersion').title = three ? 'Three numbers, such as 0.4.5' : 'One to four numbers, such as 0.4';
     $('bVersion').placeholder = three ? '0.4.5' : '0.4';
     $('bVersionText').textContent = k.version === 'optional' ? 'Version (optional)' : 'Version';
-    if (!ask.typed) $('bVersion').value = k.version === 'none' ? '' : k.next || '';
+    if (!ask.typed) $('bVersion').value = fixed ? '' : k.next || '';
     $('bRefText').textContent = k.default_branch_only ? 'Branch (this one only)' : k.how === 'github' ? 'Branch' : 'Branch or commit';
     $('bRef').readOnly = !!k.default_branch_only;
     if (k.default_branch_only) $('bRef').value = g.branch;
@@ -768,6 +771,8 @@
     const g = askGame(), k = askKind(g), now = $('bWhen').value === 'now' || ($('bWhen').value === 'daily' && !$('bAt').value);
     const text = !k ? 'This game is no longer in the settings.' : !k.can ? k.text : now ? k.text : k.text.replace(/, (starts now|after .+)$/, '') + ', at the time you pick';
     patch($('bWhere'), [shape(k?.can ? 'waiting' : 'stuck'), el('span', {text: (k?.can ? 'Runs on: ' : '') + text})]);
+    $('bRelease').hidden = !g?.released || !g.release;
+    $('bRelease').textContent = 'Builds the last release' + (g?.release ? ', ' + g.release : '') + (now ? '.' : ', or a newer one if there is one by then.');
     $('bStart').disabled = !k?.can || ask.sending;
     patch($('bRefs'), !g?.repo ? [] : [el('option', {value: g.branch, key: 'base', text: 'The default branch'}),
       ...list((live.data || {}).prs).filter(p => p.repo === g.repo && p.branch).map(p => el('option', {value: p.branch, key: p.number, text: '#' + p.number + ' ' + plain(p.title)}))]);
@@ -785,7 +790,7 @@
     ask.sending = true;
     drawAsk();
     try {
-      const row = await post('/api/builds/add', {...(g.older ? {} : {project: g.name, kind: k.name}), version: k.version === 'none' ? '' : $('bVersion').value.trim(), ref: $('bRef').value.trim(), at,
+      const row = await post('/api/builds/add', {...(g.older ? {} : {project: g.name, kind: k.name}), version: g.released || k.version === 'none' ? '' : $('bVersion').value.trim(), ref: g.released ? '' : $('bRef').value.trim(), at,
         repeat: when === 'daily' ? 'daily' : '', tests: k.tests && $('bTests').checked ? 'full' : ''});
       $('buildDialog').close();
       toast([g.name, g.kinds.length > 1 ? k.name : '', row.version].filter(Boolean).join(' ') + (at ? ' scheduled.' : ' started.'));

@@ -153,9 +153,11 @@ def _build(x: dict) -> dict:
 def _game(p: dict) -> dict:
     """One game on Builds, without its repository's settings: how it is built stays on the PC."""
     return {"name": _text(p.get("name"), 80), "repo": _text(p.get("repo"), 140), "engine": _text(p.get("engine"), 40), "branch": _text(p.get("branch"), 80),
-            "can": p.get("can") is True, "why": _text(_scrub(p.get("why")), 400),
+            "can": p.get("can") is True, "why": _text(_scrub(p.get("why")), 400), "off": _text(_scrub(p.get("off")), 300),
+            "released": p.get("released") is True, "release": _text(p.get("release"), 30),
             "kinds": [{"name": _text(k.get("name"), 60), "how": _text(k.get("how"), 10), "version": _text(k.get("version"), 10), "next": _text(k.get("next"), 20),
                        "tests": k.get("tests") is True, "default_branch_only": k.get("default_branch_only") is True, "can": k.get("can") is True,
+                       "note": _text(_scrub(k.get("note")), 200),
                        "text": _text(_scrub(k.get("text")), 300)} for k in (p.get("kinds") or [])[:12]]}
 
 
@@ -340,9 +342,10 @@ class Portal:
         for p in out["games"]:
             hidden, allowed = self._game(p["name"], p["repo"], status)
             if hidden:
+                off = p["off"] or "It cannot be built right now."       # the profile's own words, or that no release is known
                 games.append({**_game({}), "name": self.privacy.of(p["name"], p["repo"]) if not allowed else p["name"], "private": True,
-                              **({"can": p["can"], "why": "" if p["can"] else "It cannot be built right now.",
-                                  "kinds": [{**k, "text": k["text"] if k["can"] else "It cannot be built right now."} for k in p["kinds"]]} if allowed else
+                              **({"can": p["can"], "why": "" if p["can"] else off, "released": p["released"], "release": p["release"],
+                                  "kinds": [{**k, "text": k["text"] if k["can"] else off} for k in p["kinds"]]} if allowed else
                                  {"why": "It shows only a summary here, so it is not built from this page."})})
         out["builds"] = [x for x in out["builds"] if not hides(x)[0]]
         out["jobs"] = [j for j in out["jobs"] if not self._game(j["project"], "", status)[0]]

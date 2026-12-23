@@ -110,7 +110,7 @@ RECIPES = {
 # Each recipe is one kind of work. A person can pause a single machine from a single kind (Building -> Machines).
 KIND = {"package": "builds", "build": "builds", "checkout-only": "builds"}
 NODE_KINDS = ("builds",)
-BUILD_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._'&+-]{0,59}$")
+BUILD_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._'&+()-]{0,59}$")
 MAX_BUILDS = 200             # games times kinds one machine may report
 ANY_VERSION = re.compile(r"^(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){0,3}$")
 BUILD_VERSION = re.compile(r"^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$")

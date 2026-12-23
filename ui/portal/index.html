@@ -175,11 +175,13 @@
   <form id="newBuild" class="form">
     <label id="bKindRow">What to build <select id="bKind"></select></label>
     <label id="bVersionRow"><span id="bVersionText">Version</span> <input id="bVersion" autocomplete="off" inputmode="decimal"></label>
-    <label><span id="bRefText">Branch or commit</span> <input id="bRef" list="bRefs" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200"></label>
+    <p class="sub" id="bRelease" hidden></p>
+    <label id="bRefRow"><span id="bRefText">Branch or commit</span> <input id="bRef" list="bRefs" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="200"></label>
     <datalist id="bRefs"></datalist>
     <label>When <select id="bWhen"><option value="now">Now</option><option value="later">Later</option><option value="daily">Every day</option></select></label>
     <label id="bAtRow" hidden><span id="bAtText">Time</span> <input id="bAt" type="datetime-local"></label>
     <label class="check" id="bTestsRow"><input type="checkbox" id="bTests"> Run the full tests first</label>
+    <p class="sub" id="bNote" hidden></p>
     <p class="where-line" id="bWhere" role="status"></p>
     <p class="msg bad" id="bMsg" role="alert"></p>
     <div class="actions row"><button type="button" id="bClose">Cancel</button><button type="submit" class="primary" id="bStart">Start build</button></div>

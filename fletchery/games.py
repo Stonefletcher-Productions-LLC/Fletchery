@@ -14,13 +14,18 @@ How a kind is built:
     package   `"recipe": "package"`: the older recipe, the project's own Tools/Package.ps1. Only for the profile's repo.
     off       `"disabled": "why"`, on a kind or on the whole game. The page shows the reason.
 
+`releaseFile` on a game builds what was released last instead of a branch: the file, written by whatever makes your
+releases, names the version, the branch and the exact commit. Its path comes from here only, never from a request.
+
 Without `projects` the profile's own repository is the one game, built with the `package` recipe, as before.
 An entry that is wrong is still shown, switched off, with what is wrong: one typing mistake must not hide the others."""
 from __future__ import annotations
 
+import json
+import os
 import re
 
-NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._'&+-]{0,59}$")
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._'&+()-]{0,59}$")
 REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$")
 REF = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -33,6 +38,7 @@ VERSION3 = re.compile(rf"^{_PART}\.{_PART}\.{_PART}$")          # what the packa
 SLOT = re.compile(r"\{(\w+)\}")
 VERSIONS = ("required", "optional", "none")
 MAX_PROJECTS, MAX_KINDS = 60, 12
+MAX_RELEASE = 4096          # bytes in a release file
 COMMAND_KEYS = ("commands", "command", "testCommands", "env", "output")
 
 
@@ -40,10 +46,38 @@ def good_ref(ref: str) -> bool:
     return bool(SHA.match(ref.lower()) or REF.match(ref) and ".." not in ref and not ref.startswith(("-", "/", ".")))
 
 
+def release(path: str) -> dict:
+    """{"version", "branch", "sha"} from a release file: {"version": "1.4", "branch": "release/1.4", "commit": "<40 hex>"}.
+    ValueError says what is wrong, in words that name neither the file nor what is in it."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(MAX_RELEASE + 1)
+    except FileNotFoundError:
+        raise ValueError("No release is recorded yet: its release file is missing.") from None
+    except OSError:
+        raise ValueError("Its release file cannot be read.") from None
+    if len(raw) > MAX_RELEASE:
+        raise ValueError("Its release file is not valid: it is too large.")
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict):
+        raise ValueError("Its release file is not valid: it is not a JSON object.")
+    version, branch, commit = (data.get(k) for k in ("version", "branch", "commit"))
+    if not isinstance(version, str) or not VERSION.fullmatch(version):
+        raise ValueError("Its release file is not valid: the version is not one to four numbers.")
+    if not isinstance(branch, str) or not REF.fullmatch(branch) or not good_ref(branch) or SHA.match(branch.lower()):
+        raise ValueError("Its release file is not valid: the branch is not a branch name.")
+    if not isinstance(commit, str) or not SHA.fullmatch(commit):
+        raise ValueError("Its release file is not valid: the commit is not a full 40-character SHA.")
+    return {"version": version, "branch": branch, "sha": commit}
+
+
 def _name(v, what: str) -> str:
     s = str(v or "").strip()
     if not NAME.match(s):
-        raise ValueError(f"{what} needs a name: letters, digits, spaces and . _ ' & + - (up to 60)")
+        raise ValueError(f"{what} needs a name: letters, digits, spaces and . _ ' & + - ( ) (up to 60)")
     return s
 
 
@@ -59,7 +93,8 @@ def _kind(k, main_repo: bool, extra_labels: list) -> dict:
     if not isinstance(k, dict):
         raise ValueError("each entry in `kinds` is an object")
     out = {"name": _name(k.get("name"), "A kind"), "how": "machine", "version": "none", "tests": k.get("tests") is True, "disabled": "",
-           "labels": [], "ram": 0.0, "timeout": 120.0, "workflow": "", "inputs": {}, "default_branch_only": k.get("defaultBranchOnly") is True}
+           "labels": [], "ram": 0.0, "timeout": 120.0, "workflow": "", "inputs": {}, "default_branch_only": k.get("defaultBranchOnly") is True,
+           "note": str(k.get("note") or "")[:200]}
     what = f"{out['name']}:"
     if any(key in k for key in COMMAND_KEYS):
         raise ValueError(f"{what} commands belong in the build machine's own settings, never in the profile")
@@ -100,7 +135,7 @@ def _project(p, cfg, extra_labels: list) -> dict:
     if not isinstance(p, dict):
         raise ValueError("each entry in `projects` is an object")
     out = {"name": _name(p.get("name"), "A game"), "repo": "", "engine": str(p.get("engine") or "")[:40], "branch": "main", "kinds": [],
-           "disabled": "", "publish": None, "private_ok": p.get("buildWhenPrivate") is True, "legacy": False}
+           "disabled": "", "publish": None, "private_ok": p.get("buildWhenPrivate") is True, "legacy": False, "release_file": ""}
     try:
         repo = str(p.get("repo") or "")
         if not REPO.match(repo):
@@ -121,6 +156,13 @@ def _project(p, cfg, extra_labels: list) -> dict:
         if not isinstance(kinds, list) or len(kinds) > MAX_KINDS or not kinds and not out["disabled"]:
             raise ValueError(f"`kinds` is a list of 1 to {MAX_KINDS} ways to build it")
         out["kinds"] = [_kind(k, main, extra_labels) for k in kinds]
+        file = p.get("releaseFile")
+        if file is not None:
+            if not isinstance(file, str) or not os.path.isabs(file) or file.startswith(("\\\\", "//")) or not file.lower().endswith(".json"):
+                raise ValueError("`releaseFile` is the full path of a .json file on this PC")
+            if any(k["how"] not in ("machine", "off") for k in out["kinds"]):
+                raise ValueError("with `releaseFile` every kind is built on your own machines")
+            out["release_file"] = file
         names = [k["name"].lower() for k in out["kinds"]]
         if len(set(names)) != len(names):
             raise ValueError("two kinds have the same name")
@@ -133,7 +175,7 @@ def legacy(cfg, extra_labels: list) -> dict:
     """The profile's own repository, built the way every install built it before `projects` existed."""
     return {"name": str(getattr(cfg, "name", "") or "This project"), "repo": getattr(cfg, "repo", ""), "engine": "", "branch": cfg.base_branch,
             "kinds": [_kind({"name": "Package", "recipe": "package"}, True, extra_labels)], "disabled": "",
-            "publish": (getattr(cfg, "builds", None) or {}).get("publish"), "private_ok": False, "legacy": True}
+            "publish": (getattr(cfg, "builds", None) or {}).get("publish"), "private_ok": False, "legacy": True, "release_file": ""}
 
 
 def read(cfg) -> list[dict]:
@@ -149,7 +191,7 @@ def read(cfg) -> list[dict]:
             made = _project(p, cfg, extra)
         except ValueError as e:
             made = {"name": f"Entry {i + 1}", "repo": "", "engine": "", "branch": "main", "kinds": [], "publish": None, "private_ok": False,
-                    "legacy": False, "disabled": f"Its settings need a fix: {e}."}
+                    "legacy": False, "release_file": "", "disabled": f"Its settings need a fix: {e}."}
         if made["name"].lower() in seen:
             made = {**made, "name": f"{made['name']} ({i + 1})", "kinds": [], "disabled": "Its settings need a fix: two games have this name."}
         seen.add(made["name"].lower())

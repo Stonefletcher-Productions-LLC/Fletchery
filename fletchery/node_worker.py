@@ -38,7 +38,8 @@ game and a kind; the commands, folders and settings are the ones written here, a
                   "kinds": [{"name": "Test", "commands": [["powershell", "-File", "Scripts/Build.ps1", "-Out", "{out}"]],
                              "testCommands": [], "env": {}, "output": [], "heavy": true, "minFreeGB": 60,
                              "timeoutMinutes": 240}]}]
-A command is a list of arguments, never one line of text, and may use {version}, {out}, {sha} and {engine}.
+A command is a list of arguments, never one line of text, and may use {version}, {out}, {sha}, {engine} and
+{checkout} (this game's checkout).
 
 Asset folders: the PC shares workers.machines.assetRoots (folders a project's imports read by absolute path). The worker
 mirrors them before every import job, and also when it starts and every ASSET_IDLE_SECONDS while idle, so a new node
@@ -111,9 +112,9 @@ IMPORT_LIST = re.compile(r"^[A-Za-z0-9_]+(:[A-Za-z0-9_./-]+)?(,[A-Za-z0-9_]+(:[A
 ROUND_BRANCH = re.compile(r"^fletchery/round-[0-9]{1,6}$")
 BUILD_VERSION = re.compile(r"^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$")
 ANY_VERSION = re.compile(r"^(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){0,3}$")
-BUILD_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._'&+-]{0,59}$")
+BUILD_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._'&+()-]{0,59}$")
 SLOT = re.compile(r"\{([A-Za-z_]+)\}")
-SLOTS = {"version", "out", "sha", "engine"}
+SLOTS = {"version", "out", "sha", "engine", "checkout"}
 MIN_FREE_GB = {True: 30, False: 5}     # free space a heavy or a light build needs before it starts ("minFreeGB")
 WINDOWS = os.name == "nt"
 BELOW_NORMAL = 0x00004000
@@ -364,7 +365,7 @@ def read_project(cfg: dict, entry) -> dict:
     """One entry of "projects", checked: {"name", "repo", "cfg" (this worker's config for its checkout), "keep",
     "submodules", "lfs", "kinds": {name: {...}}}. ValueError says what is wrong with it."""
     if not isinstance(entry, dict) or not BUILD_NAME.match(str(entry.get("name") or "")):
-        raise ValueError("a project needs a name (letters, digits, spaces and . _ ' & + -)")
+        raise ValueError("a project needs a name (letters, digits, spaces and . _ ' & + - ( ))")
     name = entry["name"]
     url = str(entry.get("repoUrl") or "")
     if not re.match(r"^(https://|ssh://|git@|[A-Za-z]:[\\/]|/)", url) or "/" not in repo_name(url):
@@ -478,7 +479,7 @@ def build_out(plan: dict, builds_dir, sha: str) -> Path:
 
 def build_steps(plan: dict, ws: Path, out: Path, sha: str) -> list[tuple[str, list[str]]]:
     """The machine's own commands with the placeholders filled in, each still a list of arguments."""
-    values = {"version": plan["version"], "out": str(out), "sha": sha, "engine": plan["project"]["cfg"]["engine"]}
+    values = {"version": plan["version"], "out": str(out), "sha": sha, "engine": plan["project"]["cfg"]["engine"], "checkout": str(ws)}
 
     def fill(text: str) -> str:
         return SLOT.sub(lambda m: values[m.group(1)], text)

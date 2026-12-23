@@ -14,7 +14,8 @@ What happens to a row:
 
 Which games it can build, and how, is `workers.builds.projects` (games.py, docs/BUILDS.md). A row then names its game and
 kind (`project`, `kind`): a kind built on your machines queues a `build` job for a machine that lists it, a kind built by
-GitHub dispatches its workflow and follows the run. Rows without a game are the profile's own project, as before.
+GitHub dispatches its workflow and follows the run. A game with a `releaseFile` has no branch to choose: when its build
+starts, that file is read and exactly the commit it names is built. Rows without a game are the profile's own project, as before.
 
 Packages go to the machine's own `buildsDir` and are copied back to this PC (`workers.builds.outDir`, default
 <state dir>\builds).
@@ -121,10 +122,20 @@ class Builds:
         """What a build is called in a message or the log."""
         return " ".join(x for x in (row.get("project"), row.get("kind"), row.get("version")) if x) or "build"
 
+    @staticmethod
+    def release(p: dict) -> tuple[dict | None, str]:
+        """(what was released last, why that is not known). Both empty for a game that is built from a branch."""
+        if not p["release_file"]:
+            return None, ""
+        try:
+            return games.release(p["release_file"]), ""
+        except ValueError as e:
+            return None, str(e)
+
     def plan(self, p: dict, k: dict, lines: list | None) -> dict:
         """Can this be built now, and where: {can, text}. `can`: someone could build it, so it may be queued, even if it
         must wait for that machine to come back. `text` is the one line the form shows."""
-        why = p["disabled"] or k["disabled"]
+        why = p["disabled"] or k["disabled"] or self.release(p)[1]
         if why:
             return {"can": False, "text": why}
         if k["how"] == "github":
@@ -168,7 +179,7 @@ class Builds:
     def _read_tags(self) -> None:
         """Read one game's tags every few hours, for its next version. Only when it has no build to go by."""
         for p in self.projects():
-            if p["legacy"] or p["disabled"] or time.monotonic() < self._tags.get(p["repo"], (0, ""))[0]:
+            if p["legacy"] or p["disabled"] or p["release_file"] or time.monotonic() < self._tags.get(p["repo"], (0, ""))[0]:
                 continue
             if not any(k["version"] != "none" and k["how"] != "off" for k in p["kinds"]) or any(r.get("project") == p["name"] and r.get("version") for r in self.rows):
                 continue
@@ -185,12 +196,14 @@ class Builds:
         out = []
         for p in self.projects():
             kinds = [{"name": k["name"], "how": k["how"], "version": k["version"], "tests": k["tests"], "next": self.next_version(p, k),
-                      "default_branch_only": k["default_branch_only"], **self.plan(p, k, lines)} for k in p["kinds"]]
+                      "default_branch_only": k["default_branch_only"], "note": k["note"], **self.plan(p, k, lines)} for k in p["kinds"]]
             texts = list(dict.fromkeys(k["text"] for k in kinds))
+            last, unknown = self.release(p)
             why = p["disabled"] or ("" if any(k["can"] for k in kinds) else texts[0] if len(texts) == 1 else
                                     " ".join(f"{k['name']}: {k['text']}" for k in kinds))
             out.append({"name": p["name"], "repo": p["repo"], "engine": p["engine"], "branch": p["branch"], "legacy": p["legacy"],
-                        "private_ok": p["private_ok"], "can": not why, "why": why, "kinds": kinds})
+                        "private_ok": p["private_ok"], "released": bool(p["release_file"]), "release": (last or {}).get("version", ""),
+                        "off": p["disabled"] or unknown, "can": not why, "why": why, "kinds": kinds})
         return out
 
     def view(self) -> dict:
@@ -273,17 +286,24 @@ class Builds:
         if k is None:
             raise ValueError(f"Choose what to build of {p['name']}: {', '.join(k['name'] for k in p['kinds'])}.")
         version = str(data.get("version") or "").strip()
-        if k["version"] == "none":
+        released, why = self.release(p)
+        if why:
+            raise ValueError(f"{p['name']} cannot be built: {why}")
+        if released:
+            if version or str(data.get("ref") or "").strip():
+                raise ValueError(f"{p['name']} is built from its last release: a version or branch cannot be chosen.")
+            version = released["version"]       # shown while it waits; read again when it starts
+        elif k["version"] == "none":
             version = ""
         elif version or k["version"] == "required":
             if not (games.VERSION3 if k["how"] == "package" else games.VERSION).match(version):
                 raise ValueError("Enter a version such as 0.3.9.")
-        ref = str(data.get("ref") or "").strip() or p["branch"]
+        ref = released["branch"] if released else str(data.get("ref") or "").strip() or p["branch"]
         if not games.good_ref(ref):
             raise ValueError("Give a branch name or a full commit SHA.")
         if k["how"] == "github" and SHA.match(ref.lower()):
             raise ValueError("GitHub builds the newest commit of a branch: give a branch name.")
-        if k["default_branch_only"] and ref != p["branch"]:
+        if k["default_branch_only"] and not released and ref != p["branch"]:
             raise ValueError(f"{k['name']} is only built from {p['branch']}.")
         at = utc(data.get("at") or "")
         repeat = str(data.get("repeat") or "")
@@ -359,7 +379,9 @@ class Builds:
             raise ValueError("Build not found.")
         if row["state"] not in ("failed", "cancelled", "done"):
             raise ValueError(f"This build is still {row['state']}.")
-        return self.add({"project": row.get("project") or "", "kind": row.get("kind") or "", "version": row["version"], "ref": row["ref"],
+        p = self.project_of(row)
+        same = {} if p and p["release_file"] else {"version": row["version"], "ref": row["ref"]}     # a release is read again
+        return self.add({"project": row.get("project") or "", "kind": row.get("kind") or "", **same,
                          "tests": row.get("tests") or ""})
 
     # ---- the scheduler: off the event loop (it may ask GitHub for a branch head) ----
@@ -395,6 +417,17 @@ class Builds:
                 self.rows.append(run)
                 self.update(row, at=iso(nxt), reason=f"Last started {iso(at)[:16].replace('T', ' ')}Z")
             row = run
+        p = self.project_of(row) if row.get("project") else None
+        if p and p["release_file"]:
+            released, why = self.release(p)
+            if why:
+                self.update(row, state="failed", finished=iso(at), reason=why)
+                return
+            self.update(row, version=released["version"], ref=released["branch"], sha=released["sha"], state="waiting", started="",
+                        reason=f"Building release {released['version']} at {released['sha'][:10]}; waiting for a machine.")
+            self._log(f"{self.called(row)}: the release file names {released['sha'][:10]}")
+            self._route(row)
+            return
         try:
             sha = self._resolve(row["ref"], row.get("repo") or "")
         except RuntimeError as e:
@@ -435,7 +468,7 @@ class Builds:
             self.update(row, state="failed", finished=iso(utc()), reason="No build machines are set up.")
             return
         if k is not None and k["how"] == "machine":
-            job = coord.machines.enqueue("build", row["sha"], {"project": row["project"], "kind": row["kind"], "version": row["version"], "tests": row["tests"]},
+            job = coord.machines.enqueue("build", row["sha"], {"project": row["project"], "kind": row["kind"], "version": "" if p["release_file"] and k["version"] == "none" else row["version"], "tests": row["tests"]},
                                          ref=row["ref"], requested_by=f"build {self.called(row)}", labels=k["labels"], repo=row["repo"],
                                          min_ram_gb=k["ram"], timeout_minutes=k["timeout"])
             self.update(row, route="node", state="queued", job=job, reason=f"Queued for a build machine as job {job}.")

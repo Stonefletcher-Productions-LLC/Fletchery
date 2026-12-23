@@ -1090,6 +1090,24 @@ async function checkAlertRows() {
     await win.click('#games button:has-text("Build Private 2")');
     assert.deepEqual(await win.$$eval('#bRefs option', l => l.length), 0);
     await win.keyboard.press('Escape');
+    // A game built from its last release: no version or branch to pick, and none is sent.
+    data.games = [{...orchardGame, released: true, release: '1.4', kinds: [{...orchardGame.kinds[0], name: 'Build (does not publish)', version: 'none', next: '', note: 'For looking at only.'}]}];
+    await redraw(win);
+    await win.click('#games button:has-text("Build Orchard")');
+    assert.deepEqual([await win.isVisible('#bRef'), await win.isVisible('#bVersion'), await win.textContent('#bRelease'), await win.textContent('#bNote')],
+      [false, false, 'Builds the last release, 1.4.', 'For looking at only.']);
+    await win.selectOption('#bWhen', 'daily');
+    await win.fill('#bAt', '2030-01-01T08:00');
+    assert.match(await win.textContent('#bRelease'), /or a newer one if there is one by then/);
+    await win.selectOption('#bWhen', 'now');
+    await win.click('#bStart');
+    await win.waitForFunction(() => !document.getElementById('buildDialog').open);
+    assert.deepEqual([lastPost()[1].project, lastPost()[1].version, lastPost()[1].ref], ['Orchard', '', '']);
+    data.games = allGames;
+    await redraw(win);
+    await win.click('#games button:has-text("Build Orchard")');
+    assert.deepEqual([await win.isVisible('#bRef'), await win.isVisible('#bRelease'), await win.isVisible('#bNote')], [true, false, false]);
+    await win.keyboard.press('Escape');
     // Names and reasons that try to be markup, and no games at all.
     data.games = [{...allGames[1], name: hostile.markup, engine: hostile.text, why: hostile.markup}];
     data.builds = [];
