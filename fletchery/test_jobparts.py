@@ -112,6 +112,15 @@ class LocalFiles(Folder):
     def data(self, **over):
         return {"v": 1, "id": "film", "source": "studio", "title": "Film", "state": "running", "updatedAt": iso(time.time()), **over}
 
+    def test_a_rewrite_within_one_clock_tick_is_seen(self):
+        path = self.jobs / "studio" / "film.json"
+        now = time.time()
+        for state in ("running", "waiting"):        # as long as each other, and given the same date
+            path.write_text(json.dumps(self.data(state=state)), encoding="utf-8")
+            os.utime(path, (now, now))
+            self.reader._at = 0
+            self.assertEqual(self.reader.read()[0][0]["state"], state)
+
     def test_off_and_wrong_settings(self):
         self.assertEqual(localjobs.LocalJobs(None).read(), ([], []))
         for bad in (True, "x", {}, {"dir": "relative"}, {"dir": r"\\server\share"}, {"dir": 5}):
