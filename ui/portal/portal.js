@@ -102,14 +102,16 @@
   }
 
   // ---- Work: the list ----
-  const GROUP = {attention: 'Needs attention', running: 'Running', waiting: 'Waiting', coding: 'Coding', done: 'Finished today'};
-  const closed = new Set((read('fletchery-closed') || '').split(' ').filter(g => GROUP[g]));   // sections folded away on this device
+  const GROUP = {attention: 'Needs attention', running: 'Running', waiting: 'Waiting', coding: 'Coding', pushed: 'Pushed, no pull request yet', done: 'Finished today'};
+  const closed = new Set((read('fletchery-closed') || '').split(' ').filter(g => GROUP[g] && g !== 'pushed'));   // sections folded away on this device
+  if (read('fletchery-pushed-open') !== '1') closed.add('pushed');   // old pushes start folded away
   const CAP = 30;
-  const WORD = {stuck: 'Stuck', failed: 'Failed', notrun: 'Not run', offline: 'Not reporting', running: 'Running', waiting: 'Waiting', coding: 'Coding', done: 'Finished',
+  const WORD = {stuck: 'Stuck', failed: 'Failed', notrun: 'Not run', offline: 'Not reporting', running: 'Running', waiting: 'Waiting', coding: 'Coding', pushed: 'Pushed', done: 'Finished',
     cancelled: 'Cancelled', starved: 'Almost no processor time', slow: 'Slow', look: 'Needs a look', needs: 'Needs attention'};
   const lookOf = r => r.mood || r.state;
   const SHAPE = {stuck: ['stuck', 'need'], needs: ['stuck', 'need'], failed: ['failed', 'bad'], offline: ['offline', 'need'], starved: ['starved', 'hold'],
-    slow: ['running', 'hold'], look: ['running', 'hold'], running: ['running', 'run'], waiting: ['waiting', 'wait'], coding: ['coding', 'run'], done: ['done', 'done']};
+    slow: ['running', 'hold'], look: ['running', 'hold'], running: ['running', 'run'], waiting: ['waiting', 'wait'], coding: ['coding', 'run'], pushed: ['idle', 'off'],
+    done: ['done', 'done']};
   const shape = state => icon(...(SHAPE[state] || ['idle', 'off']));
   const nth = n => n + (n % 100 > 10 && n % 100 < 14 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
   const holding = w => (w.holder && !String(w.reason || '').includes(w.holder) ? 'behind ' + w.holder : '');
@@ -126,6 +128,7 @@
       return join(r.queue?.position ? nth(r.queue.position) + ' in line for ' + r.queue.on : r.queue?.on ? 'for ' + r.queue.on : r.step || 'waiting', t);
     }
     if (state === 'coding') return join(r.agents?.[0]?.name, r.step || r.agents?.[0]?.state, t);
+    if (state === 'pushed') return [r.last || r.since ? join('last push ', ago(r.last || r.since)) : 'pushed'];
     if (state === 'done') return [(r.mergedAt || r.change?.merged ? 'merged' : 'finished') + (r.ended || r.since ? ' ' + clock(r.ended || r.since) : '')];
     if (state === 'cancelled') return join('cancelled ' + clock(r.ended || r.since));
     return join({starved: 'almost no processor time', slow: 'slow', look: 'needs a look'}[state], r.step || (progress ? '' : 'running'), progress, t);
@@ -188,7 +191,8 @@
     patch($('groups'), [broken, ...(groups.length ? groups.map(([g, l]) => el('section', {key: g, 'aria-labelledby': 'g-' + g},
       el('h2', {class: 'g', id: 'g-' + g}, el('button', {type: 'button', 'aria-expanded': String(!closed.has(g)), 'aria-controls': 'l-' + g, on: {click: () => {
         if (!closed.delete(g)) closed.add(g);
-        keep('fletchery-closed', [...closed].join(' '));
+        if (g === 'pushed') keep('fletchery-pushed-open', closed.has(g) ? null : '1');
+        keep('fletchery-closed', [...closed].filter(x => x !== 'pushed').join(' '));
         draw();
       }}}, GROUP[g] + ' ', el('span', {class: 'count', text: String(l.length)}))),
       el('ul', {id: 'l-' + g, hidden: closed.has(g)}, closed.has(g) ? [] : capped('g-' + g, l.map(r => rowOf(r, current, folded.under.get(r.id))), CAP, draw)))) :
@@ -348,7 +352,7 @@
   }
   const CHECKS = {failed: 'checks failing', rerun: 'checks need a re-run', running: 'checks running', queued: 'checks queued', passed: 'checks pass', none: 'no checks yet'};
   function agentBlock(a) {
-    const time = a.session && a.since ? ['open for ', ticking(a.since, 'min')] : a.last ? [a.guess ? 'active ' : 'checked in ', ago(a.last)] : a.since ? ['for ', ticking(a.since, 'min')] : '';
+    const time = a.session && a.since ? ['open for ', ticking(a.since, 'min')] : a.state === 'pushed' && a.since ? ['last push ', ago(a.since)] : a.last ? [a.guess ? 'active ' : 'checked in ', ago(a.last)] : a.since ? ['for ', ticking(a.since, 'min')] : '';
     const facts = join(a.where, a.guess ? 'seen on GitHub only' : '', CHECKS[a.checks], time);
     return el('li', {key: [a.name, a.where].join('|')}, el('b', {text: a.name || 'An agent'}), a.state ? ', ' + String(a.state).toLowerCase() : '', a.note ? ': ' + a.note : '',
       facts.length ? el('span', {class: 'sub'}, ' · ', ...sep(facts)) : null);

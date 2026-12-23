@@ -9,7 +9,7 @@
 //   fletcheryWork.detail(row, answer)  -> the job view's data; `answer` is GET /api/v2/job/<id>, or null
 (function (root) {
   'use strict';
-  const RANK = {attention: 0, running: 1, waiting: 2, coding: 3, done: 4};
+  const RANK = {attention: 0, running: 1, waiting: 2, coding: 3, pushed: 4, done: 5};
   const STALE_S = 120;        // a local job that wrote nothing for this long is not reporting
   const UPLOAD_FRESH_S = 120; // an upload's own estimate is worth this long
   const DAY_S = 86400;
@@ -221,13 +221,14 @@
     const ended = b ? b.finished : j ? j.finished : it.ended || (c.merged && c.updated) || it.mergedAt || (run && run.status === 'completed' ? run.updated : '');
     const drafted = it.draft && !loud.length;
 
-    let state = failed ? 'failed' : stuck ? 'stuck' : again ? 'failed' : running ? 'running' : waits ? 'waiting' : it.kind === 'agent' ? 'coding' : it.over ||
+    const pushedOnly = it.kind === 'agent' && it.agents.length > 0 && it.agents.every(a => a.state === 'pushed' || /^pushed\b/i.test(String(a.state || '')));
+    let state = failed ? 'failed' : stuck ? 'stuck' : again ? 'failed' : running ? 'running' : waits ? 'waiting' : it.kind === 'agent' ? (pushedOnly ? 'pushed' : 'coding') : it.over ||
       (run?.conclusion === 'cancelled' || b?.state === 'cancelled' || j?.state === 'cancelled' ? 'cancelled' : 'done');
     if (it.kind === 'runner' || has('machine')) state = 'offline';
     if (!['pr', 'run', 'local', 'build', 'agent', 'base'].includes(it.kind) && state !== 'offline') state = has('jam') ? 'stuck' : 'needs';
-    else if (it.kind === 'agent' && !failed && !stuck) state = 'coding';
+    else if (it.kind === 'agent' && !failed && !stuck) state = pushedOnly ? 'pushed' : 'coding';
     let group = (loud.length || failed || stuck || again || ['needs', 'offline'].includes(state)) && !drafted ? 'attention' :
-      state === 'running' ? 'running' : state === 'waiting' ? 'waiting' : state === 'coding' ? 'coding' : 'done';
+      state === 'running' ? 'running' : state === 'waiting' ? 'waiting' : state === 'coding' ? 'coding' : state === 'pushed' ? 'pushed' : 'done';
     if (group === 'attention' && it.snoozed && !failed && ['running', 'waiting'].includes(state)) group = state;   // seen and put off: back to where it is
     if (it.branchHealth?.state === 'checking' && group !== 'attention') { state = 'waiting'; group = 'waiting'; }
     if (drafted && group === 'attention') group = state = 'waiting';
@@ -243,7 +244,7 @@
     const idle = it.kind === 'pr' && state === 'waiting' && !it.wait && !it.line && !(run && queued(run)) && checks.state !== 'queued' && c.status !== 'queued';
     const since = state === 'failed' ? c.since || problem?.since || it.branchHealth?.since || ended || loud[0]?.since : group === 'done' ? ended :
       state === 'waiting' || (state === 'stuck' && (it.wait || it.line)) ? it.line?.since || it.wait?.since || (run && !idle ? run.created : '') || b?.at || j?.created || (idle ? it.updated : '') :
-      state === 'coding' ? it.agents[0]?.since || it.agents[0]?.last : act?.since || it.now?.since || run?.clock?.started || run?.started || b?.started || j?.started || loud[0]?.since || it.alerts[0]?.since;
+      state === 'coding' ? it.agents[0]?.since || it.agents[0]?.last : state === 'pushed' ? it.agents[0]?.last || it.agents[0]?.since : act?.since || it.now?.since || run?.clock?.started || run?.started || b?.started || j?.started || loud[0]?.since || it.alerts[0]?.since;
     const wait = it.wait || {}, line = it.line;
     const own = list(it.wait?.info && [it.wait.info.start_in]).concat(line?.start_in).find(v => v != null);
     return Object.assign(it, {group, state, mood: it.slow && state === 'running' ? 'slow' : null, step: step ? plain(step) : null, since: since || null, ended: ended || null, idle,
@@ -411,6 +412,10 @@
     if (it.state === 'coding') {
       const a = it.agents[0] || {};
       return say('coding', a.state || 'Coding', a.note, a.guess ? 'Seen on GitHub only: this agent does not report what it is doing' : '', 'No pull request yet');
+    }
+    if (it.state === 'pushed') {
+      const a = it.agents[0] || {};
+      return say('pushed', 'Pushed', a.guess ? 'Seen on GitHub only: this agent does not report what it is doing' : '', 'No pull request yet');
     }
     if (it.state === 'cancelled') return say('cancelled', 'Cancelled', it.cancelled[0] ? cap(HOW[it.cancelled[0].how] ? HOW[it.cancelled[0].how](it.cancelled[0]) : HOW.unknown()) : '');
     if (it.build) return say('done', it.build.publish === 'failed' ? 'Built, but the upload failed' : 'Finished', it.build.publish_reason || it.build.reason);
@@ -600,7 +605,7 @@
     if (last) bits.push('Last log line ' + words(age(last)) + ' ago');
     if (p) bits.push(p);
     if (e.etaSeconds != null) bits.push('About ' + words(e.etaSeconds) + ' left');
-    const head = {stuck: 'Stuck', starved: 'Getting almost no processor time', slow: 'Slow: taking longer than usual', look: 'Running, but it needs a look', failed: 'Failed', notrun: 'Not run', offline: 'Not reporting', running: 'Running', waiting: 'Waiting', coding: 'Coding', done: 'Finished', cancelled: 'Cancelled'}[state] || 'State unknown';
+    const head = {stuck: 'Stuck', starved: 'Getting almost no processor time', slow: 'Slow: taking longer than usual', look: 'Running, but it needs a look', failed: 'Failed', notrun: 'Not run', offline: 'Not reporting', running: 'Running', waiting: 'Waiting', coding: 'Coding', pushed: 'Pushed', done: 'Finished', cancelled: 'Cancelled'}[state] || 'State unknown';
     if (r.state === 'offline') bits.unshift(r.last || r.updatedAt ? 'Its last report came ' + words(age(r.last || r.updatedAt)) + ' ago, so what it does now is unknown' : 'What it does now is unknown');
     return {state: state || 'waiting', head, why: bits.filter(Boolean).map(sentence).join(' ')};
   }
