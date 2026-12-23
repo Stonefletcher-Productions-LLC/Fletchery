@@ -169,6 +169,7 @@ class Card:
 class Builder:
     def __init__(self, world: dict, stats=None, watch=None, privacy=None, handled=None):
         self.w, self.at = world, world["at"]
+        self.quiet = world.get("quiet") or set()      # local job sources whose failed attempts go to done
         self.handled = handled or {}      # mark -> (when someone said it is handled, why)
         self.stats = stats or workhist.Stats()
         self.watch = watch or workhist.Watch(lambda: self.at)
@@ -817,11 +818,13 @@ class Builder:
         and neither is what someone handled already with what came after it."""
         alike: dict = {}
         for c in self.cards.values():
-            if c.kind == "local" and len(c.locals) == 1 and [(t["state"], t["group"]) for t in c.truths] == [("notrun", "attention")]:
+            if c.kind == "local" and len(c.locals) == 1 and len(c.truths) == 1 and not c.truths[0].get("replaced") \
+                    and c.truths[0]["state"] == "notrun":
                 j = c.locals[0]
                 hidden = self.privacy.of(j["project"], j["title"], j["branch"], j["source"], j["verdict"]) if self.privacy else None
-                alike.setdefault((j["source"], j["project"], j["verdict"], j["exit_code"], hidden, all(m in self.handled for m in self.marks(c, c.truths[0]))), []).append(c)
-        for (_, _, verdict, _, _, _), cards in alike.items():
+                alike.setdefault((j["source"], j["project"], j["verdict"], j["exit_code"], hidden, j["needs_person"],
+                                  c.truths[0]["group"], all(m in self.handled for m in self.marks(c, c.truths[0]))), []).append(c)
+        for (_, _, verdict, _, _, _, _, _), cards in alike.items():
             cards.sort(key=lambda c: c.truths[0]["since"])
             sets: list = []
             for c in cards:
@@ -848,8 +851,9 @@ class Builder:
         step = next((s for s in reversed(j["steps"]) if s["state"] in (("failed",) if j["state"] == "failed" else ("running", "waiting"))), None)
         label = step["name"] if step else None
         if j["state"] == "failed":
-            return c.truth("notrun" if never_started(j) else "failed", label, end, group="done" if replaced else None, says=j["verdict"], local=j,
-                           marks=[f"local:{j['source']}/{j['id']}@{end}"])
+            never, quiet = "notrun" if never_started(j) else "failed", j["source"].lower() in self.quiet and not j["needs_person"]
+            return c.truth(never, label, end, group=None if j["needs_person"] else "done" if replaced or quiet else None, says=j["verdict"], local=j,
+                           marks=[f"local:{j['source']}/{j['id']}@{end}"], replaced=replaced)
         if j["state"] in ("done", "cancelled"):
             if end >= self.w["day"]:
                 c.truth(j["state"], None, end, says=j["verdict"], local=j)
@@ -1231,7 +1235,8 @@ def summary_row(c: Card) -> dict:
              "build": clean(f"Build {full['version'] or (c.build or {}).get('version') or ''}", 40)}.get(c.kind) or clean(c.short or c.title, 80)
     return {**dict.fromkeys(full), "id": c.id, "group": full["group"], "state": full["state"], "title": title, "project": c.hidden, "agents": [],
             "kind": c.kind, "machine": full["machine"], "since": full["since"], "last": full["last"], "workKind": full["workKind"],
-            "version": full["version"], "detail": "summary"}
+            "version": full["version"], "detail": "summary", "marks": digest(c.marks) if c.marks else None,
+            "handled": iso(c.handled), "handledWhy": None}
 
 
 def build(world: dict, stats=None, watch=None, privacy=None, handled=None) -> tuple[list, list[Card], list]:
@@ -1471,6 +1476,7 @@ class Work:
         """`work` in the Live answer."""
         status = self.status_fn() or {}
         world = collect(self.live, status, snapshot or {}, self.local.read(), self.lives(), self.clock())
+        world["quiet"] = self.local.quiet_failures
         world["stages"] = {k: self.stages.of(k) for k in list(self.stages.jobs)}
         b = Builder(world, self.stats, self.watch, self.privacy, self.handled.marks)
         cards = b.build()
@@ -1533,12 +1539,12 @@ class Work:
             c, _ = self._find(wid)
         except Unknown as e:
             raise ValueError(str(e.args[0])) from None
-        if c.hidden:
-            raise ValueError("This project shows only a summary here, so it has no controls.")
         if not c.marks or marks != digest(c.marks):
             raise ValueError("This has changed since the page showed it. Look at it again first.")
+        if c.hidden and why is not None:
+            raise ValueError("This project shows only a summary here, so it has no controls for a reason.")
         self.handled.set(c.marks, not undo, clean(why, 60) if isinstance(why, str) else None)
-        return {"ok": True, "count": len(c.marks), "title": c.title}
+        return {"ok": True, "count": len(c.marks), "title": c.row["title"] if c.hidden else c.title}
 
     # ---- asking GitHub, only for an open job ----
     def _ask(self, path: str, keep: float = 600):
@@ -1668,6 +1674,14 @@ class Work:
                 "seconds": round(max(0.0, end - started)) if started and end and not over else None,
                 "usualSeconds": round(usual) if usual is not None else None, "samples": samples, "hasLog": bool(has_log)}
 
+    @staticmethod
+    def _handled_action(c: Card, may: bool) -> dict:
+        n = len(c.locals) if c.short else 1
+        data = {"id": c.id, "marks": digest(c.marks)}
+        return {"id": "handled", "label": "Show it under Needs attention again" if c.handled else f"Mark all {n} as handled" if n > 1 else "Mark as handled",
+                "primary": True, "confirm": None, "enabled": bool(may), "whyNot": None if may else "This screen is read-only.", "url": None,
+                "call": {"path": "/api/alerts/handled", "data": {**data, "undo": True} if c.handled else data}}
+
     # ---- the whole job ----
     def job(self, wid: str, may_act: bool = True) -> dict:
         c, b = self._find(wid)
@@ -1676,7 +1690,7 @@ class Work:
             return {**row, "verdict": {"state": row["state"], "head": row["state"].capitalize(), "why": None},
                     "evidence": {**dict.fromkeys(("lastLogAt", "logSource", "cpuCores", "processAlive", "waitingFor", "progress", "etaSeconds", "elapsedSeconds", "usualSeconds")), "busyWith": [], "unknown": []},
                     "steps": [], "runs": [], "typicalSeconds": None, "facts": {"machine": row["machine"], "version": row["version"], "kind": row["workKind"]},
-                    "failures": [], "actions": [], "partial": []}
+                    "failures": [], "actions": [self._handled_action(c, may_act)] if c.marks else [], "partial": []}
         partial = list(dict.fromkeys(c.partial))
         steps, _ = self._steps(c, b, partial)
         facts = t.get("facts") or {}
@@ -1876,7 +1890,7 @@ class Work:
             data = {"id": c.id, "marks": digest(c.marks)}
             add("handled", "Show it under Needs attention again" if c.handled else f"Mark all {n} as handled" if n > 1 else "Mark as handled",
                 {"path": "/api/alerts/handled", "data": {**data, "undo": True} if c.handled else data})
-            for why in ("replaced", "withdrawn") if c.kind == "local" and not c.handled else ():      # nobody can work these out from names alone
+            for why in ("replaced", "withdrawn") if c.kind == "local" and not c.handled and not c.hidden else ():      # nobody can work these out from names alone
                 add(f"handled-{why}", f"Handled: {why}", {"path": "/api/alerts/handled", "data": {**data, "why": why}})
         return out
 

@@ -121,12 +121,12 @@ runs and the agent working on it are one row. An alert is on the row of the work
 
 | Group | What is in it |
 |---|---|
-| **Needs attention** | Failed, stuck, not reporting, almost no processor time, blocked, or never started (**Not run**). A failing branch is a row here too |
+| **Needs attention** | Failed, stuck, not reporting, almost no processor time, blocked, or never started (**Not run**). A failing branch is a row here too. Failed and not-run local jobs from a `quietFailures` source sit under Finished today unless `needsPerson` is `true` ([LOCAL-JOBS.md](LOCAL-JOBS.md)) |
 | **Running** | With the current step, how far it is when the job reports that ("36 of 96 pictures"), and the time so far |
 | **Waiting** | What each one waits for. Waiting for a game to close or behind another job is normal, however long |
 | **Coding** | Agents working now on something that has no pull request yet: a live session or heartbeat that is working or waiting, or a push within the last 30 minutes |
 | **Pushed, no pull request yet** | Branches with no pull request yet whose last push is older than 30 minutes and that have no live session: each says when it was last pushed. Starts folded away |
-| **Finished today** | Merged, done, cancelled or marked as handled |
+| **Finished today** | Merged, done, cancelled, failed or not-run attempts from a quiet source, or marked as handled |
 
 Click a section's heading to fold it away, and again to open it. Its count stays, and this device remembers the choice.
 **Pushed, no pull request yet** starts folded away until you open it. Folding changes only this list: the badge and
@@ -140,6 +140,8 @@ The tick beside a row that needs attention is **Mark as handled**. It takes the 
 it; the job view has the same button, can say that the work was replaced or withdrawn, and can take it back. It stands for
 exactly the failure you saw: a new failure of the same job shows again. A failure never turns into a success, and nothing
 is deleted or changed at GitHub. Jobs that did not start for one reason at one moment are one row, so one tick handles all.
+Rows of a project that shows only a summary have the same tick: it sends only the marks digest, never a title, path or
+name, and all its other controls stay refused, on the server too.
 
 The list can be narrowed to one project (remembered on this device) and to one kind of work.
 
@@ -158,7 +160,7 @@ returns to the same place in the list. A job shows:
   (the first push run on the base branch after the merge) and In a release.
 
 Every job has its own link (`#job/<id>`). A project set to show only a summary has its kind, machine, state and times
-here, with no logs, steps or buttons.
+here, with no logs, steps or buttons other than the handled control described above.
 
 An older Fletchery on the PC does not send this list. The page then makes the rows from what GitHub and the machines
 report, and says what it cannot show.

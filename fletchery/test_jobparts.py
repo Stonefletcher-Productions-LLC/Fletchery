@@ -155,6 +155,24 @@ class LocalFiles(Folder):
         drive = str(Path(self.dir.anchor))
         self.assertEqual(localjobs.LocalJobs({"dir": str(self.jobs), "logFolders": [drive, "x", 5]}, self.said.append).log_folders, [])
 
+    def test_quiet_failures_setting(self):
+        for bad in (True, "studio", {"studio": True}, 5):
+            said = []
+            reader = localjobs.LocalJobs({"dir": str(self.jobs), "quietFailures": bad}, said.append)
+            self.assertEqual(reader.quiet_failures, set(), bad)
+            self.assertEqual(len(said), 1, bad)
+        said = []
+        reader = localjobs.LocalJobs({"dir": str(self.jobs), "quietFailures": ["studio", "Film-Line", "bad name", 5, "../x", ""]}, said.append)
+        self.assertEqual(reader.quiet_failures, {"studio", "film-line"})
+        self.assertEqual(len(said), 4)
+        self.assertTrue(reader.quiet("FILM-LINE") and reader.quiet("studio") and not reader.quiet("other"))
+        self.assertEqual(localjobs.LocalJobs({"dir": str(self.jobs)}).quiet_failures, set())
+
+    def test_needs_person_is_only_true(self):
+        for value, want in ((True, True), (False, False), ("true", False), (1, False), (None, False), ([], False)):
+            j = localjobs.parse(json.dumps(self.data(needsPerson=value)).encode(), "studio", "film", time.time())
+            self.assertIs(j["needs_person"], want, value)
+
     def test_wrong_optional_fields_are_unknown(self):
         d = self.data(pid="7", startedAt="2026-11-16T10:00:00", progress={"done": -1}, steps="x", waitingFor=[], exitCode=True, commit="zz",
                       quietLimitSeconds="9", kind={}, artifacts={"a": 1}, githubRun={"repo": "../x", "id": 1})

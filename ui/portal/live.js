@@ -562,7 +562,12 @@
     const summaryOnly = (answer || row).detail === 'summary' || row.detail === 'summary';
     if (summaryOnly) {
       const r = {...row, ...(answer || {})};
-      return {row: r, private: true, verdict: r.verdict?.why ? {state: r.verdict.state || r.state, head: r.verdict.head, why: r.verdict.why} : simple(r, {}), evidence: {}, steps: [], runs: [], failures: [], actions: [], partial: [],
+      // Only the tick's own control: nothing else may work for a project that shows only a summary.
+      const actions = list((answer || {}).actions).filter(a => a && a.id === 'handled').map(a => {
+        const call = a.call && CALL.test(a.call.path) ? {path: a.call.path, body: a.call.data || {}} : null;
+        return call ? {...a, ...call, done: call.body.undo ? 'It is shown under Needs attention again.' : 'Marked as handled. A new failure shows again.'} : null;
+      }).filter(Boolean);
+      return {row: r, private: true, verdict: r.verdict?.why ? {state: r.verdict.state || r.state, head: r.verdict.head, why: r.verdict.why} : simple(r, {}), evidence: {}, steps: [], runs: [], failures: [], actions, partial: [],
         facts: [['Kind', r.kindLabel], ['Machine', r.machine], ['Started', r.since && r.state !== 'waiting' ? {clock: r.since} : null], ['Last activity', r.last || r.updatedAt ? {at: r.last || r.updatedAt} : null], ['Version', r.version, 'mono']].filter(f => f[1])};
     }
     const it = row.given ? row.local : row, j = answer || {};

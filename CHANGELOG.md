@@ -4,6 +4,11 @@ What changed in each [release](https://github.com/Stonefletcher-Productions-LLC/
 
 ## Unreleased
 
+### Added
+
+- Agents' failed local attempts can stay out of Needs attention: `workers.portal.live.localJobs.quietFailures` lists the source folders whose failed and not-run jobs go under Finished today, and `"needsPerson": true` in a job file keeps one that needs a person under Needs attention (#360).
+- Rows of projects that show only a summary can be marked as handled, and taken back, without sending anything new about the project (#360).
+
 ### Changed
 
 - The desktop window and the scheduled task start the backend on the fast cores at normal priority, and the backend takes the fast cores before its other imports (#358).
