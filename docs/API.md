@@ -43,7 +43,9 @@ It reports repository groups, matching counts, sync progress and incomplete sour
 
 `work.jobs` has one row for each piece of work. A pull request, its runs, its agents, its place in a queue and the merge
 helper working on it are one row, in the group of its worst current state. A coding agent or a pushed branch has a row of
-its own until its pull request exists. A failing branch, an issue that needs someone and every other alert is on the row of
+its own until its pull request exists. A branch whose only news is an old push sits in `pushed` ("Pushed, no pull request
+yet") instead of `coding`; it stays there until a live session or heartbeat, or a push within the last 30 minutes, says
+an agent is working on it. A failing branch, an issue that needs someone and every other alert is on the row of
 the work it is about, or else has a row of its own. `partial` says what could not be read.
 
 In every field, unknown is `null`: never a guess, 0 or an empty text. Times are ISO 8601 in UTC, durations are seconds.
@@ -52,8 +54,8 @@ A made-up example of every answer in this section is in `fletchery/fixtures/work
 | Field | |
 |---|---|
 | `id` | Stays the same across refreshes and re-runs. When a branch gets its pull request, the old id still finds it |
-| `group` | `attention`, `running`, `waiting`, `coding`, `done`: also the order of the rows. `done` holds today's work |
-| `state` | `stuck`, `failed`, `offline`, `running`, `waiting`, `coding`, `done`, `cancelled`, `notrun` (a local job that failed before it started), or `needs`: an alert that needs someone |
+| `group` | `attention`, `running`, `waiting`, `coding`, `pushed`, `done`: also the order of the rows. `done` holds today's work; `pushed` holds branches pushed earlier with no pull request yet |
+| `state` | `stuck`, `failed`, `offline`, `running`, `waiting`, `coding`, `pushed`, `done`, `cancelled`, `notrun` (a local job that failed before it started), or `needs`: an alert that needs someone |
 | `kind` | `pr`, `run`, `build`, `local`, `machine`, `agent`, and for alerts `base` (a branch that fails or waits for its checks, with its failed runs), `issue`, `flow` (nothing merges), `runner`, `feed` (GitHub cannot be read) and `alert` (any other). `workKind` is a local job's own word for it |
 | `title`, `project`, `repo`, `pr`, `branch`, `base`, `url`, `version` | What it is |
 | `step`, `since`, `last`, `machine`, `waitingFor` | Where it stands, since when, its last activity, where it runs, what it waits for |

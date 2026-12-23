@@ -760,7 +760,13 @@ async function checkAlertRows() {
     await until(() => v2.evaluate(() => localStorage.getItem('fletchery-layout-dropped') === '1'), 'and only once');
     assert.deepEqual(await v2.evaluate(() => ['fletchery-folded', 'fletchery-sections', 'fletchery-layout'].map(k => localStorage.getItem(k))), [null, null, null]);
     await v2.selectOption('#pickProject', '');
-    assert.deepEqual(await groupsOf(v2), {'Needs attention': 11, Running: 9, Waiting: 8, Coding: 3, 'Finished today': 4});
+    assert.deepEqual(await groupsOf(v2), {'Needs attention': 11, Running: 9, Waiting: 8, Coding: 2, 'Pushed, no pull request yet': 0, 'Finished today': 4});
+    const pushedGroup = v2.locator('#groups > section', {has: v2.locator('h2 button', {hasText: 'Pushed, no pull request yet'})});
+    assert.equal(await pushedGroup.locator('h2 button').getAttribute('aria-expanded'), 'false', 'old pushes are folded away at first');
+    assert.match(await pushedGroup.locator('h2').innerText(), /Pushed, no pull request yet\s*1/);
+    await pushedGroup.locator('h2 button').click();
+    assert.equal(await pushedGroup.locator('h2 button').getAttribute('aria-expanded'), 'true');
+    assert.match(await rowText(v2, 'claude/fog'), /Pushed: claude\/fog Harbor · Agent · last push 5 h ago · Claude/);
 
     // Every kind of work in one list, each saying what it is, what it does and what it waits for.
     for (const [title, wanted] of [

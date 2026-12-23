@@ -156,12 +156,51 @@ class OneRow(Base):
         self.assertEqual((after["kind"], after["pr"], after["agents"]), ("pr", 12, before["agents"]))
         self.assertEqual(self.w.job(before["id"])["id"], after["id"])      # an open page finds it under its old id
 
-    def test_a_pushed_branch_is_coding_until_it_is_closed(self):
-        self.live.pushes = {REPO: [{"branch": "claude/lamps", "at": at(50)}]}
+    def test_a_fresh_push_is_coding_until_it_is_closed(self):
+        self.live.pushes = {REPO: [{"branch": "claude/lamps", "at": at(20)}]}
         r = self.one()
-        self.assertEqual((r["group"], r["branch"], r["agents"][0]["state"]), ("coding", "claude/lamps", "pushed"))
+        self.assertEqual((r["group"], r["state"], r["branch"], r["agents"][0]["state"]), ("coding", "coding", "claude/lamps", "pushed"))
         self.live.closed = {REPO: [{"branch": "claude/lamps", "at": at(10)}]}
         self.assertEqual(self.rows(), [])
+
+    def test_an_old_push_goes_in_the_quiet_pushed_list(self):
+        self.live.pushes = {REPO: [{"branch": "claude/lamps", "at": at(5 * 60)}]}
+        r = self.one()
+        self.assertEqual((r["group"], r["state"], r["branch"], r["since"], r["last"], r["agents"][0]["state"]),
+                         ("pushed", "pushed", "claude/lamps", at(5 * 60), at(5 * 60), "pushed"))
+        j = self.w.job(r["id"])
+        self.assertEqual((j["verdict"]["state"], j["verdict"]["head"], j["verdict"]["why"]), ("pushed", "Pushed branch", "No pull request yet."))
+        self.live.closed = {REPO: [{"branch": "claude/lamps", "at": at(10)}]}
+        self.assertEqual(self.rows(), [])
+
+    def test_the_feed_marks_an_old_pushed_branch_as_pushed(self):
+        old = {"agent": "Claude", "source": "github", "repo": REPO, "number": 0, "branch": "claude/lamps", "title": "claude/lamps",
+               "state": "Pushed, no PR yet", "last": at(5 * 60), "active": False}
+        r = self.one({"agents": [old]})
+        self.assertEqual((r["group"], r["state"], r["since"]), ("pushed", "pushed", at(5 * 60)))
+        fresh = {**old, "branch": "claude/fresh", "title": "claude/fresh", "state": "Coding, no PR yet", "last": at(10), "active": True}
+        r = self.one({"agents": [fresh]})
+        self.assertEqual((r["group"], r["state"], r["since"]), ("coding", "coding", at(10)))
+
+    def test_an_old_push_with_a_live_agent_stays_coding_or_leaves_the_push_quiet(self):
+        self.live.pushes = {REPO: [{"branch": "claude/lamps", "at": at(5 * 60)}]}
+        beat = {"agent": "Claude", "source": "heartbeat", "repo": REPO, "number": 0, "branch": "claude/lamps", "title": "lamps", "state": "Working",
+                "step": "fixing the lamp", "where": "Slipway", "since": at(10), "last": at(1)}
+        r = self.one({"agents": [beat]})
+        self.assertEqual((r["group"], r["state"], r["branch"], r["step"], r["agents"][0]["state"]), ("coding", "coding", "claude/lamps", "fixing the lamp", "working"))
+        session = {"agent": "Claude", "source": "session", "repo": "", "number": 0, "branch": "", "title": "Lamp work", "state": "Working",
+                   "step": "in Harbor", "where": "Slipway", "since": at(10), "last": at(1)}
+        rows = self.rows({"agents": [session]})
+        self.assertEqual(sorted((x["group"], x["state"], x["title"]) for x in rows),
+                         [("coding", "coding", "Lamp work"), ("pushed", "pushed", "claude/lamps")])
+        self.assertEqual(sum(1 for x in rows if x["group"] == "coding"), 1)
+
+    def test_a_pushed_branch_of_a_summary_project_says_only_that(self):
+        self.live.pushes = {OTHER: [{"branch": "claude/PRIVATE-LAMPS", "at": at(5 * 60)}]}
+        self.make(conf={"detail": {"Lantern": "summary"}})
+        r = self.one()
+        self.assertEqual((r["group"], r["state"], r["title"], r["project"], r["detail"]), ("pushed", "pushed", "Lantern: pushed branch", "Lantern", "summary"))
+        self.assertNotIn("PRIVATE", json.dumps([self.view, self.w.job(r["id"])]))
 
     def test_the_same_session_seen_twice_is_one_agent(self):
         self.live.beats = [{"session": "s1", "state": "working"}]

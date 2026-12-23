@@ -40,11 +40,11 @@ FAILED_DAYS = 7              # a failed run nobody repeated is listed this long
 FEED_LATE = 180
 DETAIL_PER_MINUTE = 20
 TOGETHER = 300               # jobs that never started, ended this close together and for the same reason, are one row
-GROUPS = ("attention", "running", "waiting", "coding", "done")
+GROUPS = ("attention", "running", "waiting", "coding", "pushed", "done")
 REMOTE_SILENCE = 12 * 3600      # a job on another machine: how long without news before it counts as not reporting
 SEVERITY = {"stuck": 0, "failed": 1, "offline": 2, "running": 3, "needs": 3, "cancelled": 4, "notrun": 5}     # inside "attention"
 STATE_GROUP = {"stuck": "attention", "failed": "attention", "offline": "attention", "needs": "attention", "notrun": "attention", "running": "running", "waiting": "waiting",
-               "coding": "coding", "done": "done", "cancelled": "done"}
+               "coding": "coding", "pushed": "pushed", "done": "done", "cancelled": "done"}
 HOSTED = re.compile(r"^(?:ubuntu|windows|macos)-[\w.-]+$", re.I)
 RUN_IN_TEXT = re.compile(r"\bGitHub run (\d{1,18})\b", re.I)
 PR_IN_TEXT = re.compile(r"#(\d{1,9})\b")
@@ -503,7 +503,12 @@ class Builder:
                 else:
                     c = self.card("agent", f"{a.get('source')}|{a.get('agent')}|{a.get('where')}|{a.get('since') or title}", title)
                     c.project = self.by_folder(a) or None
-                c.truth("coding", who["note"], ts(a.get("since")) or last, None, waiting=who["note"] if state == "waiting" else None)
+                live = a.get("source") in ("heartbeat", "session") and state in ("working", "waiting")
+                fresh = a.get("source") == "github" and last is not None and self.at - last < devwatch.CODING_FRESH
+                if live or fresh:
+                    c.truth("coding", who["note"], ts(a.get("since")) or last, None, waiting=who["note"] if state == "waiting" else None)
+                else:
+                    c.truth("pushed", None, last)
             c.machine = c.machine or clean(a.get("where"), 60) if a.get("where") not in ("", "cloud", None) else c.machine
             c.last = max(c.last or 0, last or 0) or None
             if who["name"] and who not in c.agents:
@@ -526,7 +531,7 @@ class Builder:
                     c = self.card("agent", f"{repo}@{branch}", clean(branch, 120), repo, branch=clean(branch, 120),
                                   url=web(f"https://github.com/{repo}/tree/{branch}"))
                     if not c.truths:
-                        c.truth("coding", None, at)
+                        c.truth("coding" if self.at - at < devwatch.CODING_FRESH else "pushed", None, at)
                 c.last = max(c.last or 0, at)
                 if name and not any(x["name"] == name for x in c.agents):
                     c.agents.append(who)
@@ -1219,7 +1224,8 @@ def summary_row(c: Card) -> dict:
     full = c.row
     # A PR, a build and a local job have a title of their own. A commit message, a reservation's purpose or an agent's
     # thread is somebody's text, so those only say what they are.
-    title = {"agent": f"{c.hidden}: agent at work", "machine": f"{c.hidden}: work on a machine", "run": f"{c.hidden}: GitHub run",
+    title = {"agent": f"{c.hidden}: pushed branch" if full["state"] == "pushed" else f"{c.hidden}: agent at work",
+             "machine": f"{c.hidden}: work on a machine", "run": f"{c.hidden}: GitHub run",
              "base": f"{c.hidden}: a branch", "issue": f"{c.hidden}: an issue", "flow": f"{c.hidden}: merging", "runner": f"{c.hidden}: a runner", "feed": "GitHub",
              "alert": f"{c.hidden}: an alert",
              "build": clean(f"Build {full['version'] or (c.build or {}).get('version') or ''}", 40)}.get(c.kind) or clean(c.short or c.title, 80)
@@ -1712,6 +1718,8 @@ class Work:
             return {"state": s, "head": "Merged" if c.kind == "pr" else "Finished", "why": t.get("says"), "rule": "result"}
         if s == "coding":
             return {"state": s, "head": "Being worked on", "why": "No pull request yet." if c.repo else None, "rule": "agent"}
+        if s == "pushed":
+            return {"state": s, "head": "Pushed branch", "why": "No pull request yet." if c.repo else None, "rule": "agent"}
         return {"state": s, "head": s.capitalize(), "why": t.get("says"), "rule": "result"}
 
     def _main(self, c: Card, b: Builder, t: dict):
