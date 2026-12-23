@@ -73,7 +73,7 @@ function summary() {
     },
     log: [{at: ago(95), line: 'builds: 0.4.5: download ready'}, {at: ago(30), line: 'builds: 0.4.6: job 7 queued'}, {at: ago(25), line: 'builds: 0.4.6: started on Build box'},
           {at: ago(12), line: 'recheck: Orchard PR #22 ran again: the machine lost its connection'}, {at: ago(3), line: 'merge helper: Orchard #40 conflicts resolved and pushed'}],
-    merge: {enabled: true, backend: 'api', chosen: 'api', model: 'claude-opus-5-5', models: ['opencode-go/deepseek-v4.1-flash', 'claude-opus-5-5', 'claude-sonnet-5-5'],
+    merge: {enabled: true, backend: 'api', chosen: 'api', model: 'claude-opus-5-5', models: ['claude-opus-5-5', 'claude-sonnet-5-5'],
       fix_checks: true, fix_conflicts: true, base: 'main', key_set: true, busy: '', waiting: '', note: '#40 conflict: pushed', error: '', last_pass: ago(3),
       repos: [{repo: 'example/harbor', base: 'main', auto_merge: true, direct_only: true}, {repo: 'example/orchard', base: 'main', auto_merge: false, direct_only: false}],
       spend: {api_total_usd: 12.4, api_today_usd: 3.1, budget_usd: 230, budget_left_usd: 217.6, budget_until: day(11), days_left: 11,

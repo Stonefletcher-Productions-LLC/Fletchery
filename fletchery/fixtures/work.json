@@ -1745,7 +1745,7 @@
    "verdict": {
     "state": "running",
     "head": "Running normally",
-    "why": "Last sign of life 60 s ago. 59 min so far, usually 66 min.",
+    "why": null,
     "rule": "normal"
    },
    "evidence": {
@@ -2714,7 +2714,7 @@
    "verdict": {
     "state": "running",
     "head": "Running normally",
-    "why": "Last sign of life 8 s ago. 12 min so far, usually 14 min.",
+    "why": null,
     "rule": "normal"
    },
    "evidence": {
@@ -2978,7 +2978,7 @@
    "verdict": {
     "state": "running",
     "head": "Running normally",
-    "why": "Last sign of life 3 s ago. 48 min so far, usually 70 min.",
+    "why": null,
     "rule": "normal"
    },
    "evidence": {
@@ -3250,7 +3250,7 @@
    "verdict": {
     "state": "running",
     "head": "Running",
-    "why": "Last sign of life 12 s ago. 19 min so far; no usual time is known yet.",
+    "why": null,
     "rule": "normal"
    },
    "evidence": {

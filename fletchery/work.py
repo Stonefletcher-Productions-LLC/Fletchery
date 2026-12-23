@@ -297,8 +297,11 @@ class Builder:
             out["quiet_limit"] = stage["quiet_limit"]
         out["progress"] = n = self.counts(stage, pipe)
         begun = ts(stage.get("started")) if isinstance(stage.get("started"), str) else 0
-        if n and n["total"] and n["done"] >= 5 and 0 < begun < self.at:
-            out["left"] = (self.at - begun) / n["done"] * (n["total"] - n["done"])
+        pace = self.watch.pace(("count", m["host"].lower(), run.get("id")), (stage.get("name"), stage.get("started"))) if stage else None
+        if pace is None and n and n["done"] >= 5 and 0 < begun < self.at:      # too little seen yet: the average since it began
+            pace = (self.at - begun) / n["done"]
+        if pace is not None and n and n["total"]:
+            out["left"] = pace * (n["total"] - n["done"])
         memory = work.get("memory_gb")
         out["memory"] = memory if type(memory) in (int, float) and memory >= 0 else None
         return out
@@ -1183,6 +1186,8 @@ class Work:
         key, work = run_key(*found), lease.get("work") if isinstance(lease.get("work"), dict) else {}
         self.watch.use(("run", found[1]["id"]), work.get("cpu_cores"))
         if isinstance(work.get("stages"), list):
+            now = next((s for s in reversed(work["stages"]) if isinstance(s, dict) and s.get("state") == "running"), {})
+            self.watch.count(("count", host, found[1]["id"]), (now.get("name"), now.get("started")), now.get("done"))
             self.stages.see(key, "work", [{**s, "name": clean(s.get("name"), 100) or "", "started": ts(s.get("started")) or None, "ended": ts(s.get("ended")) or None}
                                           for s in work["stages"][:workhist.MAX_STAGES] if isinstance(s, dict)])
         pipe = devwatch._pipeline(lease.get("pipeline")) or {}

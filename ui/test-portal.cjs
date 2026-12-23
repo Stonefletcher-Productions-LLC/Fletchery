@@ -583,9 +583,23 @@ async function checkAlertRows() {
     assert.match(await text(page, '#mergeRuns'), /Orchard #40 conflicts[\s\S]*pushed[\s\S]*\$1\.37[\s\S]*Harbor #9 merge\s*merged\s[\s\S]*Every check passed\./);
     assert.match(await text(page, '#mergeStatus'), /fixes conflicts · fixes failed checks/);
     assert.equal(await page.isVisible('#mKeyBox'), false, 'no key box on the phone');
-    await page.selectOption('#mBackend', 'opencode');
-    await until(() => (lastPost()[1] || {}).backend === 'opencode', 'the provider is saved');
-    assert.deepEqual(lastPost(), ['/api/merge/settings', {enabled: true, backend: 'opencode', model: 'opencode-go/deepseek-v4.1-flash', fixChecks: true}]);
+    assert.deepEqual(await page.$$eval('#mBackend option', l => l.map(o => o.value)), ['api', 'subscription'], 'only providers the helper takes');
+    await page.selectOption('#mBackend', 'subscription');
+    await until(() => (lastPost()[1] || {}).backend === 'subscription', 'the provider is saved');
+    assert.deepEqual(lastPost(), ['/api/merge/settings', {enabled: true, backend: 'subscription', model: 'claude-opus-5-5', fixChecks: true}]);
+    // A choice saved by an older version is no longer in the list: the page says so, and the rest can still be changed.
+    const helper = {...data.merge};
+    Object.assign(data.merge, {backend: 'opencode', chosen: 'opencode', model: 'opencode-go/some-model', models: [...helper.models, 'opencode-go/some-model']});
+    await page.locator('#mBackend').evaluate(n => n.blur());
+    await again();
+    await until(async () => /Choose an AI provider/.test(await text(page, '#mergeStatus')), 'an old provider asks for a new one');
+    assert.deepEqual([await page.inputValue('#mBackend'), await page.$$eval('#mModel option', l => l.map(o => o.value))], ['', helper.models]);
+    await page.uncheck('#mFix');
+    await until(() => lastPost()[1].fixChecks === false, 'the rest is saved without the old provider');
+    assert.deepEqual(lastPost(), ['/api/merge/settings', {enabled: true, fixChecks: false}]);
+    Object.assign(data.merge, helper);
+    await page.locator('#mFix').evaluate(n => n.blur());
+    await again();
     assert.ok(await fits(), 'Settings fits the phone');
     await page.locator('#mOn').evaluate(n => n.blur());
     await page.uncheck('#mOn');
@@ -791,6 +805,7 @@ async function checkAlertRows() {
     assert.doesNotMatch(island, /Steps|Log|GitHub|runs/);
     assert.equal(await v2.locator('#job button').count(), 0);
     // A running check: finished steps, the stages inside the current one, what it uses, and what to do about it.
+    assert.doesNotMatch(await jobText(['pr', 'example/harbor#12']), /Last sign of|no usual time/);   // the backend's own words, never the page's older guess
     assert.match(await jobText(['pr', 'example/harbor#12']), /Running normally[\s\S]*Set up[\s\S]*44s[\s\S]*38s[\s\S]*Build app[\s\S]*Compile[\s\S]*Import pictures[\s\S]*Pack the app[\s\S]*Run tests[\s\S]*Publish[\s\S]*skipped[\s\S]*Last 12 runs of this check\s*38 min typical[\s\S]*Why there\s*GitHub chose a free runner[\s\S]*Memory\s*9\.4 GB/);
     assert.match(await v2.locator('.steps li.in.now').innerText(), /Pack the app/, 'the running stage is marked');
     await v2.click('#job button:has-text("Cancel run")');

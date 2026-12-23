@@ -5,7 +5,8 @@
 - `job-stages.json` (`Stages`): the stages inside a long step, in the order a machine reported them, each with its start
   and end, so a finished stage keeps its time.
 
-`Watch` remembers, in memory only, how long something has been so: a runner idle, a processor idle, a process gone.
+`Watch` remembers, in memory only, how long something has been so: a runner idle, a processor idle, a process gone. It also
+keeps the recent counts of a running step, for its pace now.
 
 Both files are written to a temporary file and moved into place, and a damaged one is set aside, never trusted.
 
@@ -25,6 +26,7 @@ MAX_JOBS, MAX_STAGES, STAGE_DAYS = 80, 60, 7
 RESULTS = ("success", "failure", "timeout", "error")
 WAIT = "@wait"              # the "step" that holds how long a job waited for its runner
 WINDOW, WINDOW_LEAST = 600, 240      # processor use is judged over 10 minutes, from at least 4 of them
+PACE_WINDOW, PACE_LEAST, PACE_ITEMS = 900, 300, 3      # a pace is judged over 15 minutes, from at least 5 of them and 3 items
 MAX_FILE = 12 * 1024 * 1024
 
 
@@ -212,10 +214,15 @@ class Stages:
             entry = self.jobs.get(job) or {}
             best = max((entry.get(s) or [] for s in ("work", "phase", "log")), key=len)
             rows = [dict(r) for r in best]
-            if not any(r["state"] == "running" for r in rows):      # another source may know what runs now, and its count
-                now = next((r for s in ("work", "phase") for r in reversed(entry.get(s) or []) if r["state"] == "running"), None)
-                if now and (now["started"] or 0) >= max((r["ended"] or r["started"] or 0 for r in rows), default=0) - 5:
-                    rows.append(dict(now))
+            if best is not entry.get("log"):
+                return rows
+            # Its running row is the newest output it knows, which may be long over. What began last is what runs now.
+            now = max((r for s in ("work", "phase") for r in entry.get(s) or [] if r["state"] == "running" and r["started"]),
+                      key=lambda r: r["started"], default=None)
+            old = [r for r in rows if r["state"] == "running"]
+            if now and all(now["started"] > (r["started"] or 0) for r in old) and \
+                    now["started"] >= max((r["ended"] or 0 for r in rows), default=0) - 5:
+                rows = [r for r in rows if r not in old] + [dict(now)]
             return rows
 
     def save(self) -> None:
@@ -234,6 +241,7 @@ class Watch:
         self._lock = threading.Lock()
         self.since: dict = {}
         self.uses: dict = {}
+        self.counts: dict = {}
 
     def holds(self, key, on: bool) -> float | None:
         """Seconds `on` has been true at every look, or None while it is not."""
@@ -278,3 +286,36 @@ class Watch:
             return None, None
         values = [v for _, v in rows]
         return sum(values) / len(values), max(values)
+
+    def count(self, key, step, done) -> None:
+        """How far a counted step is now. `step` tells one step from the next: another one, or a count that went back,
+        starts the history again. Only the moments the count grew are kept, so a report that repeats itself adds nothing."""
+        if type(done) is not int or done < 0:
+            return
+        with self._lock:
+            now = self.clock()
+            was = self.counts.get(key)
+            if not was or was["step"] != step or done < was["done"]:
+                was = self.counts[key] = {"step": step, "done": done, "seen": now, "grew": deque(maxlen=400)}
+            was["seen"], rows = now, was["grew"]
+            if done > was["done"]:
+                was["done"] = done
+                rows.append((now, done))
+            # Slow items: the last few count, however long they took.
+            while len(rows) > 1 and now - rows[1][0] >= PACE_WINDOW and rows[-1][1] - rows[1][1] >= PACE_ITEMS:
+                rows.popleft()
+            if len(self.counts) > 200:
+                self.counts = {k: v for k, v in self.counts.items() if now - v["seen"] < PACE_WINDOW}
+
+    def pace(self, key, step) -> float | None:
+        """Seconds an item takes now, or None with too little to go on."""
+        with self._lock:
+            was = self.counts.get(key)
+            rows = list(was["grew"]) if was and was["step"] == step else []
+        if not rows:
+            return None
+        (first, low), (last, high) = rows[0], rows[-1]
+        if last - first < PACE_LEAST or high - low < PACE_ITEMS:
+            return None
+        # The item it is on has taken this long already: a step that slows down shows before that item ends.
+        return max((last - first) / (high - low), (self.clock() - first) / (high - low + 1))

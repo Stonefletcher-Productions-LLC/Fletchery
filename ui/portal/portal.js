@@ -884,8 +884,8 @@
   // "merged (every check passed)": the word is the state, the rest is why.
   const helperResult = r => { const [, word, why] = /^([^(:]+)(?:[(:]\s*(.*?)\)?)?$/.exec(r.result || '') || ['', 'Result unknown', '']; return [word.trim(), why || '']; };
   let mergeModels = [], mergeNow = null;
-  function chooseModels(backend, current) {
-    const choices = mergeModels.filter(x => x.includes('/') === (backend === 'opencode'));
+  function chooseModels(current) {
+    const choices = mergeModels.filter(x => !x.includes('/'));   // a saved choice from an older version may name a model it no longer takes
     patch($('mModel'), choices.map(x => el('option', {value: x, key: x, text: x})));
     if (choices.includes(current)) $('mModel').value = current;
   }
@@ -893,11 +893,11 @@
     mergeNow = m;
     $('mergeCard').hidden = !m;
     if (!m) return;
-    const sp = m.spend || {}, api = m.backend === 'api', open = m.backend === 'opencode';
+    const sp = m.spend || {}, api = m.backend === 'api', known = api || m.backend === 'subscription';
     const state = !m.enabled ? ['Off', ''] : m.busy ? ['Working', 'run'] : m.waiting ? ['Waiting', 'wait'] : m.error ? ['Problem', 'bad'] : ['Watching', 'run'];
     $('n-merge').textContent = m.enabled ? 'on' : 'off';
     const rows = [
-      el('li', {key: 'state'}, el('div', {class: 'line'}, el('b', {class: 'grow', text: m.busy || (open ? 'Uses OpenCode on the PC' : api ? 'Paid from the API credit' : 'Uses the Claude subscription on the PC')}), chip(state[0], state[1])),
+      el('li', {key: 'state'}, el('div', {class: 'line'}, el('b', {class: 'grow', text: m.busy || (!known ? 'Choose an AI provider' : api ? 'Paid from the API credit' : 'Uses the Claude subscription on the PC')}), chip(state[0], state[1])),
         el('p', {class: 'sub', text: [m.model, 'into ' + m.base, list(m.repos).length > 1 ? 'and ' + plural(m.repos.length - 1, 'more repository', 'more repositories') : '',
           m.fix_conflicts == null ? '' : m.fix_conflicts ? 'fixes conflicts' : 'does not fix conflicts', m.fix_checks ? 'fixes failed checks' : 'does not fix failed checks', m.last_pass ? 'last check ' + FORM.ago(m.last_pass) : ''].filter(Boolean).join(' · ')}),
         m.enabled && (m.waiting || m.error || m.note) ? el('p', {class: 'sub', text: m.error || m.waiting || m.note}) : null),
@@ -905,7 +905,7 @@
         el('p', {class: 'sub', text: 'Today ' + usd(sp.api_today_usd) + ' of ' + usd(sp.daily_cap_usd) + ' a day, at most ' + usd(sp.per_run_cap_usd) + ' a run' +
           (sp.budget_until ? ' · credit ends ' + sp.budget_until + (sp.days_left ? ' (' + plural(sp.days_left, 'day') + '; ' + usd(sp.per_day_to_use_it) + ' a day uses it all)' : '') : '') +
           (sp.subscription_runs ? ' · subscription: ' + plural(sp.subscription_runs, 'run') + ' (about ' + usd(sp.subscription_equiv_usd) + ' at API prices)' : '')}))];
-    patch($('mergeStatus'), api || (m.key_set && !open) ? rows : rows.slice(0, 1));
+    patch($('mergeStatus'), api || (m.key_set && known) ? rows : rows.slice(0, 1));
     patch($('mergeRuns'), list(m.runs).length ? m.runs.map(r => el('li', {key: r.at + r.repo + r.pr}, el('div', {class: 'line'}, el('b', {class: 'grow', text: (r.pr ? (r.repo ? projectName(r.repo) + ' ' : '') + '#' + r.pr + ' ' : '') + helperWork(r).toLowerCase()}),
       chip(helperResult(r)[0], ['pushed', 'ok', 'merged'].includes(helperResult(r)[0]) ? 'run' : r.result === 'no change' ? '' : 'bad')),
     el('p', {class: 'sub', text: [clock(r.at), r.backend, r.model, r.kind === 'merge' ? '' : usd(r.cost_usd)].filter(Boolean).join(' · ')}), r.detail || helperResult(r)[1] ? el('p', {class: 'sub', text: r.detail || work.sentence(helperResult(r)[1][0].toUpperCase() + helperResult(r)[1].slice(1))}) : null)) :
@@ -915,15 +915,14 @@
     $('mBackend').value = m.chosen || m.backend;
     $('mFix').checked = m.fix_checks;
     mergeModels = [...new Set([...list(m.models), m.model].filter(Boolean))];
-    const option = $('mBackend').querySelector('option[value="opencode"]');
-    if (option) option.disabled = !mergeModels.some(x => x.includes('/'));
-    chooseModels($('mBackend').value, m.model);
+    chooseModels(m.model);
     $('mKeySum').textContent = m.key_set ? 'API key (saved)' : 'API key (not set yet)';
   }
   function mergeSave(event) {
-    if (event.target === $('mBackend')) chooseModels($('mBackend').value, $('mModel').value);
-    if (!$('mBackend').value || !$('mModel').value) return;
-    act('/api/merge/settings', {enabled: $('mOn').checked, backend: $('mBackend').value, model: $('mModel').value, fixChecks: $('mFix').checked}, 'Saved.');
+    if (!mergeNow) return;
+    // An older version's provider is no longer in the list: until one is chosen the rest is saved without it, so it can still be turned off.
+    const use = $('mBackend').value && $('mModel').value ? {backend: $('mBackend').value, model: $('mModel').value} : {};
+    act('/api/merge/settings', {enabled: $('mOn').checked, ...use, fixChecks: $('mFix').checked}, 'Saved.');
   }
   for (const id of ['mBackend', 'mModel', 'mFix']) $(id).addEventListener('change', mergeSave);
   // Turning it on lets an agent push commits and merge, so it asks first and names every repository.

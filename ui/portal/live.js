@@ -577,7 +577,7 @@
     if (e.cpuCores != null && !facts1.some(f => /cpu/i.test(f[0]))) facts1.push(['CPU', e.cpuCores === 0 ? 'Idle' : e.cpuCores + (e.cpuCores === 1 ? ' core' : ' cores')]);
     if (e.machineCpu != null) facts1.push(['Whole machine', e.machineCpu + '% busy']);
     if (list(e.unknown).length) facts1.push(['Not known', e.unknown.join(', ')]);
-    return {row, private: false, evidence: e, verdict: (j.verdict?.head || j.verdict?.state === 'starved') && !(it && it.state === row.state && (it.branchHealth || !j.verdict.why)) ? starved(j.verdict, e) : it && !(row.given && row.state === 'offline') && (!row.given || it.state === row.state) ? verdict(it, e) : simple(row, e),
+    return {row, private: false, evidence: e, verdict: (j.verdict?.head || j.verdict?.state === 'starved') && !(it && it.state === row.state && (it.branchHealth || !(j.verdict.why || j.verdict.rule === 'normal'))) ? starved(j.verdict, e) : it && !(row.given && row.state === 'offline') && (!row.given || it.state === row.state) ? verdict(it, e) : simple(row, e),
       steps: given.length ? given : own, runs: list(j.runs).slice(-12), typical: j.typicalSeconds ?? null, failures: list(j.failures).length ? j.failures : it ? failures(it) : [], actions: acts,
       facts: facts1.concat(facts2.filter(f => !facts1.some(g => g[0].toLowerCase() === f[0].toLowerCase()))),
       stale: j.stale ?? null, partial: list(j.partial), it, answered: !!answer};
