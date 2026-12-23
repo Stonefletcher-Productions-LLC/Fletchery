@@ -239,9 +239,9 @@ async function checkAlertRows() {
       if (!navigator.serviceWorker.controller) await new Promise(resolve =>
         navigator.serviceWorker.addEventListener('controllerchange', resolve, {once: true}));
     });
-    await recovering.goto(base + '/#work');
+    await recovering.goto(base + '/');
     await recovering.waitForURL('**/?shell-recovery=49');
-    await recovering.waitForSelector('.j');
+    await recovering.waitForSelector('.j', {state: 'attached'});
     // Activating the current worker reloads the page once more. Wait across that navigation.
     await recovering.waitForFunction(async () =>
       navigator.serviceWorker.controller?.scriptURL.endsWith('/sw.js') && document.querySelector('.j') &&

@@ -137,7 +137,7 @@ progress { flex: 0 1 18rem; min-width: 6rem; height: 8px; accent-color: var(--ac
 .pick select { flex: 1 1 0; }
 .g { font-size: .8125rem; color: var(--muted); margin: 0; }
 .g button { display: flex; align-items: center; justify-content: flex-start; gap: 6px; width: 100%; min-height: 44px; padding: 6px 13px 0; border: 0; border-radius: 0; background: none; color: inherit; font: inherit; text-align: left; }
-.g button::after { content: "›"; margin-left: auto; font-size: 1.25em; line-height: 1; }
+.g button::after { content: "›"; flex: none; width: 1em; margin-left: auto; font-size: 1.25em; line-height: 1; text-align: center; }
 .g button[aria-expanded="true"]::after { transform: rotate(90deg); }
 .g button:hover { background: var(--soft); }
 .g button:focus-visible { outline-offset: -3px; }
