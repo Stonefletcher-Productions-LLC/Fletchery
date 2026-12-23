@@ -128,8 +128,8 @@ runs and the agent working on it are one row. An alert is on the row of the work
 | **Pushed, no pull request yet** | Branches with no pull request yet whose last push is older than 30 minutes and that have no live session: each says when it was last pushed. Starts folded away |
 | **Finished today** | Merged, done, cancelled or marked as handled |
 
-Click a section's heading to fold it away, and again to open it. Its count stays, and this device remembers the choice
-except for **Pushed, no pull request yet**, which starts folded away. Folding changes only this list: the badge and
+Click a section's heading to fold it away, and again to open it. Its count stays, and this device remembers the choice.
+**Pushed, no pull request yet** starts folded away until you open it. Folding changes only this list: the badge and
 notifications still count everything.
 
 When two or more pull requests fail only because the branch they merge into fails, they are under that branch's row:
