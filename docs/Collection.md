@@ -40,7 +40,7 @@ Name every drive in `drives`. Each run records its size, free space, the change 
 }
 ~~~
 
-Below `lowGB` a rule on that drive uses its own `low` times, if it states any. They may only be shorter than the normal ones, and never under 8 hours. Other drives are not affected. Below `floorGB` the summary warns and repeats `floorAction`. Keep `maxMinutes` under the scheduled task's time limit.
+Below `lowGB` a rule on that drive uses its own `low` times, if it states any. They may only be shorter than the normal ones, and never under 8 hours. Other drives are not affected. Below `floorGB` the summary warns and repeats `floorAction`. Keep `maxMinutes` under the scheduled task's time limit. The time is shared out over the capture roots.
 
 ## Captured frames
 
@@ -58,7 +58,7 @@ Below `lowGB` a rule on that drive uses its own `low` times, if it states any. T
 
 - `convert` writes a PNG, reads it back, compares every pixel and then removes the BMP. It leaves CONVERTED-TO-PNG.txt in the folder and keeps file times. It needs Pillow. Scripts that read frame-*.bmp by name must accept PNG first.
 - `thin` keeps the first frame, the last and every twelfth of a run of at least `minFrames` (60) with no number missing. A thinned run is recognised and left. While `convert` is on, BMP runs are converted first.
-- `film` is `off` or `on`. With it on, every frame of a run goes into `all-frames.mp4` beside them before it is thinned. The film is decoded again and must have every frame and match them; without that nothing is thinned. It needs the `imageio-ffmpeg` package and uses the graphics card's encoder when there is one.
+- `film` is `off` or `on`. With it on, every frame of a run goes into `all-frames.mp4` beside them before it is thinned. The film is decoded again and must have every frame and match them; without that nothing is thinned. It needs the `imageio-ffmpeg` package and uses the graphics card's encoder when there is one. Short runs come first, and one that takes over `filmMinutes` (10) is left for the next pass.
 - With `only`, everything else under the root is held. `hold` gives a reason; `skip` is never entered. A .keep file protects its folder and everything below it.
 - `queue` is a folder with tickets, waiting and jobs. Conversion waits while tickets holds a .running file. Folders that a waiting job's run.ps1 names are in use. `gameHold` makes conversion wait unless its process runs and the last line of its log is not "holding".
 - A folder is in use when a process names it, anything else in the same folder directly under the root, or the root itself. `laneDepth` (1) says how many levels under the root one job's folder is: with 3, a process in `batch/day1/take1` leaves `batch/day1/take2` free, and one that names `batch/day1` itself still holds both.

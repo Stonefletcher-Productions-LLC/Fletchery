@@ -9,7 +9,7 @@ What changed in each [release](https://github.com/Stonefletcher-Productions-LLC/
 - Agents' failed local attempts can stay out of Needs attention: `workers.portal.live.localJobs.quietFailures` lists the source folders whose failed and not-run jobs go under Finished today, and `"needsPerson": true` in a job file keeps one that needs a person under Needs attention (#360).
 - Rows of projects that show only a summary can be marked as handled, and taken back, without sending anything new about the project (#360).
 
-- Machine clean-up can put every frame of a capture into a checked film before it thins the pictures (`film`), protect one take instead of a whole batch (`laneDepth`), and list folders over a size limit (`limitGB`) or in the wrong place (`expected`). See `docs/Collection.md`.
+- Machine clean-up can put every frame of a capture into a checked film before it thins the pictures (`film`), protect one take instead of a whole batch (`laneDepth`), and list folders over a size limit (`limitGB`) or in the wrong place (`expected`). See `docs/Collection.md`. One slow film or one large root cannot use up a whole pass (`filmMinutes`).
 
 ### Changed
 

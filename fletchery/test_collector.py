@@ -282,6 +282,21 @@ class FilmTest(Base):
         self.assertIn("does not match", result["thin"]["errors"][0])
         self.assertEqual(self.names(folder), before)
 
+    def test_a_slow_film_does_not_hold_up_the_others(self):
+        slow, quick = self.pictures("slow", 63), self.pictures("quick", 64)
+        real, before = frames.film_run, self.names(slow)
+
+        def film(run, deadline):
+            if run["path"] == slow:
+                raise subprocess.TimeoutExpired("ffmpeg", 1)
+            real(run, deadline)
+        with patch.object(frames, "film_run", side_effect=film) as made:
+            result = self.go(thin="on", film="on")
+        self.assertEqual([call.args[0]["path"] for call in made.call_args_list], [slow, quick])     # the shorter one first
+        self.assertEqual((self.names(slow), result["thin"]["stopped"]), (before, ""))
+        self.assertIn("took over 10 minutes", result["thin"]["errors"][0])
+        self.assertLess(len(self.names(quick)), 10)
+
     def test_unreadable_pictures_are_left(self):
         folder = self.film("a")      # not real PNG data
         before = self.names(folder)
@@ -668,6 +683,18 @@ class RunTest(Base):
                 patch.object(diskwatch.drives, "__defaults__", (usage,)), patch.object(collector.sys, "stdout", None):
             code = collector.run(profile, apply)
         return code, json.loads((self.tmp / "collection" / ("latest.json" if apply else "preview.json")).read_text())
+
+    def test_every_capture_root_gets_a_share_of_the_time(self):
+        seen, real = [], frames.collect
+
+        def look(*args, **more):
+            seen.append(more["deadline"] - time.monotonic())
+            return real(*args, **more)
+        with patch.object(frames, "collect", side_effect=look):
+            self.pass_(apply=False)
+        self.assertEqual(len(seen), 2)
+        self.assertAlmostEqual(seen[0], 15 * 60, delta=30)
+        self.assertAlmostEqual(seen[1], 30 * 60, delta=30)
 
     def test_both_drives_and_low_space_is_strict_only_where_it_is_low(self):
         roomy, tight = self.film("a", root=self.first), self.film("a", root=self.second)
