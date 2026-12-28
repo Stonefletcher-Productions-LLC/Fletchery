@@ -123,6 +123,11 @@ def needs_person(report):
     for name, drive in report["drives"].items():
         if drive.get("level") == "floor":
             found.append(f"{name} is below its floor. {drive['floor_action']}".strip())
+    for row in report.get("folders") or []:
+        if row.get("limit_bytes") and (row["bytes"] or 0) > row["limit_bytes"]:
+            found.append(f"{row['path']} ({row['owner']}) holds {diskwatch.gb(row['bytes'])}, over its limit of "
+                         f"{diskwatch.gb(row['limit_bytes'])}.")
+    found += [f"{path} is not one of the agreed folders. Its owner should move it." for path in report.get("strays") or []]
     return found
 
 
@@ -177,6 +182,10 @@ def run(profile, apply):
     except (OSError, ValueError, KeyError, TypeError) as exc:
         report["folders"] = []
         problems.append(f"Known folders: {exc}")
+    try:
+        report["strays"] = diskwatch.strays(places)
+    except (OSError, ValueError, TypeError) as exc:
+        problems.append(f"Drive tops: {exc}")
     report["seconds"] = {**seconds, "folder sizes": round(time.monotonic() - started)}
     parts = [freed_by_drive(p, places) for p in report["projects"].values()]
     report["freed_bytes"] = {"total": sum(p.get("freed_bytes") or 0 for p in report["projects"].values()),

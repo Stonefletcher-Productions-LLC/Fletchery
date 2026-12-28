@@ -14,7 +14,7 @@ import scratch
 
 GB = 2 ** 30
 HISTORY_LINES = 1000        # about 80 days of two-hourly runs
-DRIVE_KEYS = {"lowGB", "floorGB", "floorAction", "folders", "note"}
+DRIVE_KEYS = {"lowGB", "floorGB", "floorAction", "folders", "note", "expected"}
 
 
 def gb(size: float) -> str:
@@ -83,6 +83,32 @@ def drive_of(path, config) -> str:
     return max(found, key=len) if found else ""
 
 
+def strays(config: dict) -> list[str]:
+    """Folders at the top of a drive that its `expected` list does not name: work that was put in the wrong place."""
+    found = []
+    for drive, rule in config.items():
+        if "expected" not in rule:
+            continue
+        top = Path(drive + "\\" if drive.endswith(":") else drive)
+        found += [str(top / name) for name, (_, _, is_folder, link) in sorted(frames.listing(top).items())
+                  if is_folder and not link and not scratch._matches(name, rule["expected"])]
+    return found
+
+
+def spread(items) -> list[dict]:
+    """A path ending in /* stands for each folder in it, so a new project gets its row and limit by itself."""
+    found, named = [], {str(item["path"]).lower() for item in items}
+    for item in items:
+        path = str(item["path"])
+        if not path.endswith("/*"):
+            found.append(item)
+        elif os.path.isdir(path[:-2]):
+            found += [{**item, "path": f"{path[:-2]}/{name}", "owner": name}
+                      for name, (_, _, is_folder, link) in sorted(frames.listing(Path(path[:-2])).items())
+                      if is_folder and not link and f"{path[:-2]}/{name}".lower() not in named]
+    return found
+
+
 def known_folders(config: dict, state: Path, now: float, deadline: float) -> list[dict]:
     """Sizes of the folders the profile names. Each is measured about once a day (or every `everyHours`), the longest
     waiting first, until the time is up; in between the last size is shown."""
@@ -91,10 +117,11 @@ def known_folders(config: dict, state: Path, now: float, deadline: float) -> lis
     except (OSError, ValueError):
         cache = {}
     rows = []
-    items = [(drive, item) for drive, rule in config.items() for item in rule.get("folders") or []]
+    items = [(drive, item) for drive, rule in config.items() for item in spread(rule.get("folders") or [])]
     for drive, item in sorted(items, key=lambda i: cache.get(str(i[1]["path"]), {}).get("at", 0)):
         path, known = str(item["path"]), cache.get(str(item["path"]))
         row = {"path": path, "drive": drive, "owner": item.get("owner", ""), "policy": item.get("policy", ""),
+               "limit_bytes": int(float(item["limitGB"]) * GB) if "limitGB" in item else None,
                "bytes": None, "measured_at": None, "change_bytes": None, "error": ""}
         if known and now - known["at"] < float(item.get("everyHours", 24)) * 3600:
             row.update(bytes=known["bytes"], measured_at=scratch._iso(known["at"]), change_bytes=known.get("change"),
@@ -212,6 +239,8 @@ def summary(report: dict) -> list[str]:
                 lines.append(f"{name}: {what} would free {gb(ready)} but is report-only.")
             elif ready and waiting:
                 lines.append(f"{name}: {what} has {gb(ready)} ready but waits: {waiting}.")
+            elif ready and not report["apply"]:
+                lines.append(f"{name}: {what} would free {gb(ready)}.")
             if young:
                 lines.append(f"{name}: {what} could free {gb(young)} more once it is old enough.")
     lines += ["Needs a person: " + item for item in report["needs_person"]]

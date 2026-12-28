@@ -1,5 +1,6 @@
 """Machine collection: frames, build output, drives and the receipt. Temporary folders only; process lists are made up."""
 from collections import namedtuple
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -168,6 +169,17 @@ class FrameTest(Base):
         result = self.go(thin="on", view=lambda: late)
         self.assertEqual((len(self.names(folder)), len(result["thin"]["errors"])), (62, 1))
 
+    def test_a_deeper_lane_frees_the_other_takes_only(self):
+        one, two = self.film("captures/c25/one/a"), self.film("captures/c25/two/a")
+        c25 = self.root / "captures" / "c25"
+        for name, busy in ((one, (1, 0)), (c25 / "one" / "x.py", (1, 0)), (c25 / "tools" / "x.py", (0, 0)), (c25, (1, 1)),
+                           (c25.parent, (1, 1)), (self.root, (1, 1)), (c25 / "one-more", (0, 0))):
+            line = f'python "{str(name).replace(chr(92), "/").lower()}"'
+            result = self.go(act=False, thin="on", laneDepth=3, lines=[line])
+            self.assertEqual(tuple(int(self.status(result, f, "thin").startswith("busy")) for f in (one, two)), busy, line)
+        with self.assertRaises(ValueError):
+            self.go(thin="on", laneDepth=0)
+
     def test_hidden_programs_change_nothing_but_are_still_reported(self):
         folder = self.film("a")
         result = frames.collect({"root": str(self.root), "thin": "on"}, [], self.now, True, blind="cannot see git.exe")
@@ -229,6 +241,70 @@ class FrameTest(Base):
         self.assertFalse(result["scanned"])
         self.assertIn("time limit", result["thin"]["waiting"])
         self.assertEqual(len(self.names(folder)), 62)
+
+
+@unittest.skipUnless(PIL and importlib.util.find_spec("imageio_ffmpeg"), "Pillow and imageio-ffmpeg")
+class FilmTest(Base):
+    def pictures(self, name="a", count=62, first=3):
+        from PIL import Image, ImageDraw
+        folder = self.root / name
+        folder.mkdir(parents=True)
+        for i in range(first, first + count):
+            image = Image.new("RGB", (160, 90), (40, 80, 120))
+            ImageDraw.Draw(image).rectangle((i, 20, i + 30, 60), fill=(200, 160, 60))
+            image.save(folder / f"frame-{i:05}.png")
+        return folder
+
+    def test_every_frame_is_in_the_film_before_any_goes(self):
+        folder = self.pictures()
+        result = self.go(thin="on", film="on")
+        self.assertEqual(result["thin"]["errors"], [])
+        self.assertTrue((folder / frames.FILM).is_file())
+        self.assertIn("frame=   62", frames.ffmpeg(["-i", str(folder / frames.FILM), "-f", "null", "-"], 30).replace("frame= 62", "frame=   62"))
+        self.assertEqual(frames.shape([int(n[6:11]) for n in self.names(folder)]), "thinned")
+        self.assertEqual(self.status(self.go(thin="on", film="on"), folder, "thin"), "done")
+
+    def test_no_film_no_thinning(self):
+        folder = self.pictures()
+        before = self.names(folder)
+        with patch.object(frames, "ffmpeg", side_effect=RuntimeError("broken")):
+            result = self.go(thin="on", film="on")
+        self.assertIn("broken", result["thin"]["errors"][0])
+        self.assertEqual(self.names(folder), before)
+
+    def test_a_film_of_something_else_stops_it(self):
+        folder, other = self.pictures("a"), self.pictures("b", 70, 40)
+        self.go(thin="on", film="on", only=["b"])
+        (folder / frames.FILM).write_bytes((other / frames.FILM).read_bytes())
+        os.utime(folder / frames.FILM, (1, 1))
+        before = self.names(folder)
+        result = self.go(thin="on", film="on", only=["a"])
+        self.assertIn("does not match", result["thin"]["errors"][0])
+        self.assertEqual(self.names(folder), before)
+
+    def test_unreadable_pictures_are_left(self):
+        folder = self.film("a")      # not real PNG data
+        before = self.names(folder)
+        self.assertTrue(self.go(thin="on", film="on")["thin"]["errors"])
+        self.assertEqual(self.names(folder), before)
+
+
+class PlacesTest(Base):
+    def test_limits_and_misplaced_folders_are_named(self):
+        import collector
+        for name in ("Dev/One", "Dev/Two", "Surprise"):
+            (self.tmp / name).mkdir(parents=True)
+        (self.tmp / "Dev" / "One" / "big.bin").write_bytes(b"x" * 5000)
+        os.makedirs(self.tmp / "state")
+        drive = self.tmp.as_posix()
+        config = {drive: {"expected": ["dev", "captures", "state"], "folders": [
+            {"path": drive + "/Dev/*", "limitGB": 3000 / 2 ** 30}, {"path": drive + "/Dev/Two", "owner": "me"}]}}
+        rows = diskwatch.known_folders(config, self.tmp / "state", self.now, time.monotonic() + 30)
+        self.assertEqual({(Path(r["path"]).name, r["owner"]) for r in rows}, {("One", "One"), ("Two", "me")})
+        said = collector.needs_person({"projects": {}, "drives": {}, "folders": rows, "strays": diskwatch.strays(config)})
+        self.assertEqual(len(said), 2, said)
+        self.assertIn("/Dev/One (One) holds", said[0])
+        self.assertIn("Surprise is not one of the agreed folders", said[1])
 
 
 @unittest.skipUnless(PIL, "Pillow")
