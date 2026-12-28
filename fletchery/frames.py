@@ -5,6 +5,8 @@ reports, films, meshes) is counted at most. Each step has its own switch per roo
 
   convert  each BMP is written as a PNG beside it, read back from disk, compared pixel for pixel, and only then removed.
   thin     a complete run keeps its first frame, its last frame and every twelfth.
+  film     (with thin) before a run is thinned, every frame goes into all-frames.mp4 beside them. The film is decoded again
+           and compared with the frames; without a film that matches, nothing is thinned.
 
 A folder is left alone when it, or any folder above it, holds a .keep file; when a process or a queued job names it;
 when it changed too recently; or when it changes while it is being worked on. Links are never followed. Conversion needs
@@ -19,6 +21,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import subprocess
 import time
 
 import scratch
@@ -28,10 +31,13 @@ MARKER = "CONVERTED-TO-PNG.txt"
 MARKER_HEAD = "Fletchery converted BMP frames in this folder to PNG."
 TEMP = ".fletchery-tmp"
 STEP = 12
+FILM = "all-frames.mp4"
+FILM_PSNR = 32.0        # dB, average over the whole film against its frames
 SWITCH = ("off", "report", "on")
 LEAST_IDLE_HOURS = 8.0      # no profile, however short of space, may act on anything younger
 KEYS = {"root", "owner", "convert", "thin", "convertIdleHours", "thinIdleHours", "low", "minFrames", "convertMinutes",
-        "only", "hold", "skip", "queue", "gameHold", "note"}
+        "only", "hold", "skip", "queue", "gameHold", "note", "film",
+         "laneDepth"}
 
 
 class Changed(RuntimeError):
@@ -83,6 +89,16 @@ def names_whole(root: Path, lines) -> bool:
     """A command that names the root itself could be using anything in it."""
     spelled = re.escape(str(root).replace("\\", "/").rstrip("/").lower())
     return any(re.search(spelled + r"/?(?=$|[\s\"'])", line) for line in lines)
+
+
+def in_use(root: Path, folder: Path, rule: dict, lines) -> bool:
+    """Does a command name this folder, anything in its lane, or (as a whole) a folder above it? The lane is the folder
+    `laneDepth` levels under the root (usually 1): the takes of one job, which one of its programs may all be using."""
+    parts = folder.relative_to(root).parts
+    depth = min(len(parts), int(rule.get("laneDepth", 1)))
+    above = [root.joinpath(*parts[:n]) for n in range(depth)]
+    return any(names_whole(p, lines) for p in above) or scratch.named_by(folder, lines) or \
+        scratch.named_by(root.joinpath(*parts[:depth]), lines)
 
 
 def listing(folder: Path) -> dict:
@@ -158,8 +174,7 @@ def verdicts(run: dict, rule: dict, now: float, low: bool, lines, root: Path, be
     if run["held"]:
         return run["held"], run["held"]
     folder = run["path"]
-    lane = root / folder.relative_to(root).parts[0] if folder != root else root
-    if names_whole(root, lines) or scratch.named_by(folder, lines) or scratch.named_by(lane, lines):
+    if in_use(root, folder, rule, lines):
         return "busy: a process or queued job names it", "busy: a process or queued job names it"
     idle = max(0.0, now - run["newest"]) / 3600
     numbers = [f[0] for f in run["frames"]]
@@ -320,6 +335,64 @@ def convert_run(run: dict, pause, deadline: float, result: dict) -> None:
             result["runs"].append(str(folder))
 
 
+def ffmpeg(args: list, seconds: float) -> str:
+    """Runs ffmpeg at low priority and returns what it said. Raises when it fails or takes too long."""
+    import imageio_ffmpeg
+    done = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-nostdin", *args], capture_output=True,
+                          timeout=seconds, creationflags=0x08004000 if os.name == "nt" else 0)   # no window, below normal
+    said = done.stderr.decode("utf-8", "replace")
+    if done.returncode:
+        raise RuntimeError("ffmpeg failed: " + said.strip()[-160:])
+    return said
+
+
+def check_film(film: Path, source: list, count: int, seconds: float) -> None:
+    said = ffmpeg(["-i", str(film), *source, "-lavfi", "[0:v]settb=1/30,setpts=N,format=yuv420p[a];[1:v]settb=1/30,setpts=N,format=yuv420p[b];"
+                   "[a][b]psnr=shortest=0:eof_action=endall", "-fps_mode", "passthrough", "-f", "null", "-"], seconds)
+    alone = ffmpeg(["-i", str(film), "-map", "0:v", "-fps_mode", "passthrough", "-f", "null", "-"], seconds)
+    counts = [int((re.findall(r"frame=\s*(\d+)", text) or ["0"])[-1]) for text in (said, alone)]
+    match = re.search(r"PSNR.*average:(inf|[\d.]+)", said)
+    if counts != [count, count] or not match or float(match[1]) < FILM_PSNR:
+        raise RuntimeError(f"the film does not match its {count} frames (has {counts}, {match[1] if match else 'no'} dB)")
+
+
+def film_run(run: dict, deadline: float) -> None:
+    """Every frame of a complete run into one checked film beside them. Raises unless that film is there and right."""
+    folder, frames, film = run["path"], run["frames"], run["path"] / FILM
+    names = [f[1] for f in frames]
+    if shape([f[0] for f in frames]) != "complete":     # a thinning that was cut off: its film was checked before it began
+        if os.path.lexists(long(film)):
+            return
+        raise RuntimeError("frames are missing and there is no film")
+    if len({(len(n), n[-4:]) for n in names}) != 1:
+        raise RuntimeError("mixed frame names, so no film can be made")
+    digits, kind = len(names[0]) - 10, names[0][-4:]
+    source = ["-framerate", "30", "-start_number", str(frames[0][0]), "-i",
+              str(folder).replace("%", "%%") + os.sep + f"frame-%0{digits}d{kind}"]
+    before, temp = os.stat(long(folder)), folder / ("film" + TEMP + ".mp4")
+    left = lambda: max(30.0, deadline - time.monotonic())
+    if os.path.lexists(long(film)):
+        check_film(film, source, len(frames), left())
+        return
+    try:
+        make = lambda codec: ffmpeg(["-y", *source, "-frames:v", str(len(frames)), "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                                     *codec, "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(temp)], left())
+        try:        # the graphics card's own encoder: it leaves the processor to the work that is going on
+            make(["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "19", "-b:v", "0"])
+        except RuntimeError:
+            make(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-threads", "6"])
+        check_film(temp, source, len(frames), left())
+        for _, name, size, modified in frames:
+            unchanged(folder / name, size, modified)
+        # Our own work must not make the run look new.
+        os.utime(long(temp), ns=(before.st_mtime_ns, before.st_mtime_ns))
+        os.rename(long(temp), long(film))
+    finally:
+        if os.path.lexists(long(temp)):
+            os.unlink(long(temp))
+        os.utime(long(folder), ns=(before.st_atime_ns, before.st_mtime_ns))
+
+
 def thin_run(run: dict, begun: dict, save, result: dict) -> None:
     folder, frames = run["path"], run["frames"]
     expected = set(listing(folder))
@@ -386,8 +459,10 @@ def check_rule(rule: dict) -> None:
     unknown = set(rule) - KEYS
     if unknown:
         raise ValueError("Unknown capture setting: " + ", ".join(sorted(unknown)))
-    if any(rule.get(k, "off") not in SWITCH for k in ("convert", "thin")):
-        raise ValueError("convert and thin are off, report or on")
+    if any(rule.get(k, "off") not in SWITCH for k in ("convert", "thin")) or rule.get("film", "off") not in ("off", "on"):
+        raise ValueError("convert and thin are off, report or on; film is off or on")
+    if type(rule.get("laneDepth", 1)) is not int or rule.get("laneDepth", 1) < 1:
+        raise ValueError("laneDepth is a whole number from 1")
     if any(not isinstance(rule.get(k, []), list) for k in ("only", "skip")) or not isinstance(rule.get("hold", {}), dict):
         raise ValueError("only and skip are lists of folders; hold is folder and reason")
     for name, default in (("convertIdleHours", 24), ("thinIdleHours", 168)):
@@ -480,7 +555,16 @@ def collect(rule: dict, lines, now: float, act: bool, low: bool = False, blind: 
                 if name == "convert":
                     convert_run(run, lambda: queue_state(rule)[0] or game_state(rule, fresh), limit, step)
                 else:
+                    if rule.get("film", "off") == "on":
+                        film_run(run, limit)
+                        now_there = read_run(run["path"], listing(run["path"]), 0)
+                        if now_there["frames"] != run["frames"] or kept_above(run["path"]) or \
+                                in_use(root, run["path"], rule, [*view(), *queue_state(rule)[1]]):
+                            raise Changed("the folder came into use while its film was made")
+                        step["films"] = step.get("films", 0) + 1
                     thin_run(run, begun, save, step)
+            except subprocess.TimeoutExpired:
+                step["stopped"] = "time limit; it goes on next run"
             except scratch.Blind as exc:
                 step["stopped"] = str(exc)
             except (OSError, ValueError, RuntimeError, ImportError) as exc:
