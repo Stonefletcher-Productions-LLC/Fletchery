@@ -37,7 +37,7 @@ SWITCH = ("off", "report", "on")
 LEAST_IDLE_HOURS = 8.0      # no profile, however short of space, may act on anything younger
 KEYS = {"root", "owner", "convert", "thin", "convertIdleHours", "thinIdleHours", "low", "minFrames", "convertMinutes",
         "only", "hold", "skip", "queue", "gameHold", "note", "film",
-         "laneDepth"}
+         "laneDepth", "filmMinutes"}
 
 
 class Changed(RuntimeError):
@@ -463,6 +463,8 @@ def check_rule(rule: dict) -> None:
         raise ValueError("convert and thin are off, report or on; film is off or on")
     if type(rule.get("laneDepth", 1)) is not int or rule.get("laneDepth", 1) < 1:
         raise ValueError("laneDepth is a whole number from 1")
+    if not 0 < float(rule.get("filmMinutes", 10)) <= 120:
+        raise ValueError("filmMinutes is a number up to 120")
     if any(not isinstance(rule.get(k, []), list) for k in ("only", "skip")) or not isinstance(rule.get("hold", {}), dict):
         raise ValueError("only and skip are lists of folders; hold is folder and reason")
     for name, default in (("convertIdleHours", 24), ("thinIdleHours", 168)):
@@ -539,7 +541,10 @@ def collect(rule: dict, lines, now: float, act: bool, low: bool = False, blind: 
         if not act or step["mode"] != "on" or step["waiting"]:
             continue
         limit = min(deadline, time.monotonic() + float(rule.get("convertMinutes", 10)) * 60) if name == "convert" else deadline
-        for run in sorted((r for r in runs if r[name] == "ready"), key=lambda r: r["newest"]):
+        # Films take time: the short ones first, so that a few long ones cannot use up every pass.
+        filmed = name == "thin" and rule.get("film", "off") == "on"
+        for run in sorted((r for r in runs if r[name] == "ready"),
+                          key=lambda r: (len(r["frames"]) if filmed else 0, r["newest"])):
             if step["stopped"] or time.monotonic() >= limit:
                 step["stopped"] = step["stopped"] or "time limit; it goes on next run"
                 break
@@ -555,8 +560,8 @@ def collect(rule: dict, lines, now: float, act: bool, low: bool = False, blind: 
                 if name == "convert":
                     convert_run(run, lambda: queue_state(rule)[0] or game_state(rule, fresh), limit, step)
                 else:
-                    if rule.get("film", "off") == "on":
-                        film_run(run, limit)
+                    if filmed:
+                        film_run(run, min(limit, time.monotonic() + float(rule.get("filmMinutes", 10)) * 60))
                         now_there = read_run(run["path"], listing(run["path"]), 0)
                         if now_there["frames"] != run["frames"] or kept_above(run["path"]) or \
                                 in_use(root, run["path"], rule, [*view(), *queue_state(rule)[1]]):
@@ -564,7 +569,11 @@ def collect(rule: dict, lines, now: float, act: bool, low: bool = False, blind: 
                         step["films"] = step.get("films", 0) + 1
                     thin_run(run, begun, save, step)
             except subprocess.TimeoutExpired:
-                step["stopped"] = "time limit; it goes on next run"
+                if time.monotonic() >= limit:
+                    step["stopped"] = "time limit; it goes on next run"
+                else:
+                    step["errors"].append(f"{run['path']}: its film took over {rule.get('filmMinutes', 10):g} minutes; nothing "
+                                          "was thinned and it is tried again next run")
             except scratch.Blind as exc:
                 step["stopped"] = str(exc)
             except (OSError, ValueError, RuntimeError, ImportError) as exc:

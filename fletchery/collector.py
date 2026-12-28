@@ -67,7 +67,9 @@ def collect(policy, state, apply, low=lambda path: False, deadline=None, unreada
         for number, rule in enumerate(rules):
             root = str(rule.get("root", "")) if isinstance(rule, dict) else ""
             try:
-                extra = {"state": state if action else None, "deadline": deadline} if module is frames else {}
+                # The time that is left is shared out, so that the first root cannot leave the others without a turn.
+                mine = None if deadline is None else time.monotonic() + (deadline - time.monotonic()) / (len(rules) - number)
+                extra = {"state": state if action else None, "deadline": mine} if module is frames else {}
                 done = module.collect(rule, lines, now, action, low=low(root), blind=blind, view=view, **extra)
             except Exception as exc:    # one bad rule or root must not stop the others
                 done = {"root": root or f"rule {number + 1}", "error": f"{type(exc).__name__}: {exc}"[:400]}
