@@ -109,6 +109,9 @@ of using `-New`. If the queue cannot tell whether the machine is free, it starts
   game: [BUILDS.md](docs/BUILDS.md). Add a machine:
   [MACHINES.md](docs/MACHINES.md). A machine can be turned off with one button, and a laptop may
   [come and go](docs/MACHINES.md#a-machine-that-comes-and-goes).
+- **Checks** go to whichever of your machines is free: `python -m fletchery submit --project Harbor --kind Tests --wait` on any of
+  them runs a pushed commit's tests elsewhere and gives back the log and exit code, split over machines with `--parts`:
+  [BUILDS.md](docs/BUILDS.md#checks-send-a-test-to-any-free-machine).
 - **What a machine is doing** comes from a small reporter you install on it: [PORTAL.md](docs/PORTAL.md#each-machine-reports).
 - **A local runner** in [`runner/`](runner/README.md) can run a repository's workflows on your PC without GitHub's
   runners. Those jobs run as you, so read its warning first.

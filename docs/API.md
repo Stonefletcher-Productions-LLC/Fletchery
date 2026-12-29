@@ -151,6 +151,17 @@ the profile's own project. How a machine builds something is never in an answer.
 | `/api/builds/cancel`, `/now`, `/retry` | `id` |
 | `/api/builds/folder` | `id`: opens the build's folder on the PC. Only from the window |
 
+## Checks
+
+What `python -m fletchery submit` uses on the PC ([BUILDS.md](BUILDS.md#checks-send-a-test-to-any-free-machine)). The POSTs take the same checks as
+every control.
+
+| Path | |
+|---|---|
+| `POST /api/jobs/submit` | `project`, `kind`, `sha`, and as needed `repo`, `ref`, `only`, `parts`, `after` (job numbers), `machine`. Answers `jobs` and `waits` (why the first one has not started) |
+| `POST /api/jobs/cancel`, `/retry` | `id` |
+| `GET /api/jobs/read?id=&offset=` | Only on the window's port: `job`, `log` from that byte on, `next`, `more`, `waits`. For a project that shows only a summary: its state and exit code, `private: true` and no log |
+
 ## The page's switches
 
 `GET /api/summary` has `automation`: the automatic repairs `recheck`, `unjam` and `requeue`, each with `enabled` and

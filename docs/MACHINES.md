@@ -33,6 +33,7 @@ every machine.
 |---|---|
 | `package` | a build of the profile's own Unreal project: Stop-JobProcesses, ResetContentWorkspace, `Build.ps1` and `BuildContent.ps1` (or `NodeTests.ps1` Full when Full tests is ticked), `Package.ps1 -Version <v> -Out <buildsDir>\<Name>-<v>`, then the same clean-up |
 | `build` | a build of one game and kind from the machine's own `projects`, with the commands written there: [BUILDS.md](BUILDS.md) |
+| `machine-check` | a check of one project, with the commands written in the machine's own `projects`: only a log and an exit code ([BUILDS.md](BUILDS.md#checks-send-a-test-to-any-free-machine)) |
 | `checkout-only` | fetch and check out the commit, print it (a connection test) |
 
 A `package` job needs the labels `os:windows` and `role:cook`, any in `workers.builds.nodeLabels` (for example
@@ -41,7 +42,11 @@ A machine runs one job at a time, oldest first. A job whose machine stops answer
 then marked lost ([below](#when-a-machine-disappears-during-a-job)). **Stop** on a running job ends its whole process tree at the machine's next heartbeat (within a
 minute). Logs are kept in `<state>\job-logs` (50 MB per job); the **Log** link on a build opens it.
 
-PR checks, test runs and merges are GitHub Actions jobs on your self-hosted runners now; Fletchery shows them on the Work
+**Which machine gets a job:** machines ask for work, so the first fitting one that asks gets it. One whose processor is at 85%
+or more is passed over while another fitting machine that is online, free and at least 20 points calmer could take the job.
+That lasts until the job has been ready for 60 seconds; then whoever asks gets it. A job that only one machine can do never waits.
+
+PR checks and merges are GitHub Actions jobs on your self-hosted runners now; Fletchery shows them on the Work
 list but does not run them.
 
 ## Builds
@@ -60,6 +65,22 @@ Profile (optional, `workers` block): `"builds": {"outDir": "D:\\Builds", "engine
 "driveKeep": 2}}`. `publish` uploads each finished build to a pre-release on the project repository (keeping the newest
 `keep`) and, with `driveRemote`, to Google Drive with `rclone` (keeping `driveKeep`). The download instructions name `Windows\<game name>.exe` (`<profile name>` for the profile's own project); `"executable"` in `publish` names
 another program. With `projects`, each game has its own `publish` and the one above is not used.
+
+## Checks from another machine
+
+An agent on a build machine can send checks to the others, with that machine's own key. This is off until the profile names
+the machine: `"machines": {"submitFrom": ["LAPTOP"]}`. A machine in that list may only
+
+- send kinds that are checks, as a project, a kind and plain values, for one exact commit;
+- have 50 unfinished jobs in the line;
+- read and cancel the jobs it sent itself.
+
+What runs is still only what the taking machine's own settings say. Whoever holds the key of a listed machine can make your other
+machines run the checks they offer on any commit those repositories have, so list only machines you trust with that.
+
+Copy `submit.py` and `agent_status.py` beside `node_worker.py`, and run `python agent_status.py setup --config <worker's JSON
+file>` once if you have not ([AGENT-PRESENCE.md](AGENT-PRESENCE.md)). Then `python submit.py --project Harbor --kind Tests --wait` and
+`python submit.py jobs status <id>` work in any checkout there. `--config <file>` does the same without `setup`.
 
 ## Pausing machines
 
@@ -261,6 +282,9 @@ On the PC, in the profile: `workers.portal.live.people` (names in "needs-..." la
 `Windows\<profile name>.exe`, and `workers.machines.allowPrivateNetwork` when `listen` is not a Tailscale address.
 `workers.heavyLeaseFile` is no longer read: the queue is named per machine.
 
+Worker version 14 adds checks (`"check": true`). Fletchery on the PC, too, must know them: an older one sees such a kind as a
+build, and the worker refuses that build.
+
 Worker version 13 adds `holdFile`, `comesAndGoes`, `workOnBattery` and `"repeat": false`, and stops a job that was given to
 another machine. An older worker still gets no work while its machine is off, and its late results are refused the same
 way.
@@ -298,6 +322,9 @@ chunk. Limits apply to the request body in bytes.
 | `/v1/result` | `job_id, run, exit_code, summary, result` (the result JSON) | `ok` |
 | `/v1/upload` | a finished build, in 4 MiB chunks (only for the machine's own `package` or `build` job) | `ok` |
 | `/v1/assets/list`, `/v1/assets/read` | the shared asset folders (above) | files, or one chunk |
+| `/v1/jobs/submit` | `project, kind, sha`, and as needed `repo, ref, only, parts, after, machine`. Only for machines in `submitFrom` (403) | `jobs`, `waits` |
+| `/v1/jobs/read` | `id, offset`: a job this machine sent (else 404) | `job`, `log` from that byte on, `next` offset, `more`, `waits` |
+| `/v1/jobs/cancel` | `id`, the same | `state` |
 | `/v1/report` | what the machine is doing, from `reporter.py` | `ok` |
 
 `run` is the run number that came with the job. A call for a job the machine no longer has is answered with HTTP 409.
