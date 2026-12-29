@@ -22,6 +22,7 @@ What changed in each [release](https://github.com/Stonefletcher-Productions-LLC/
 
 ### Fixed
 
+- A machine whose queue has an empty hold record no longer looks free.
 - The PC no longer stays taken when a queue `run` is killed together with everything around it: the next run clears that hold even while an unrelated program names the job's folder (#359). `docs/QUEUE.md` says how to start a job that outlives its shell.
 - The test of a waiting run's place in the line no longer fails at random (#357).
 

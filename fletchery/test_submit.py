@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -754,8 +755,23 @@ class EndToEndTests(Base):
                              capture_output=True, text=True, encoding="utf-8", timeout=180, stdin=subprocess.DEVNULL)
         return out.returncode, out.stdout, out.stderr
 
-    def test_the_whole_way(self):
-        tests = ("submit", "--project", "Harbor", "--kind", "Tests")
+    TESTS = ("submit", "--project", "Harbor", "--kind", "Tests")
+
+    def let_go_after(self, job_id):
+        """Let the machines take work again once this job is in the line and its sender has had a moment to read where it stands."""
+        def watch():
+            until = time.monotonic() + 170
+            while self.m.job(job_id) is None and time.monotonic() < until:
+                time.sleep(0.1)
+            time.sleep(1)
+            self.m.set_held(False)
+        t = threading.Thread(target=watch, daemon=True)
+        t.start()
+        self.addCleanup(t.join, 5)
+
+    # Each test has its own backend and workers, so they can run side by side (python -m pytest file::class::test).
+    def test_parts_land_on_both_machines_and_a_failing_check_says_so(self):
+        tests = self.TESTS
         with self.subTest("two parts land on both machines"):
             code, out, err = self.cli(*tests, "--parts", "2", "--wait")
             self.assertEqual(code, 0, out + err)
@@ -772,22 +788,33 @@ class EndToEndTests(Base):
             self.assertIn("FAIL  Suite 1/1 (1s)", err)
             got = json.loads(out)
             self.assertEqual((got["exit"], got["jobs"][0]["state"], got["jobs"][0]["summary"]), (1, "failed", "Check 2 of 2 failed (exit 1)"))
-            failed = got["jobs"][0]["id"]
+
+    def test_a_job_waits_for_others(self):
+        tests = self.TESTS
         with self.subTest("after"):
+            failed = json.loads(self.cli(*tests, "--only", "broken", "--wait", "--json")[1])["jobs"][0]["id"]
             code, out, err = self.cli(*tests, "--after", str(failed))
             self.assertEqual((code, out), (2, ""))
             self.assertIn(f"Job {failed} failed", err)
+            self.m.set_held(True)           # no job may end before the one that waits for it is in the line, however slow this PC is
             first = json.loads(self.cli(*tests, "--parts", "2", "--json")[1])["jobs"]
             ids = ",".join(str(j["id"]) for j in first)
+            self.let_go_after(first[-1]["id"] + 1)
             code, out, err = self.cli(*tests, "--after", ids, "--wait")
             self.assertEqual(code, 0, out + err)
             self.assertIn(f"waits for job {ids.replace(',', ', ')}", err)
             last = self.m.job(first[-1]["id"] + 1)
             self.assertTrue(all(self.m.job(j["id"])["finished"] <= last["started"] for j in first))
+            self.m.set_held(True)
             one = json.loads(self.cli(*tests, "--parts", "2", "--only", "broken", "--json")[1])["jobs"][0]["id"]
+            self.let_go_after(one + 2)
             code, out, err = self.cli(*tests, "--after", str(one), "--wait")
             self.assertEqual(code, 130, out + err)
             self.assertIn(f"job {one}, which it waited for, failed", err)
+
+    def test_every_other_ending(self):
+        tests = self.TESTS
+        self.assertEqual(self.cli(*tests, "--wait")[0], 0)
         with self.subTest("nothing was tested"):
             self.assertEqual(self.cli(*tests, "--only", "nothing", "--wait")[0], 2)
             code, out, err = self.cli("submit", "--project", "Harbor", "--kind", "Missing", "--wait")
@@ -804,6 +831,10 @@ class EndToEndTests(Base):
             self.assertEqual(self.cli("jobs", "cancel", str(job))[0], 0)
             code, out, err = self.cli("jobs", "status", str(job), "--wait")
             self.assertEqual(code, 130, out + err)
+
+    def test_from_another_machine_and_refusals(self):
+        tests = self.TESTS
+        self.assertEqual(self.cli(*tests)[0], 0)        # job 1 is this PC's
         with self.subTest("from another machine, with its own key"):
             two, one = ("--config", str(self.root / "NODE-02.json")), ("--config", str(self.root / "NODE-01.json"))
             code, out, err = self.cli(*tests, "--wait", via=two)
