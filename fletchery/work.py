@@ -28,6 +28,7 @@ from pathlib import Path
 import devwatch
 import localjobs
 import runlog
+import share
 import rules
 import stuck
 import workhist
@@ -1310,7 +1311,8 @@ class Work:
         self.watch = workhist.Watch(clock)
         self.handled = workhist.Handled(folder / "handled.json" if folder else None, self.log, clock)
         self.privacy = Privacy(conf.get("detail"), conf.get("projects"), self.log)
-        self.local = local or localjobs.LocalJobs(conf.get("localJobs"), self.log, clock, display=live.display if live else None)
+        self.local = local or localjobs.LocalJobs(conf.get("localJobs"), self.log, clock, display=live.display if live else None,
+                                                   shares=share.jobs)
         self.logs = runlog.RunLogs(live.gh, clock) if live else None
         self._lock = threading.Lock()
         self._cards: dict[str, Card] = {}

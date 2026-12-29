@@ -99,6 +99,15 @@ It works without the rest of Fletchery. If tools on the machine already share a 
 of using `-New`. If the queue cannot tell whether the machine is free, it starts nothing. Details:
 [QUEUE.md](docs/QUEUE.md).
 
+A long batch that should not have the whole PC takes a share of its processor instead. It waits until enough of the
+background threads are free, and Windows holds it to its share, whatever the program itself does
+([more](docs/QUEUE.md#a-share-of-the-cpu)):
+
+```powershell
+$Fletchery = "$env:LOCALAPPDATA\Programs\Fletchery\fletchery\cli.py"
+python $Fletchery share --threads 4 --title "Catalogue renders" --project Harbor -- python render.py
+```
+
 ## Your machines and GitHub-hosted runners
 
 - **GitHub Actions jobs** go where their `runs-on` labels send them, to GitHub's machines or to your self-hosted

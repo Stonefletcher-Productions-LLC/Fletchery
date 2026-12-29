@@ -14,6 +14,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).parent))
 import devwatch  # noqa: E402
 import localjobs  # noqa: E402
+import share  # noqa: E402
 import runlog  # noqa: E402
 import stuck  # noqa: E402
 import work  # noqa: E402
@@ -788,6 +789,19 @@ class Local(Base):
         self.assertEqual((j["facts"]["artifacts"], [a["id"] for a in j["actions"]]), (["harbor.mp4"], []))
         self.assertEqual([(s["id"], s["hasLog"]) for s in j["steps"]], [("load", False), ("shoot", True)])
         self.assertEqual(self.w.job_log_tail(r["id"], "shoot", 3)["lines"], ["[a folder]", "token=[hidden]", "frame 2"])
+
+    def test_shares_of_the_cpu_are_rows_too(self):
+        self.assertIs(work.Work(self.live, conf={"localJobs": {"dir": str(self.dir)}}).local.shares, share.jobs)
+        base = {"v": 1, "source": "cpu-share", "project": "Harbor", "kind": "batch", "lane": "light", "machine": "TIDE-01", "updatedAt": at(0),
+                "queuedAt": at(300), "pid": 5, "pidStartedAt": at(300)}
+        jobs = [{**base, "id": "a", "title": "Renders", "state": "running", "startedAt": at(290),
+                 "steps": [{"id": "share", "name": "4 of 5 background threads", "state": "running", "started": at(290)}]},
+                {**base, "id": "b", "title": "Tides", "state": "waiting", "waitingFor": {"reason": "2 free threads, behind Renders (4)", "position": 1, "since": at(300)}}]
+        self.make()
+        self.w.local.shares = lambda now, kept: jobs
+        rows = {r["title"]: r for r in self.rows()}
+        self.assertEqual({t: (r["state"], r["step"], r["group"]) for t, r in rows.items()},
+                         {"Renders": ("running", "4 of 5 background threads", "running"), "Tides": ("waiting", "2 free threads, behind Renders (4)", "waiting")})
 
     def test_a_state_file_outlives_its_process(self):
         self.put()
