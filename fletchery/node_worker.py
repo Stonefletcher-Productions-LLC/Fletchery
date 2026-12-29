@@ -572,7 +572,8 @@ def _program(name: str, ws: Path) -> str:
     any other is looked up on PATH, which also finds npm.cmd."""
     if ("/" in name or "\\" in name) and not os.path.isabs(name):
         return str(ws / name)
-    return shutil.which(name) or name
+    found = shutil.which(name)      # relative when it is in the folder this worker runs in, but the command runs in the checkout
+    return os.path.abspath(found) if found else name
 
 
 def is_link(path) -> bool:

@@ -742,6 +742,11 @@ class WorkerTests(unittest.TestCase):
         finally:
             node_worker.Job.take_turn = real
 
+    def test_a_program_beside_the_worker_is_named_in_full(self):
+        """Windows also looks in the current folder, and answers with a path from there. The command runs somewhere else."""
+        with patch.object(node_worker.shutil, "which", return_value=os.path.join(".", "tool.exe")):
+            self.assertEqual(node_worker._program("tool", Path("elsewhere")), os.path.abspath("tool.exe"))
+
     def test_the_program_is_looked_up_never_a_shell_line(self):
         plan = {"project": {"cfg": {"engine": "E"}}, "version": "1.0", "tests": False, "kind": {"tests": [], "commands": [["./gradlew.bat", "a b & c", "{version}"], ["git", "x"]]}}
         steps = node_worker.build_steps(plan, Path("ws"), Path("out"), SHA)
