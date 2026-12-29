@@ -270,7 +270,7 @@ class Portal:
     action gets `_from` in its data: "the window" or "the phone (<login>)", for the activity log."""
 
     def __init__(self, status_fn, conf: dict, state_dir=None, log=None, repo: str = "", host: str = "127.0.0.1",
-                 desktop_port: int = 0, actions: dict | None = None, job_log=None, layout=None, accounts=None):
+                 desktop_port: int = 0, actions: dict | None = None, job_log=None, job_read=None, layout=None, accounts=None):
         self.status_fn = status_fn
         self.conf = conf
         self.port = int(conf.get("port") or 0)
@@ -278,6 +278,7 @@ class Portal:
         self.desktop_port = int(desktop_port or 0)
         self.actions = dict(actions or {})
         self.job_log = job_log
+        self.job_read = job_read   # (job id, log offset) -> a job's state and the log from there on (submit.py)
         self.accounts = accounts
         self.layout = layout       # layout.Layout: where the cards sit (GET/POST /api/layout)
         self.host = host
@@ -352,10 +353,11 @@ class Portal:
                                   "kinds": [{**k, "text": k["text"] if k["can"] else off} for k in p["kinds"]]} if allowed else
                                  {"why": "It shows only a summary here, so it is not built from this page."})})
         out["builds"] = [x for x in out["builds"] if not hides(x)[0]]
-        out["jobs"] = [j for j in out["jobs"] if not self._game(j["project"], "", status)[0]]
+        repos = {j.get("id"): j.get("repo") for j in self._jobs(status)}
+        out["jobs"] = [j for j in out["jobs"] if not self._game(j["project"], repos.get(j["id"]), status)[0]]
         out["games"] = [p for p in out["games"] if not self._game(p["name"], p["repo"], status)[0]]
         for m in out["machines"]:
-            if m["job"] and self._game(m["job"]["project"], "", status)[0]:
+            if m["job"] and self._game(m["job"]["project"], repos.get(m["job"]["id"]), status)[0]:
                 m["job"] = None
         return rows, games
 
@@ -446,6 +448,20 @@ class Portal:
         except work.Unknown as e:
             return 404, {"error": str(e.args[0])}
 
+    def read_job(self, query: str) -> tuple[int, dict]:
+        """`/api/jobs/read?id=&offset=`: how a job that was sent with submit.py goes, for this PC only."""
+        q = {k: v[0] for k, v in parse_qs(query).items()}
+        try:
+            out = self.job_read(int(q.get("id", "0")), int(q.get("offset", "0")))
+        except LookupError as e:
+            return 404, {"error": str(e.args[0])}
+        except (ValueError, OverflowError):
+            return 400, {"error": "id and offset are numbers"}
+        j = out["job"]
+        if self.privacy and self._game(j["project"], j["repo"] if j["project"] else "", self.status_fn() or {})[0]:
+            return 200, {"job": {k: j[k] for k in ("id", "state", "exit_code", "machine")}, "log": "", "next": 0, "more": False, "waits": "", "private": True}
+        return 200, out
+
     @staticmethod
     def _jobs(status: dict) -> list:
         m = status.get("machines") or {}
@@ -469,16 +485,22 @@ class Portal:
             return False
         if path.startswith(("/api/builds/", "/api/jobs/")):
             status = self.status_fn() or {}
-            if path == "/api/builds/add":
-                project, repo = data.get("project"), ""
+            if path in ("/api/builds/add", "/api/jobs/submit"):
+                project, repo = data.get("project"), data.get("repo") if path == "/api/jobs/submit" else ""
             else:
                 rows = (status.get("builds") or {}).get("builds") if path.startswith("/api/builds/") else self._jobs(status)
                 row = next((x for x in rows or [] if str(x.get("id")) == str(data.get("id"))), {})
+                if not row and path.startswith("/api/jobs/") and self.job_read is not None:     # older than what the page lists
+                    try:
+                        row = self.job_read(int(data.get("id") or 0), 0)["job"]
+                    except (LookupError, TypeError, ValueError, OverflowError):
+                        pass            # the control itself says what is wrong with the number
                 project, repo = row.get("project") or (row.get("params") or {}).get("project"), row.get("repo")
             hidden, allowed = self._game(str(project or ""), str(repo or ""), status)
             if hidden:
                 # Only what the profile allows, and nothing else that names a private project with it.
-                return not allowed or self.privacy.mentions({k: v for k, v in data.items() if k not in ("_from", "project")})
+                named = ("_from", "project", "repo") if path == "/api/jobs/submit" else ("_from", "project")
+                return not allowed or self.privacy.mentions({k: v for k, v in data.items() if k not in named})
         elif path.startswith(("/api/merge/", "/api/automation")) and self.main_hidden():
             return True
         elif path == "/api/alerts/handled" and self.work is not None and data.get("why") is not None:
@@ -689,6 +711,8 @@ class Portal:
                     if not desktop:
                         text = _scrub(text)   # folder paths stay on this PC
                     return self._send(200, text.encode("utf-8"), "text/plain; charset=utf-8")
+                if path == "/api/jobs/read" and desktop and portal.job_read is not None:
+                    return self._json(*portal.read_job(parts.query))
                 if path == "/api/github/accounts":
                     may, _ = portal.can_act(self.headers, port, path)
                     if not may or portal.accounts is None:

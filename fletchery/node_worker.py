@@ -45,6 +45,9 @@ game and a kind; the commands, folders and settings are the ones written here, a
 A command is a list of arguments, never one line of text, and may use {version}, {out}, {sha}, {engine} and
 {checkout} (this game's checkout). "repeat": false: when this machine disappears in the middle of it, the build is not started
 again by itself but waits for a person. For commands that do more than make files.
+A kind with "check": true makes no files: its result is the exit code and the log (docs/BUILDS.md, "Checks"). An agent on
+any machine starts one with submit.py. Its commands may also use {only}, {part} and {parts}, never {out} or {version}:
+    {"name": "Tests", "check": true, "commands": [["python", "tests.py", "--filter={only}", "--shard={part}/{parts}"]]}
 
 Asset folders: the PC shares workers.machines.assetRoots (folders a project's imports read by absolute path). The worker
 mirrors them before every import job, and also when it starts and every ASSET_IDLE_SECONDS while idle, so a new node
@@ -87,7 +90,8 @@ except ImportError:
     raise SystemExit("node_worker.py needs machine_queue.py, FletcheryQueue.psm1 and fletchery-queue.ps1 beside it "
                      "(docs/MACHINES.md): without them it cannot share this machine safely") from None
 
-VERSION = "13"  # 13: names its run of a job in all it sends, and stops when the job was taken back from it; "holdFile",
+VERSION = "14"  # 14: kinds that only check something ("check": true), sent from any machine with submit.py;
+                # 13: names its run of a job in all it sends, and stops when the job was taken back from it; "holdFile",
                 #     "comesAndGoes", "workOnBattery" and a kind's "repeat"; no idle chores while it is off or on battery;
                 # 12: builds any game its own config lists under "projects" and says which ones; light builds run beside
                 #     the queue; checks for free disk space first;
@@ -122,6 +126,13 @@ ANY_VERSION = re.compile(r"^(0|[1-9]\d{0,5})(\.(0|[1-9]\d{0,5})){0,3}$")
 BUILD_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._'&+()-]{0,59}$")
 SLOT = re.compile(r"\{([A-Za-z_]+)\}")
 SLOTS = {"version", "out", "sha", "engine", "checkout"}
+# A kind that only checks something (the `machine-check` recipe). What a job may put in its commands: a test filter whose
+# characters mean nothing to cmd.exe, which reads the arguments of a .cmd or .bat program again, and which part of how many.
+CHECK = "machine-check"
+CHECK_SLOTS = {"sha", "engine", "checkout", "only", "part", "parts"}
+CHECK_MINUTES = 120
+FILTER = re.compile(r"(?!.*\.\.)(?![-/ ])[A-Za-z0-9 ._/:;-]{1,120}(?<! )", re.ASCII)
+PART = re.compile(r"[1-9][0-9]?", re.ASCII)
 MIN_FREE_GB = {True: 30, False: 5}     # free space a heavy or a light build needs before it starts ("minFreeGB")
 WINDOWS = os.name == "nt"
 BELOW_NORMAL = 0x00004000
@@ -368,6 +379,42 @@ def _commands(value, what: str, slots=SLOTS) -> list[list[str]]:
     return value
 
 
+INTERPRETER = re.compile(r"(powershell|pwsh|cmd|sh|bash|dash|zsh|pythonw?[0-9.]*|py|node|perl|ruby)(\.exe)?")
+INLINE = re.compile(r"-[a-z]*c|-command|-e|--eval|-p|--print|/[ck]")
+
+
+def _runs_filter(command: list[str]) -> bool:
+    """Would {only} land in text that a shell or an interpreter runs as code? There a plain `;` starts a new command, so a
+    job could choose what runs. PowerShell runs everything after its options, unless they name a script with -File."""
+    reads = powershell = False
+    before = ""
+    for a in (a.lower() for a in command):
+        if "{only}" in a and (powershell or reads and INLINE.fullmatch(before)):
+            return True
+        name = re.split(r"[/\\]", a)[-1]
+        if INTERPRETER.fullmatch(name):
+            reads, powershell = True, name.startswith(("powershell", "pwsh"))
+        elif a in ("-file", "-f") or a == "-m" and not powershell:
+            reads = powershell = False
+        elif not a.startswith(("-", "/")) and not INLINE.fullmatch(before):
+            reads = False           # its script: what follows are plain arguments
+        before = a
+    return False
+
+
+def read_check(what: str, k: dict, commands: list) -> dict:
+    """What is special about a kind that only checks: {"only", "parts"}, whether its commands take a filter and a part."""
+    for key in ("output", "testCommands"):
+        if k.get(key):
+            raise ValueError(f"{what}: a check makes no files and has no extra tests, so it takes no `{key}`")
+    used = {name for c in commands for a in c for name in SLOT.findall(a)}
+    if ("part" in used) != ("parts" in used):
+        raise ValueError(f"{what}: use {{part}} and {{parts}} together, or every part checks the same")
+    if any(map(_runs_filter, commands)):
+        raise ValueError(f"{what}: {{only}} would be run as code there; give it to a script or program as an argument of its own")
+    return {"only": "only" in used, "parts": "part" in used}
+
+
 def read_project(cfg: dict, entry) -> dict:
     """One entry of "projects", checked: {"name", "repo", "cfg" (this worker's config for its checkout), "keep",
     "submodules", "lfs", "kinds": {name: {...}}}. ValueError says what is wrong with it."""
@@ -398,26 +445,31 @@ def read_project(cfg: dict, entry) -> dict:
         what = f"{name} {k['name']}"
         if k["name"] in kinds:
             raise ValueError(f"{what}: listed twice")
+        check = k.get("check", False)
+        if not isinstance(check, bool):
+            raise ValueError(f"{what}: `check` is true or false")
         env = k.get("env") or {}
         if not isinstance(env, dict) or any(not re.match(r"^[A-Za-z_][A-Za-z0-9_]{0,80}$", str(e)) or not isinstance(v, str)
-                                            or set(SLOT.findall(v)) - SLOTS for e, v in env.items()):
+                                            or set(SLOT.findall(v)) - (SLOTS & CHECK_SLOTS if check else SLOTS) for e, v in env.items()):
             raise ValueError(f"{what}: `env` is an object of texts")
         output = k.get("output") or []
         if not isinstance(output, list) or any(not isinstance(o, str) or not _inside(o) for o in output):
             raise ValueError(f"{what}: `output` lists files or folders inside the checkout")
-        commands = _commands(k.get("commands"), f"{what}: `commands`")
+        commands = _commands(k.get("commands"), f"{what}: `commands`", CHECK_SLOTS if check else SLOTS)
         if not commands:
             raise ValueError(f"{what}: `commands` is empty")
-        if not output and not any("{out}" in a for c in commands for a in c) and not any("{out}" in v for v in env.values()):
+        takes = read_check(what, k, commands) if check else {}
+        if not check and not output and not any("{out}" in a for c in commands for a in c) and not any("{out}" in v for v in env.values()):
             raise ValueError(f"{what}: say where the files go: use {{out}} in a command, or list them in `output`")
         if not own["engine"] and any("{engine}" in a for c in [*commands, *(k.get("testCommands") or [])] for a in c):
             raise ValueError(f"{what}: it uses {{engine}}, but no `engine` folder is set")
-        heavy = k.get("heavy") is not False
-        free, limit = k.get("minFreeGB", MIN_FREE_GB[heavy]), k.get("timeoutMinutes", 1440)
+        heavy = k.get("heavy", not check) is not False
+        free, limit = k.get("minFreeGB", MIN_FREE_GB[heavy]), k.get("timeoutMinutes", CHECK_MINUTES if check else 1440)
         if any(isinstance(n, bool) or not isinstance(n, (int, float)) or n < 0 for n in (free, limit)):
             raise ValueError(f"{what}: `minFreeGB` and `timeoutMinutes` are numbers")
         kinds[k["name"]] = {"name": k["name"], "commands": commands, "tests": _commands(k.get("testCommands") or [], f"{what}: `testCommands`"),
-                            "env": env, "output": output, "heavy": heavy, "repeat": k.get("repeat") is not False, "free": float(free), "timeout": float(limit) or 1440.0}
+                            "env": env, "output": output, "heavy": heavy, "repeat": k.get("repeat") is not False, "free": float(free), "timeout": float(limit) or 1440.0,
+                            "check": check, "takes": takes}
     if not kinds:
         raise ValueError(f"{name}: it has no kinds")
     return {"name": name, "repo": repo_name(url), "cfg": own, "keep": keep, "submodules": entry.get("submodules") is True,
@@ -444,15 +496,16 @@ def read_projects(cfg: dict) -> tuple[dict, list[str]]:
 
 def can_build(cfg: dict) -> list[dict]:
     """What this machine tells the coordinator it can build: names, never commands."""
-    return [{"project": p["name"], "kind": k["name"], "heavy": k["heavy"], "tests": bool(k["tests"]), **({} if k["repeat"] else {"repeat": False})}
+    return [{"project": p["name"], "kind": k["name"], "heavy": k["heavy"], "tests": bool(k["tests"]), **({} if k["repeat"] else {"repeat": False}),
+             **({"check": True, **k["takes"], "repo": p["repo"], "minutes": k["timeout"]} if k["check"] else {})}
             for p in read_projects(cfg)[0].values() for k in p["kinds"].values()]
 
 
 def plan_build(cfg: dict, job: dict) -> dict:
-    """What this machine does for a `build` job: its own entry for the game and kind the job names. ValueError refuses
-    the job: anything it does not list, another repository, or a parameter that is not a plain name or number."""
-    params = job.get("params")
-    if not isinstance(params, dict) or set(params) - {"project", "kind", "version", "tests"} or any(not isinstance(v, str) for v in params.values()):
+    """What this machine does for a `build` or `machine-check` job: its own entry for the game and kind the job names.
+    ValueError refuses the job: anything it does not list, another repository, or a parameter that is not a plain value."""
+    params, check = job.get("params"), job.get("recipe") == CHECK
+    if not isinstance(params, dict) or set(params) - {"project", "kind", *(("only", "part", "parts") if check else ("version", "tests"))} or any(not isinstance(v, str) for v in params.values()):
         raise ValueError("Refused: this job asks for something a build does not take")
     projects, _ = read_projects(cfg)
     p = projects.get(params.get("project", ""))
@@ -461,6 +514,15 @@ def plan_build(cfg: dict, job: dict) -> dict:
         raise ValueError(f"Refused: this machine's own settings do not list {str(params.get('project'))[:60]} {str(params.get('kind'))[:60]}")
     if str(job.get("repo") or "").lower() != p["repo"]:
         raise ValueError(f"Refused: this machine builds {p['name']} from another repository")
+    if kind["check"] != check:
+        raise ValueError(f"Refused: {p['name']} {kind['name']} is a {'check, not a build' if kind['check'] else 'build, not a check'} here")
+    if check:
+        only, part, parts = (params.get(k) or "" for k in ("only", "part", "parts"))
+        if only and not (kind["takes"]["only"] and FILTER.fullmatch(only)):
+            raise ValueError(f"Refused: {'that filter is not plain text' if kind['takes']['only'] else kind['name'] + ' takes no filter here'}")
+        if (part or parts) and not (kind["takes"]["parts"] and PART.fullmatch(part) and PART.fullmatch(parts) and int(part) <= int(parts)):
+            raise ValueError(f"Refused: {'the part is not one of the parts' if kind['takes']['parts'] else kind['name'] + ' cannot be split here'}")
+        return {"project": p, "kind": kind, "version": "", "tests": False, "only": only, "part": part or "1", "parts": parts or "1"}
     version = params.get("version", "")
     if version and not ANY_VERSION.match(version):
         raise ValueError("Refused: the version is not one to four numbers")
@@ -484,17 +546,23 @@ def build_out(plan: dict, builds_dir, sha: str) -> Path:
     return root / (stem if n == 1 else f"{stem}-{n}")
 
 
-def build_steps(plan: dict, ws: Path, out: Path, sha: str) -> list[tuple[str, list[str]]]:
-    """The machine's own commands with the placeholders filled in, each still a list of arguments."""
-    values = {"version": plan["version"], "out": str(out), "sha": sha, "engine": plan["project"]["cfg"]["engine"], "checkout": str(ws)}
+def slot_values(plan: dict, ws: Path, out: Path | None, sha: str) -> dict:
+    return {"version": plan["version"], "out": str(out or ""), "sha": sha, "engine": plan["project"]["cfg"]["engine"], "checkout": str(ws),
+            **{k: plan.get(k, "") for k in ("only", "part", "parts")}}
+
+
+def build_steps(plan: dict, ws: Path, out: Path | None, sha: str) -> list[tuple[str, list[str]]]:
+    """The machine's own commands with the placeholders filled in, each still a list of arguments. Without a filter, an
+    argument that asks for one is left out."""
+    values = slot_values(plan, ws, out, sha)
 
     def fill(text: str) -> str:
         return SLOT.sub(lambda m: values[m.group(1)], text)
     steps = []
     tests, commands = plan["kind"]["tests"] if plan["tests"] else [], plan["kind"]["commands"]
-    for what, listed in (("Tests", tests), ("Build", commands)):
+    for what, listed in (("Tests", tests), ("Check" if plan["kind"].get("check") else "Build", commands)):
         for i, c in enumerate(listed, 1):
-            argv = [fill(a) for a in c]
+            argv = [fill(a) for a in c if values["only"] or "{only}" not in a]
             steps.append((what + (f" {i} of {len(listed)}" if len(listed) > 1 else ""), [_program(argv[0], ws), *argv[1:]]))
     return steps
 
@@ -1212,7 +1280,8 @@ class Job:
         self.waiting, self.waited = False, 0.0      # for its turn in the Fletchery queue: now, and how long it took (s)
         self.done = threading.Event()
         self.pc_copy = ""
-        self.plan: dict | None = None      # a `build` job: this machine's own entry for it (plan_build)
+        self.unstarted = False             # a program of this job is not on this machine
+        self.plan: dict | None = None      # a `build` or `machine-check` job: this machine's own entry for it (plan_build)
 
     def out(self, text: str) -> None:
         with self.lock:
@@ -1273,6 +1342,7 @@ class Job:
                                          stdin=subprocess.DEVNULL, creationflags=flags)
         except OSError as e:
             self.out(f"could not start: {e}")
+            self.unstarted = True
             return 127
         timer = None
         if deadline:
@@ -1356,9 +1426,20 @@ class Job:
             return 1
         return 0
 
+    def no_commit(self, env: dict) -> str:
+        """Why a check's checkout failed. When the repository answers but the commit could not be had, that is the sender's
+        mistake: the worker does not rest for it, as it does after "Checkout failed"."""
+        ws = _workspace(self.cfg)
+        try:
+            have = subprocess.run(["git", "cat-file", "-e", self.job["sha"] + "^{commit}"], cwd=ws, env=env, capture_output=True, timeout=60).returncode == 0
+            answers = have or subprocess.run(["git", "ls-remote", "--heads", "origin"], cwd=ws, env=env, capture_output=True, timeout=60).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return "Checkout failed"
+        return "Checkout failed" if have or not answers else "No result: the repository does not have this commit. Push it first"
+
     def run(self) -> tuple[int, str, object]:
         job, cfg = self.job, self.cfg
-        if job.get("recipe") == "build":     # listing the game in "projects" is this machine's consent
+        if job.get("recipe") in ("build", CHECK):     # listing the game in "projects" is this machine's consent
             try:
                 self.plan = plan_build(cfg, job)
             except ValueError as e:
@@ -1370,6 +1451,7 @@ class Job:
         if not SHA.match(str(job.get("sha") or "")):
             return 2, "The job has no valid commit SHA", None
         light = bool(self.plan) and not self.plan["kind"]["heavy"]
+        check = bool(self.plan) and self.plan["kind"]["check"]
         if light:
             job["round"] = False
         if job.get("round"):
@@ -1392,13 +1474,19 @@ class Job:
         code, summary, out_dir = 0, "", ""
         builds_dir = cfg.get("buildsDir") or Path(cfg["workRoot"]) / "builds"
         try:
-            full = too_full(self.plan["kind"]["free"], cfg["workRoot"], builds_dir) if self.plan else ""
+            full = too_full(self.plan["kind"]["free"], cfg["workRoot"], *([] if check else [builds_dir])) if self.plan else ""
             code = 1 if full else self.checkout(env)
             if full:
                 summary = f"Not started: {full}"
                 self.out(f"##[error] {summary}")
             elif code:
-                summary = "Cancelled from Fletchery" if self.cancelled else "Checkout failed"
+                summary = "Cancelled from Fletchery" if self.cancelled else self.no_commit(env) if check else "Checkout failed"
+            if check and code:      # nothing was tested, so it is no failure of what was sent
+                code = 130 if self.cancelled else 2
+            elif code:
+                pass
+            elif check:
+                code, summary = self.run_check(env, deadline)
             elif self.plan:
                 code, summary, out_dir = self.build_game(env, build_out(self.plan, builds_dir, job["sha"]), deadline)
             else:
@@ -1441,7 +1529,7 @@ class Job:
                 elif time.monotonic() > deadline and code:
                     summary = "Timed out"
         except Exception as e:
-            code, summary = 1, f"Worker error: {type(e).__name__}: {e}"
+            code, summary = 2 if check else 1, f"Worker error: {type(e).__name__}: {e}"
             self.out(summary)
         finally:
             cfg.pop("_hold", None)
@@ -1465,13 +1553,30 @@ class Job:
         return code, summary, result
 
 
+    def own_env(self, env: dict, out: Path | None) -> dict:
+        values = slot_values(self.plan, _workspace(self.cfg), out, self.job["sha"])
+        return {**env, "FLETCHERY_JOB": str(self.job["id"]), **{k: SLOT.sub(lambda m: values[m.group(1)], v) for k, v in self.plan["kind"]["env"].items()}}
+
+    def run_check(self, env: dict, deadline: float) -> tuple[int, str]:
+        """Run a check's commands: (exit code, summary). It leaves nothing behind but its log. 2 is "no result", 124 "timed out"."""
+        ws, env = _workspace(self.cfg), self.own_env(env, None)
+        for name, argv in build_steps(self.plan, ws, None, self.job["sha"]):
+            code = self.run_step(name, argv, ws, env, deadline)
+            if self.cancelled:
+                return 130, "Cancelled from Fletchery"
+            if code and time.monotonic() > deadline:
+                return 124, "Timed out"
+            if self.unstarted:
+                return 2, f"{name} gave no result: its program is not on this machine"
+            if code:
+                return code, f"{name} gave no result (exit 2): nothing was tested" if code == 2 else f"{name} failed (exit {code})"
+        return 0, ""
+
     def build_game(self, env: dict, out: Path, deadline: float) -> tuple[int, str, str]:
         """Run this machine's own commands for the build, then gather its files: (exit code, summary, output folder). What a
         failed build left in its new output folder is deleted, so the drive does not fill with halves."""
         ws, kind = _workspace(self.cfg), self.plan["kind"]
-        values = {"version": self.plan["version"], "out": str(out), "sha": self.job["sha"], "engine": self.cfg["engine"]}
-        own = {k: SLOT.sub(lambda m: values[m.group(1)], v) for k, v in kind["env"].items()}
-        env = {**env, "FLETCHERY_JOB": str(self.job["id"]), **own}
+        env = self.own_env(env, out)
         out.parent.mkdir(parents=True, exist_ok=True)
         code, summary = 0, ""
         for name, argv in build_steps(self.plan, ws, out, self.job["sha"]):

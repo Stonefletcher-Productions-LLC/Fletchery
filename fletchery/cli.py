@@ -5,6 +5,7 @@ build machines and scheduled builds. See README.md.
     python -m fletchery run --profile <file>      the backend (the desktop window and the supervisor start it)
     python -m fletchery config --profile <file>   print the settings it would use
     python -m fletchery live --profile <file>     one GitHub read, printed as the Live tab's JSON (checks a token)
+    python -m fletchery submit --project P --kind K   send a check to whichever machine is free (submit.py; also: jobs)
 """
 from __future__ import annotations
 
@@ -42,6 +43,10 @@ def dashboard_priority() -> None:
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] in (["submit"], ["jobs"]):
+        import submit
+        return submit.main(argv)
     ap = argparse.ArgumentParser(prog="fletchery", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=["run", "config", "live", "collect"])
     ap.add_argument("--profile", default=os.environ.get("FLETCHERY_PROFILE", ""))

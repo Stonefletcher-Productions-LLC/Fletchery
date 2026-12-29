@@ -47,7 +47,8 @@ def _age(ts: str) -> float:
         return 0.0
 
 
-JOB_KIND = {"package": "builds", "build": "builds", "checkout-only": "builds"}   # machines.KIND, without importing the worker API here
+CHECK = "machine-check"  # machines.CHECK
+JOB_KIND = {"package": "builds", "build": "builds", CHECK: "builds", "checkout-only": "builds"}   # machines.KIND, without importing the worker API here
 
 
 def job_words(job: dict) -> str:
@@ -55,6 +56,8 @@ def job_words(job: dict) -> str:
     p = job.get("params") or {}
     if job.get("recipe") == "build":
         return "Fletchery build " + " ".join(x for x in (p.get("project"), p.get("kind"), p.get("version")) if x)
+    if job.get("recipe") == CHECK:
+        return f"Fletchery check {p.get('project')} {p.get('kind')}" + (f", part {p['part']} of {p['parts']}" if p.get("parts") else "")
     return f"Fletchery build {p.get('version')}" if job.get("recipe") == "package" else f"Fletchery job: {job.get('recipe')}"
 
 
@@ -66,7 +69,10 @@ def job_waits_for(job: dict, machines: list) -> list[tuple[str, str]]:
     for m in machines:
         if m.get("revoked") or not want <= set(m.get("labels") or []):
             continue
-        if job.get("recipe") == "build" and not any(b.get("project") == params.get("project") and b.get("kind") == params.get("kind") for b in m.get("builds") or []):
+        if job.get("pin") and job["pin"] != m.get("name"):
+            continue        # it was sent to one machine by name
+        if job.get("recipe") in ("build", CHECK) and not any(b.get("project") == params.get("project") and b.get("kind") == params.get("kind")
+                                                             and (b.get("check") is True) == (job["recipe"] == CHECK) for b in m.get("builds") or []):
             continue        # its own settings do not list this game
         st = m.get("stats") or {}
         if m.get("off"):
@@ -330,7 +336,7 @@ class App:
             conf = {"port": 0, "hosts": [], "users": [], "push": None, "live": {}}
         port = self.cfg.dashboard_port if dashboard_port is None else dashboard_port
         self.portal = portal.Portal(self.status, conf, self.state_dir, self.log, self.cfg.repo, desktop_port=port,
-                                    actions=self.actions(), job_log=self.job_log, accounts=self.accounts,
+                                    actions=self.actions(), job_log=self.job_log, job_read=self.job_read, accounts=self.accounts,
                                     layout=layout.Layout(layout.path_for(getattr(self.cfg, "_path", None), self.state_dir)))
         if self.portal.live is not None:
             self.portal.live.extra = self.machine_blockers
@@ -438,6 +444,8 @@ class App:
                             "title": f"{m['name']}: its build worker stopped calling in",
                             "detail": "Builds cannot run there until it is back (the 'Fletchery node worker' task)."})
         for j in waiting:
+            if j.get("recipe") == CHECK:
+                continue        # whoever sent it follows it, and a long line of checks is no news
             if _age(j.get("created") or "") > NO_MACHINE_MINUTES * 60:
                 where = job_waits_for(j, view["machines"])
                 out.append({"kind": "stuck", "key": f"job:{j.get('id')}", "since": j.get("created") or "",
@@ -459,6 +467,9 @@ class App:
         for j in sorted((j for j in view["jobs"] if j.get("state") == "queued"), key=lambda j: j.get("id") or 0):
             what = job_words(j)
             where = job_waits_for(j, view["machines"])
+            first = self.machines.machines.waits_for(j["id"]) if j.get("after") else []
+            if first:
+                where = [(name, f"job #{first[0]} first") for name, _ in where]
             online = {m["name"] for m in view["machines"] if m.get("online") and not m.get("off") and not m.get("rest")}
             where = [w for w in where if w[0] in online] or where   # one that is away, off or on battery only when no other fits
             for name, why in where or [("no build machine", "no registered machine has the labels it needs")]:
@@ -509,6 +520,19 @@ class App:
             state = need_machines().cancel(job)
             self.log(f"machines: job {job} {'stopping' if state == 'stopping' else state} (from {src(d)})")
             return {"state": state}
+
+        def job_submit(d):
+            """A check an agent on this PC sends (submit.py). It names a project, a kind and plain values, never a command."""
+            status = self.status() if self.portal and self.portal.privacy else None
+
+            def hide(project, repo):        # its name may not be in an answer, not even in the list of what exists
+                hidden, allowed = self.portal._game(project, repo, status) if status else (False, False)
+                return hidden and not allowed
+            who = "this PC" if src(d) == "the window" else src(d)
+            out = need_machines().submit({k: v for k, v in d.items() if k != "_from"}, who, hide=hide)
+            from machines import sent_words
+            self.log(f"machines: {who} sent {sent_words(out)}")
+            return out
 
         def machine_pause(d):
             name, on = str(d.get("name") or ""), bool(d.get("on"))
@@ -676,7 +700,7 @@ class App:
         return {"/api/builds/add": add, "/api/builds/cancel": build(self.builds.cancel, "stop or cancel"),
                 "/api/builds/now": build(self.builds.run_now, "start now"),
                 "/api/builds/retry": build(self.builds.retry, "build again"), "/api/builds/folder": build_folder,
-                "/api/jobs/cancel": job_cancel, "/api/jobs/retry": job_retry,
+                "/api/jobs/cancel": job_cancel, "/api/jobs/retry": job_retry, "/api/jobs/submit": job_submit,
                 "/api/machines/pause": machine_pause, "/api/machines/hold": hold,
                 "/api/machines/off": machine_off,
                 "/api/machines/restart": machine_restart,
@@ -689,6 +713,11 @@ class App:
 
     def job_log(self, job_id: int) -> str:
         return self.machines.machines.log_text(job_id, tail_bytes=256 * 1024) if self.machines else ""
+
+    def job_read(self, job_id: int, offset: int = 0) -> dict:
+        if self.machines is None:
+            raise LookupError(f"No job {job_id}")
+        return self.machines.machines.follow(job_id, offset)
 
     def job_steps(self, job_id: int) -> dict:
         return self.machines.machines.job_steps(job_id) if self.machines else {}
