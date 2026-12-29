@@ -132,7 +132,8 @@ def parse(data: bytes, source: str, job_id: str, now: float) -> dict:
 
 class LocalJobs:
     def __init__(self, conf=None, log=None, clock=time.time, alive=sysinfo.process_alive, meter=None, host: str | None = None,
-                 display=None):
+                 display=None, shares=None):
+        self.shares, self._ended_shares = shares, {}      # share.jobs: this PC's CPU shares, shown beside the files' jobs
         self.log = log or (lambda line: None)
         self.clock, self.alive = clock, alive
         self.meter = meter or sysinfo.CpuMeter()
@@ -186,11 +187,23 @@ class LocalJobs:
             now = self.clock()
             if not 0 <= now - self._at < READ_EVERY:
                 try:
-                    self._kept = self._read(now)
+                    jobs, problems = self._read(now)
+                    self._kept = jobs + self._from_shares(now), problems
                 except Exception as e:      # a strange folder must not cost the page
                     self._kept = ([], [("", f"Local jobs could not be read ({type(e).__name__})")])
                 self._at = now
             return self._kept
+
+    def _from_shares(self, now: float) -> list:
+        out = []
+        for d in self.shares(now, self._ended_shares) if self.shares else []:
+            try:
+                job = parse(json.dumps(d).encode(), d["source"], d["id"], now)
+            except Bad:
+                continue
+            if self._shown(job, now):
+                out.append(job)
+        return out
 
     def _read(self, now: float) -> tuple[list, list]:
         jobs, problems, files = [], [], {}

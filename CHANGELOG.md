@@ -11,8 +11,11 @@ What changed in each [release](https://github.com/Stonefletcher-Productions-LLC/
 
 - Machine clean-up can put every frame of a capture into a checked film before it thins the pictures (`film`), protect one take instead of a whole batch (`laneDepth`), and list folders over a size limit (`limitGB`) or in the wrong place (`expected`). See `docs/Collection.md`. One slow film or one large root cannot use up a whole pass (`filmMinutes`).
 
+- Batches that must run on a PC beside other work can take a limited share of its processor: `python -m fletchery share` waits its turn, runs the command below normal priority under a limit that Windows enforces, and answers with its exit code. `share ask` and `share done` do the same for work Fletchery cannot start. The budget is `backgroundThreads` in `queue.json`, and is halved while something holds the whole PC. Shares show in the Work list. See `docs/QUEUE.md`.
+
 ### Changed
 
+- `fletchery-queue.ps1 setup` keeps the other settings in `queue.json` when it writes the folder.
 - The desktop window and the scheduled task start the backend on the fast cores at normal priority, and the backend takes the fast cores before its other imports (#358).
 
 ### Fixed

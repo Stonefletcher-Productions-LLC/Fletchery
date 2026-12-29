@@ -67,6 +67,12 @@ newest 300 files of a source, 40 sources and 1000 jobs.
 Fletchery decides whether a job is stuck, from these facts ([API.md](API.md#stuck-starved-slow)). "Waiting for a game to
 close" and "waiting behind another job" are normal, however long.
 
+## CPU shares show by themselves
+
+Batches that run in [a share of the CPU](QUEUE.md#a-share-of-the-cpu) on this PC need no file here. While `localJobs` is on,
+they show under the source `cpu-share`, with the threads they have or what they wait for, and for a day after they end. One
+whose process is gone shows as cancelled. Add `cpu-share` to `quietFailures` when a failed batch does not need you.
+
 ## Projects that show only a summary
 
 ```json
