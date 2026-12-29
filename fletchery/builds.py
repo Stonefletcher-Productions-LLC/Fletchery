@@ -144,7 +144,7 @@ class Builds:
             return {"can": False, "text": "No build machines are set up yet (workers.machines, docs/MACHINES.md)."}
 
         def entry(m: dict) -> dict | None:
-            return next((b for b in m["builds"] if b.get("project") == p["name"] and b.get("kind") == k["name"]), None)
+            return next((b for b in m["builds"] if b.get("project") == p["name"] and b.get("kind") == k["name"] and not b.get("check")), None)
         mine = [m for m in lines if k["how"] == "package" or entry(m)]
         if not mine:
             return {"can": False, "text": "No machine is set up to build this yet: add it to a build machine's own settings (docs/BUILDS.md)."

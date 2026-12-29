@@ -126,6 +126,62 @@ there is no result.
 - **When in doubt, nothing starts.** A file that cannot be read, a folder that cannot be written, or two settings that
   disagree all count as "in use".
 
+## A share of the CPU
+
+Some batches (renders, simulations, conversions) do not need the whole PC, but would take all of it. Those run in a
+share: a number of threads out of a budget that all background work on the PC has together.
+
+```powershell
+cd <install>
+python -m fletchery share --threads 4 --title "Catalogue renders" --project Harbor -- python D:\src\harbor\render.py --all
+```
+
+It waits, first come, first served, until 4 threads are free. Then it runs the command below normal priority, in a Windows
+job object with a hard limit of 4 processors' worth of time. A program that starts more threads or more processes gets no
+more than that, give or take a tenth. `OMP_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS`, `NUMEXPR_NUM_THREADS` and `FLETCHERY_THREADS`
+are set to the number, so that a program which listens to them starts no more threads than it can use.
+
+- The answer is the command's own exit code. **2** can also mean that nothing was started: no share within
+  `--wait-minutes` (480), a wrong call, or a Windows that refuses the job object. The reason is on the error output, as
+  is what it waits for. Ctrl+C gives 130.
+- When the command ends, is stopped with Ctrl+C, or `share` itself is killed, everything the command started ends too and
+  its threads are free. Work started through a service, Task Scheduler or WMI is outside, as [above](#when-a-run-is-killed).
+- The command starts in the current folder. `python <install>\fletchery\cli.py share ...` is the same command and works
+  from any folder.
+- A `share` inside a share runs as part of the outer one, at once and within its limit.
+- It does not take the PC: heavy builds still belong in `fletchery-queue.ps1 run`.
+
+**The budget** is `"backgroundThreads"` in `%ProgramData%\Fletchery\queue.json`, beside `folder`. Without it, it is a
+quarter of the logical processors and at least 2. A request for more than the budget gets the budget, and says so.
+
+**While something holds the whole PC the budget is halved** (at least 1). Nothing is stopped. When more threads were given out
+than half, the limit of every running command is lowered by the same part within a few seconds, and restored when the PC is
+free. New work starts only when it fits in the half; one that is larger than the half waits until no other share runs, and
+then runs with its limit at the half. A hold left by a crash counts until the next run clears it.
+
+### Work that Fletchery cannot start
+
+A program that is already open, such as Blender behind its MCP bridge, asks before each batch and gets an answer at once:
+
+```powershell
+python -m fletchery share ask --title "Bake the harbor" --project Harbor --owner-pid 4321 --threads 4
+{"answer": "go", "ticket": "1f0c5a7be2d4", "threads": 4, "expires": "2026-11-16T15:15:00Z"}
+python -m fletchery share ask --ticket 1f0c5a7be2d4        # before every next batch
+python -m fletchery share done --ticket 1f0c5a7be2d4       # at the end
+```
+
+| Exit code | `answer` | Meaning |
+|---|---|---|
+| 0 | `go`, `done` | Use at most `threads`; it can be fewer than before while something holds the PC |
+| 10 | `wait` | Not now; `reason` says why. Ask again with the same ticket in about a minute. After three minutes without asking, others may pass |
+| 11 | `closed` | The ticket was closed, ran out, or its process ended. Ask again without `--ticket` |
+| 1 | `error` | The call was wrong, or the queue is not set up here |
+
+- `--owner-pid` is a program that lives as long as the work: Blender itself, or the script with the loop. Not a shell that
+  ends after one command. When it is gone, its threads are free.
+- A ticket holds for 15 minutes from the last time it was asked for. Keep batches shorter than that.
+- Without `--threads` a ticket is for half of the budget. The program must keep to the number itself: nothing limits it.
+
 ## Where the folder comes from
 
 The first of these that is set. Two that disagree are an error, never a choice.
@@ -158,6 +214,7 @@ Format 1. Fields are only ever added, so old and new code can share a folder.
 | `heavy.queue\<rank>-<UTC time>-<id>.json` | one waiting run; its name is its place |
 | `heavy.round-waiting.json` | the priority marker (`why`, `pid`, `machine`, `utc`) |
 | `machine.json` | optional settings of the machine; the queue never writes it |
+| `cpu.shares\<id>.json` | one [share of the CPU](#a-share-of-the-cpu), waiting or running; `ended` keeps finished ones for a day, `lock` is held only while one changes |
 
 Do not delete these by hand while something may run. `reclaim` clears a dead hold only when it is safe.
 

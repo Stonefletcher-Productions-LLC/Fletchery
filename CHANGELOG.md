@@ -10,13 +10,19 @@ What changed in each [release](https://github.com/Stonefletcher-Productions-LLC/
 - Rows of projects that show only a summary can be marked as handled, and taken back, without sending anything new about the project (#360).
 
 - Machine clean-up can put every frame of a capture into a checked film before it thins the pictures (`film`), protect one take instead of a whole batch (`laneDepth`), and list folders over a size limit (`limitGB`) or in the wrong place (`expected`). See `docs/Collection.md`. One slow film or one large root cannot use up a whole pass (`filmMinutes`).
+- Checks: `python -m fletchery submit` sends a test of a pushed commit to any free build machine that offers it, from the PC or from a machine named in `workers.machines.submitFrom`, and gives back the log and exit code. `--parts` splits it over machines and `--after` makes it wait for other jobs. A kind with `"check": true` in a machine's own settings is one (worker version 14). See `docs/BUILDS.md`.
+
+- Batches that must run on a PC beside other work can take a limited share of its processor: `python -m fletchery share` waits its turn, runs the command below normal priority under a limit that Windows enforces, and answers with its exit code. `share ask` and `share done` do the same for work Fletchery cannot start. The budget is `backgroundThreads` in `queue.json`, and is halved while something holds the whole PC. Shares show in the Work list. See `docs/QUEUE.md`.
 
 ### Changed
 
+- A build machine whose processor is full lets a calmer one that fits take a job, for up to a minute.
+- `fletchery-queue.ps1 setup` keeps the other settings in `queue.json` when it writes the folder.
 - The desktop window and the scheduled task start the backend on the fast cores at normal priority, and the backend takes the fast cores before its other imports (#358).
 
 ### Fixed
 
+- A machine whose queue has an empty hold record no longer looks free.
 - The PC no longer stays taken when a queue `run` is killed together with everything around it: the next run clears that hold even while an unrelated program names the job's folder (#359). `docs/QUEUE.md` says how to start a job that outlives its shell.
 - The test of a waiting run's place in the line no longer fails at random (#357).
 

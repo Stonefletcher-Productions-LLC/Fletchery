@@ -99,6 +99,15 @@ It works without the rest of Fletchery. If tools on the machine already share a 
 of using `-New`. If the queue cannot tell whether the machine is free, it starts nothing. Details:
 [QUEUE.md](docs/QUEUE.md).
 
+A long batch that should not have the whole PC takes a share of its processor instead. It waits until enough of the
+background threads are free, and Windows holds it to its share, whatever the program itself does
+([more](docs/QUEUE.md#a-share-of-the-cpu)):
+
+```powershell
+$Fletchery = "$env:LOCALAPPDATA\Programs\Fletchery\fletchery\cli.py"
+python $Fletchery share --threads 4 --title "Catalogue renders" --project Harbor -- python render.py
+```
+
 ## Your machines and GitHub-hosted runners
 
 - **GitHub Actions jobs** go where their `runs-on` labels send them, to GitHub's machines or to your self-hosted
@@ -109,6 +118,9 @@ of using `-New`. If the queue cannot tell whether the machine is free, it starts
   game: [BUILDS.md](docs/BUILDS.md). Add a machine:
   [MACHINES.md](docs/MACHINES.md). A machine can be turned off with one button, and a laptop may
   [come and go](docs/MACHINES.md#a-machine-that-comes-and-goes).
+- **Checks** go to whichever of your machines is free: `python -m fletchery submit --project Harbor --kind Tests --wait` on any of
+  them runs a pushed commit's tests elsewhere and gives back the log and exit code, split over machines with `--parts`:
+  [BUILDS.md](docs/BUILDS.md#checks-send-a-test-to-any-free-machine).
 - **What a machine is doing** comes from a small reporter you install on it: [PORTAL.md](docs/PORTAL.md#each-machine-reports).
 - **A local runner** in [`runner/`](runner/README.md) can run a repository's workflows on your PC without GitHub's
   runners. Those jobs run as you, so read its warning first.

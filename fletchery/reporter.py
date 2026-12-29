@@ -907,7 +907,7 @@ class Reporter:
             rec = mq.read_hold(self.queue)
         except mq.QueueError:
             return {"purpose": "Something holds this machine, but its record cannot be read"}
-        if rec and not (rec.get("purpose") or rec.get("runId")):
+        if rec is not None and not (rec.get("purpose") or rec.get("runId")):
             rec = {**rec, "purpose": "Something holds this machine without saying what"}
         return rec
 

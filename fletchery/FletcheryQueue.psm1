@@ -1,4 +1,4 @@
-# FletcheryQueue-Version: 1.2.0
+# FletcheryQueue-Version: 1.2.1
 # The Fletchery queue: one heavy job at a time on this PC, across every project. docs/QUEUE.md explains it.
 #
 # This file is self-contained (Windows PowerShell 5.1 or newer, no other file needed), so a project may carry its own
@@ -179,8 +179,10 @@ function Set-FletcheryQueueFolder {
     }
     [void][IO.Directory]::CreateDirectory($Folder)
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $File))
+    $Settings = [ordered]@{ schemaVersion = 1; folder = $Folder }      # and the machine's other settings stay (backgroundThreads)
+    try { foreach ($Item in ([IO.File]::ReadAllText($File) | ConvertFrom-Json).PSObject.Properties) { if (-not $Settings.Contains($Item.Name)) { $Settings[$Item.Name] = $Item.Value } } } catch { }
     $Temp = "$File.$PID.tmp"
-    [IO.File]::WriteAllText($Temp, (@{ schemaVersion = 1; folder = $Folder } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+    [IO.File]::WriteAllText($Temp, ($Settings | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
     Move-Item -LiteralPath $Temp -Destination $File -Force
     return $File
 }

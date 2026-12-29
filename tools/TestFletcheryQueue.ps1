@@ -98,7 +98,10 @@ try {
     $E = Get-Failure { Set-FletcheryQueueFolder -Folder $Other -Replace }
     Assert ($E -and $E.Exception.Message -match 'in use') 'setup does not move a queue that is in use'
     Remove-Item -LiteralPath (Join-Path $Old 'heavy.json')
+    Write-Json $Config @{ schemaVersion = 1; folder = $Old; backgroundThreads = 6 }
     $null = Set-FletcheryQueueFolder -Folder $Other -Replace
+    $Kept = [IO.File]::ReadAllText($Config) | ConvertFrom-Json
+    Assert ($Kept.folder -eq $Other -and $Kept.backgroundThreads -eq 6) 'setup changes the folder and keeps the other settings'
     $E = Get-Failure { Get-FletcheryQueuePaths -LegacyFolder $Old }
     Assert ($E -and $E.FullyQualifiedErrorId -like 'FletcheryQueueConflict*') 'queue.json against an older built-in folder that still exists fails closed'
     $env:LS_HEAVY_LEASE = Join-Path $Old 'heavy.json'
@@ -434,7 +437,7 @@ Start-Sleep 300" | Set-Content -LiteralPath $Early
     $Copy = Join-Path $env:LOCALAPPDATA 'Programs\Fletchery\fletchery\FletcheryQueue.psm1'
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Copy))
     Assert ((Find-FletcheryQueueModule) -eq '') 'without an installed Fletchery a project uses its own copy'
-    foreach ($Case in @('1.2.1', $Copy), @('1.1.0', ''), @('2.0.0', '')) {
+    foreach ($Case in @('1.2.2', $Copy), @('1.1.0', ''), @('2.0.0', '')) {
         [IO.File]::WriteAllText($Copy, "# FletcheryQueue-Version: $($Case[0])`r`n")
         Assert ((Find-FletcheryQueueModule) -eq $Case[1]) "an installed copy of version $($Case[0]) is $(if ($Case[1]) { 'used' } else { 'not used' })"
     }

@@ -28,6 +28,7 @@ from pathlib import Path
 import devwatch
 import localjobs
 import runlog
+import share
 import rules
 import stuck
 import workhist
@@ -143,6 +144,14 @@ def collect(live, status: dict | None = None, snapshot: dict | None = None, loca
 def build_title(b: dict) -> str:
     """The game, the kind and the version of a build; only the version for a profile without `projects`. live.js names it the same."""
     return " ".join(str(x) for x in (b.get("project") or "Build", b.get("kind"), b.get("version")) if x)
+
+
+def job_title(j: dict) -> str:
+    """A machine job that no build stands for: what a check checks, else the recipe."""
+    p = j.get("params") or {}
+    if j.get("recipe") != "machine-check":
+        return str(j.get("recipe") or "Job")
+    return f"{p.get('project')} {p.get('kind')}" + (f", part {p['part']} of {p['parts']}" if p.get("parts") else "")
 
 
 class Card:
@@ -736,10 +745,11 @@ class Builder:
         for jid, j in jobs.items():
             if jid in used or not jid:
                 continue
-            c = self.card("build", f"j|{jid}", clean(f"{j.get('recipe') or 'Job'} #{jid}", 120), j.get("repo") or repo, branch=clean(j.get("ref"), 120), job=j,
+            c = self.card("build", f"j|{jid}", clean(f"{job_title(j)} #{jid}", 120), j.get("repo") or repo, branch=clean(j.get("ref"), 120), job=j,
                           machine=clean(j.get("machine"), 60))
             self.of_game(c, (j.get("params") or {}).get("project"))
-            self.machine_job(c, j, j.get("state"), j.get("summary"), False, why, j)
+            # An agent's check that failed is news for that agent, who has the exit code: it stays out of Needs attention.
+            self.machine_job(c, j, j.get("state"), j.get("summary"), j.get("recipe") == "machine-check", why, j)
         for key in [k for k, c in self.cards.items() if c.kind == "build" and not c.truths]:
             del self.cards[key]
 
@@ -1301,7 +1311,8 @@ class Work:
         self.watch = workhist.Watch(clock)
         self.handled = workhist.Handled(folder / "handled.json" if folder else None, self.log, clock)
         self.privacy = Privacy(conf.get("detail"), conf.get("projects"), self.log)
-        self.local = local or localjobs.LocalJobs(conf.get("localJobs"), self.log, clock, display=live.display if live else None)
+        self.local = local or localjobs.LocalJobs(conf.get("localJobs"), self.log, clock, display=live.display if live else None,
+                                                   shares=share.jobs)
         self.logs = runlog.RunLogs(live.gh, clock) if live else None
         self._lock = threading.Lock()
         self._cards: dict[str, Card] = {}
